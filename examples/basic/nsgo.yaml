@@ -1,0 +1,6 @@
+name: KLineChart NSGo
+id: dev.klinechart.nsgo.example
+version: 0.1.0
+
+dev:
+  target: native
