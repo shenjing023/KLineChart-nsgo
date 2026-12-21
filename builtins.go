@@ -19,11 +19,12 @@ func (c *Chart) RegisteredIndicators() []string {
 
 func (c *Chart) registerBuiltins() {
 	for name, def := range map[string]IndicatorDefinition{
-		"MACD": macdDefinition(),
-		"EMA":  emaDefinition(),
-		"BOLL": bollDefinition(),
-		"RSI":  rsiDefinition(),
-		"KDJ":  kdjDefinition(),
+		"MACD":       macdDefinition(),
+		"EMA":        emaDefinition(),
+		"BOLL":       bollDefinition(),
+		"RSI":        rsiDefinition(),
+		"RSI-WILDER": wilderRSIDefinition(),
+		"KDJ":        kdjDefinition(),
 	} {
 		if err := c.RegisterIndicator(name, def); err != nil {
 			panic(err)
@@ -108,6 +109,47 @@ func rsiDefinition() IndicatorDefinition {
 				v[k] = 50
 				if total > 0 {
 					v[k] = 100 * (gain / total)
+				}
+			}
+		},
+	}
+}
+
+// The legacy RSI uses a rolling window. Wilder uses a simple average
+// for its seed and a recursive average thereafter, matching upstream's
+// zero-loss precedence (100 even on flat input after warm-up).
+func wilderRSIDefinition() IndicatorDefinition {
+	periods := [3]int{6, 12, 24}
+	return IndicatorDefinition{Name: "Wilder RSI (6,12,24)", Lookback: 2, StateSize: 7, Plots: linePlots("RSI6", "RSI12", "RSI24"),
+		Calculate: func(in IndicatorInput, v, s []float64) {
+			if in.Len() < 2 {
+				for i := range s {
+					s[i] = 0
+				}
+				return
+			}
+			count := in.PreviousState(6) + 1
+			s[6] = min(count, 24)
+			delta := in.Current().Close - in.Bar(0).Close
+			gain, loss := max(0, delta), max(0, -delta)
+			for i, period := range periods {
+				n := float64(period)
+				up, down := in.PreviousState(2*i), in.PreviousState(2*i+1)
+				if count <= n {
+					up, down = up+gain, down+loss
+					if count == n {
+						up, down = up/n, down/n
+					}
+				} else {
+					up += (gain - up) / n
+					down += (loss - down) / n
+				}
+				s[2*i], s[2*i+1] = up, down
+				if count >= n {
+					v[i] = 100
+					if down > 0 {
+						v[i] = 100 * (up / (up + down))
+					}
 				}
 			}
 		},

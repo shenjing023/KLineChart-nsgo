@@ -25,7 +25,7 @@ func main() {
 	interval := flag.String("interval", "source", "Optional CSV interval metadata")
 	live := flag.Bool("live-stdin", false, "Load the complete CSV history, then read incremental OHLCV rows from stdin")
 	styles := flag.String("style", "candle", "Price display: candle, hollow, ohlc or line")
-	extra := flag.String("indicator", "", "Optional bottom pane: EMA, BOLL, RSI or KDJ")
+	extra := flag.String("indicator", "", "Optional bottom pane: EMA, BOLL, RSI, RSI-WILDER or KDJ")
 	flag.Parse()
 	sty := chart.PriceStyle(strings.ToLower(*styles))
 	if !sty.Valid() {
@@ -33,7 +33,7 @@ func main() {
 		os.Exit(2)
 	}
 	ind := strings.ToUpper(strings.TrimSpace(*extra))
-	if ind != "" && ind != "EMA" && ind != "BOLL" && ind != "RSI" && ind != "KDJ" {
+	if ind != "" && ind != "EMA" && ind != "BOLL" && ind != "RSI" && ind != "RSI-WILDER" && ind != "KDJ" {
 		fmt.Fprintln(os.Stderr, "unknown -indicator:", *extra)
 		os.Exit(2)
 	}
