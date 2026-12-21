@@ -68,6 +68,7 @@ type Chart struct {
 	cursor         *core.Signal[cursor]
 	cursorFrame    *core.Memo[cursorFrame]
 	cursorDetails  *core.Memo[cursorContent]
+	cursorReadout  *core.Memo[indicatorReadout]
 	cursorInk      *core.Signal[core.Color]
 	appearance     *core.Signal[uint64]
 	slide          *core.Signal[*panSlab]
@@ -117,6 +118,7 @@ func New(cx *core.Scope, options Options) *Chart {
 	c.appearance = core.NewSignal(cx, uint64(0))
 	c.cursorFrame = core.NewMemo(cx, c.makeCursorFrame)
 	c.cursorDetails = core.NewMemo(cx, func() cursorContent { return c.cursorFrame.Get().content })
+	c.cursorReadout = core.NewMemo(cx, func() indicatorReadout { return c.cursorFrame.Get().readout })
 	c.registry = make(map[string]IndicatorDefinition)
 	c.registerBuiltins()
 	c.window.Reset(0)
@@ -416,6 +418,7 @@ func (c *Chart) View() core.Node {
 			c.cursorLayer(id+"-crosshair-x", cursorVertical),
 			c.cursorLayer(id+"-crosshair-y", cursorHorizontal),
 			c.cursorLayer(id+"-cursor", cursorTooltip),
+			c.cursorLayer(id+"-cursor-indicators", cursorIndicatorReadout),
 		},
 	}
 }

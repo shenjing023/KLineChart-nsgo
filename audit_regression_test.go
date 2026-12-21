@@ -3,6 +3,8 @@ package klinechart
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -184,4 +186,49 @@ func TestHorizontalDrawingSurvivesMissingHistoryButOtherKindsWait(t *testing.T) 
 		}
 		check(false, false)
 	})
+}
+
+func TestRetainedReadoutKeepsMACDValuesAndUsesPreviousLoadedClose(t *testing.T) {
+	bars := historyBars(42)
+	app, c := withChart(t, bars)
+	var x, y core.Points
+	app.Post(func() {
+		if err := c.AddPane(PaneOptions{ID: "signal", Label: "Signal"}); err != nil {
+			t.Error(err)
+		}
+		if err := c.AddIndicator("signals", "MACD", "signal"); err != nil {
+			t.Error(err)
+		}
+		g := c.geometry(c.bounds)
+		a, _ := g.Bounds("signal")
+		x, y = core.Points(g.Time.Center(39)), core.Points((a.Top+a.Bottom)/2)
+	})
+	app.Settle()
+	base := app.Find("id:klinechart-plot").Drawing
+	app.HoverAt("id:klinechart", core.Point{X: x, Y: y})
+	for _, want := range []string{"DIF", "DEA", "MACD"} {
+		readout := app.Find("id:klinechart-cursor-indicators").Drawing
+		if readout == nil || !slices.ContainsFunc(readout.Ops, func(op core.DrawOp) bool { return op.Text == want }) {
+			t.Errorf("missing readout row %s", want)
+		}
+	}
+	tooltip := app.Find("id:klinechart-cursor").Drawing
+	if tooltip == nil || !slices.ContainsFunc(tooltip.Ops, func(op core.DrawOp) bool { return op.Text == "Prev +2.56%" }) {
+		t.Error("tooltip did not use previous loaded close")
+	}
+	app.HoverAt("id:klinechart", core.Point{X: x, Y: 100})
+	if app.Find("id:klinechart-cursor").Drawing != tooltip || app.Find("id:klinechart-plot").Drawing != base {
+		t.Error("crossing panes re-recorded unrelated layers")
+	}
+	readouts := app.QueryMounted("id:klinechart-cursor-indicators")
+	if len(readouts) != 0 && readouts[0].Drawing != nil && slices.ContainsFunc(readouts[0].Drawing.Ops, func(op core.DrawOp) bool { return strings.HasPrefix(op.Text, "MACD") }) {
+		t.Error("stale values from previous pane")
+	}
+	app.Post(func() { x = core.Points(c.geometry(c.bounds).Time.Center(0)) })
+	app.Settle()
+	app.HoverAt("id:klinechart", core.Point{X: x, Y: 100})
+	tooltip = app.Find("id:klinechart-cursor").Drawing
+	if tooltip == nil || !slices.ContainsFunc(tooltip.Ops, func(op core.DrawOp) bool { return op.Text == "Prev —" }) {
+		t.Error("chart guessed a previous close for first row")
+	}
 }

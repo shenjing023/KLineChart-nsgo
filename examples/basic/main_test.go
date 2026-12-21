@@ -101,8 +101,8 @@ func cursorLabels(t *testing.T, d *core.Drawing) []string {
 			labels = append(labels, op.Text)
 		}
 	}
-	if len(labels) != 4 {
-		t.Fatalf("expected timestamp, OHLC and VOL in cursor: %v", labels)
+	if len(labels) != 5 {
+		t.Fatalf("expected timestamp, OHLC, VOL and prior change in cursor: %v", labels)
 	}
 	return labels
 }

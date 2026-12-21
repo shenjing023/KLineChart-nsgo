@@ -166,8 +166,8 @@ func TestPaneScalesAndCursorAreIndependent(t *testing.T) {
 	app.Settle()
 	base := app.Find("id:klinechart-plot").Drawing
 	app.HoverAt("id:klinechart", core.Point{X: core.Points(px), Y: core.Points(py)})
-	cross := app.Find("id:klinechart-cursor").Drawing
-	if cross == nil || !slices.ContainsFunc(cross.Ops, func(op core.DrawOp) bool { return strings.Contains(op.Text, "BIG ") }) {
+	cross := app.Find("id:klinechart-cursor-indicators").Drawing
+	if cross == nil || !slices.ContainsFunc(cross.Ops, func(op core.DrawOp) bool { return strings.Contains(op.Text, "BIG") }) {
 		t.Fatal("indicator pane tooltip missing")
 	}
 	if app.Find("id:klinechart-plot").Drawing != base {

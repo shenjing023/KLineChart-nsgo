@@ -1,6 +1,12 @@
 package klinechart
 
-import "github.com/nsgo-dev/nsgo/core"
+import (
+	"fmt"
+	"math"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
+)
 
 // CrosshairState provides the current hovered bar independently of tooltip text.
 type CrosshairState struct {
@@ -36,19 +42,23 @@ const (
 	cursorVertical cursorPart = iota
 	cursorHorizontal
 	cursorTooltip
+	cursorIndicatorReadout
 )
 
 type cursorContent struct {
-	shown         bool
-	bar           Bar
-	summary       string
-	width, height float64
+	shown          bool
+	bar            Bar
+	priorChange    float64
+	hasPriorChange bool
+	width, height  float64
 }
 
 type cursorFrame struct {
 	shown                                    bool
 	x, y, plotWidth, top, bottom, tipX, tipY float64
 	content                                  cursorContent
+	readout                                  indicatorReadout
+	readoutY                                 float64
 }
 
 func (c *Chart) makeCursorFrame() cursorFrame {
@@ -74,15 +84,29 @@ func (c *Chart) makeCursorFrame() cursorFrame {
 		tx = x - 11 - boxW
 	}
 	tx = max(4, min(width-boxW-4, tx))
-	summary := c.cursorIndicators(PaneID(pane), i)
-	boxH := 68.0
-	if summary != "" && g.PriceTop+94 < g.Bottom() {
-		boxH += 16
-	} else {
-		summary = ""
+	bar := c.data.Bar(i)
+	boxH := 84.0
+	change, hasChange := 0.0, false
+	if i > 0 {
+		if prior := c.data.Bar(i - 1).Close; prior > 0 {
+			if percent := 100 * ((bar.Close - prior) / prior); chartcore.Finite(percent) {
+				change, hasChange = percent, true
+			}
+		}
 	}
-	return cursorFrame{true, x, cur.y, g.Width, g.PriceTop, g.Bottom(), tx, g.PriceTop + 4,
-		cursorContent{true, c.data.Bar(i), summary, boxW, boxH}}
+	tipY := g.PriceTop + 4
+	readoutY := tipY + boxH + 4
+	if axis, found := g.Bounds(pane); found {
+		readoutY = max(readoutY, g.PriceTop+4, min(axis.Top+4, g.Bottom()-(6+16*maxReadoutRows)))
+	}
+	room := min(maxReadoutRows, int((g.Bottom()-readoutY-6)/16))
+	readout := c.cursorIndicators(PaneID(pane), i, room, boxW)
+	return cursorFrame{
+		shown: true, x: x, y: cur.y, plotWidth: g.Width, top: g.PriceTop, bottom: g.Bottom(),
+		tipX: tx, tipY: tipY,
+		content: cursorContent{true, bar, change, hasChange, boxW, boxH},
+		readout: readout, readoutY: readoutY,
+	}
 }
 
 // Neither a dashed line nor the tooltip needs a viewport-sized raster.
@@ -109,6 +133,8 @@ func (c *Chart) cursorLayer(id string, part cursorPart) core.Node {
 				x, y, w, h = 0, f.y-thickness/2, f.plotWidth, thickness
 			case cursorTooltip:
 				x, y, w, h = f.tipX, f.tipY, f.content.width, f.content.height
+			case cursorIndicatorReadout:
+				x, y, w, h = f.tipX, f.readoutY, f.readout.width, f.readout.height
 			}
 			s.Width, s.Height = core.Pt(core.Points(w)), core.Pt(core.Points(h))
 			s.Transform = core.Transform{TranslateX: core.Points(x), TranslateY: core.Points(y)}
@@ -119,8 +145,12 @@ func (c *Chart) cursorLayer(id string, part cursorPart) core.Node {
 			if w <= 0 || h <= 0 {
 				return
 			}
-			if part == cursorTooltip {
+			switch part {
+			case cursorTooltip:
 				c.drawCursorTooltip(d)
+				return
+			case cursorIndicatorReadout:
+				c.drawCursorReadout(d)
 				return
 			}
 			d.SetLineWidth(1).SetStrokeColor(c.cursorInk.Get()).SetLineDash(4, 4)
@@ -147,8 +177,57 @@ func (c *Chart) drawCursorTooltip(d *core.Drawing) {
 	text(d, "O "+c.price(b.Open)+"   H "+c.price(b.High), 8, 26)
 	text(d, "L "+c.price(b.Low)+"   C "+c.price(b.Close), 8, 42)
 	text(d, "VOL "+briefVolume(b.Volume), 8, 58)
-	if v.summary != "" {
-		text(d, v.summary, 8, 74)
+	change := "—"
+	if v.hasPriorChange {
+		if math.Abs(v.priorChange) < 10_000 {
+			change = fmt.Sprintf("%+.2f%%", v.priorChange)
+		} else {
+			change = shortNumber(v.priorChange) + "%"
+		}
+	}
+	text(d, "Prev "+change, 8, 74)
+	d.Restore()
+}
+
+// Keep a separate retained readout so changing panes doesn't repaint the
+// OHLC box, price plot, or crosshair strips. Values remain right-aligned.
+func (c *Chart) drawCursorReadout(d *core.Drawing) {
+	r := c.cursorReadout.Get()
+	if r.count == 0 {
+		return
+	}
+	c.appearance.Get()
+	d.SetFillColor(c.theme.Tooltip)
+	fill(d, 0, 0, r.width, r.height)
+	d.SetTextBaseline(core.BaselineMiddle).SetFillColor(c.theme.Text)
+	clip(d, 6, 2, r.width-12, r.height-4)
+	for i := 0; i < r.count; i++ {
+		row := r.labels[i]
+		y := 11 + 16*float64(i)
+		name := row.name
+		available := r.width - 24 - float64(d.MeasureText(row.value, smallFont))
+		if r.omitted > 0 && r.height < 24 {
+			// At the minimum height give the single visible row priority.
+			name += " …"
+		}
+		if available > 0 && float64(d.MeasureText(name, smallFont)) > available {
+			runes := []rune(name)
+			for len(runes) > 0 {
+				runes = runes[:len(runes)-1]
+				name = string(runes) + "…"
+				if float64(d.MeasureText(name, smallFont)) <= available {
+					break
+				}
+			}
+		}
+		d.SetTextAlign(core.TextAlignStart)
+		text(d, name, 8, y)
+		d.SetTextAlign(core.TextAlignEnd)
+		text(d, row.value, r.width-8, y)
+	}
+	if r.omitted > 0 && r.height >= 24 {
+		d.SetTextAlign(core.TextAlignStart)
+		text(d, fmt.Sprintf("+%d more", r.omitted), 8, 11+16*float64(r.count))
 	}
 	d.Restore()
 }
