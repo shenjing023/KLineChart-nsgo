@@ -55,6 +55,7 @@ type cursor struct {
 // Call its methods on the NSGo engine thread (Scope.Post for background feeds).
 // A host that changes symbol or period must stop or discard the old feed.
 type Chart struct {
+	scope          *core.Scope
 	options        Options
 	priceStyle     PriceStyle
 	theme          Theme
@@ -104,7 +105,7 @@ func New(cx *core.Scope, options Options) *Chart {
 	if options.PriceDecimals != nil {
 		precision = min(12, max(0, *options.PriceDecimals))
 	}
-	c := &Chart{options: options, theme: theme, precision: precision,
+	c := &Chart{scope: cx, options: options, theme: theme, precision: precision,
 		revision: core.NewSignal(cx, uint64(0)), tailRevision: core.NewSignal(cx, uint64(0)), cursor: core.NewSignal(cx, cursor{})}
 	c.plotRevision = core.NewSignal(cx, uint64(0))
 	c.layoutRevision = core.NewSignal(cx, uint64(0))
@@ -134,18 +135,32 @@ func (c *Chart) invalidate() {
 // SetData atomically replaces history, clears the cursor and follows the
 // latest bar at the default candle spacing. Input must already be ordered.
 func (c *Chart) SetData(bars []Bar) error {
+	return c.replaceData(c.series, bars)
+}
+
+func (c *Chart) replaceData(meta Series, bars []Bar) error {
 	if err := c.data.Replace(bars); err != nil {
 		return err
 	}
-	for _, in := range c.indicators {
-		in.series.Reset(&c.data)
-	}
-	c.drawing.cancel()
-	c.window.Reset(c.data.Len())
-	c.generation++
-	c.dataChanged()
-	c.cursor.Set(cursor{})
-	c.invalidate()
+	// No subscriber may see the new store with the old viewport, drawings
+	// or series identity, even if the host didn't batch its own callback.
+	c.scope.Batch(func() {
+		for _, in := range c.indicators {
+			in.series.Reset(&c.data)
+		}
+		changedSeries := meta != c.series
+		c.series = meta
+		c.window.Reset(c.data.Len())
+		c.generation++
+		if changedSeries {
+			c.drawing.replace(nil)
+		} else {
+			c.drawing.cancel()
+		}
+		c.cursor.Set(cursor{})
+		c.dataChanged()
+		c.invalidate()
+	})
 	return nil
 }
 

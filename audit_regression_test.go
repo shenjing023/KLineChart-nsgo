@@ -1,0 +1,84 @@
+package klinechart
+
+import (
+	"errors"
+	"fmt"
+	"testing"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+	"github.com/nsgo-dev/nsgo/ui"
+)
+
+func TestReplacementPublishesOneCoherentChart(t *testing.T) {
+	for _, route := range []string{"SetData", "same-series", "new-series", "button"} {
+		t.Run(route, func(t *testing.T) {
+			old, next := Series{"OLD", "1m"}, Series{"NEW", "5m"}
+			bars := historyBars(350)
+			var chart *Chart
+			var changes []string
+			run := func() {
+				var err error
+				switch route {
+				case "SetData":
+					err = chart.SetData(bars[:250])
+				case "same-series":
+					_, err = chart.SetSeries(old, bars[:250])
+				default:
+					_, err = chart.SetSeries(next, bars[:250])
+				}
+				if err != nil {
+					t.Error(err)
+				}
+			}
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				chart = New(cx, Options{})
+				if _, err := chart.SetSeries(old, bars); err != nil {
+					t.Error(err)
+				}
+				if err := chart.AddDrawing(Drawing{ID: "kept", Kind: VerticalLine, Start: DataPoint{PricePane, bars[249].Timestamp, 240}}); err != nil {
+					t.Error(err)
+				}
+				return core.Stack{Children: []core.Node{ui.Button{TestID: "replace-series", Text: "Replace", OnPress: run}, chart.View(), core.Dynamic(func(_ *core.Scope) core.Node {
+					doc := chart.SnapshotDrawings()
+					_, gen := chart.CurrentSeries()
+					snapshot := fmt.Sprintf("%s@%d / %d / %d", doc.Series.Symbol, gen, len(doc.Drawings), chart.VisibleRange().To)
+					changes = append(changes, snapshot)
+					return core.Text{Content: snapshot}
+				})}}
+			}, nsgotest.Size(900, 480))
+			app.Settle()
+			app.HoverAt("id:klinechart", core.Point{X: 400, Y: 100})
+			app.Post(func() {
+				if _, err := chart.SetSeries(next, []Bar{{Open: 10}}); !errors.Is(err, ErrInvalidBar) {
+					t.Errorf("invalid input accepted: %v", err)
+				}
+				if _, gen := chart.CurrentSeries(); gen != 1 || len(chart.SnapshotDrawings().Drawings) != 1 {
+					t.Error("rejected input changed state")
+				}
+				changes = nil
+			})
+			if route == "button" {
+				app.Press("id:replace-series")
+			} else {
+				app.Post(run)
+			}
+			app.Settle()
+			want := "OLD@2 / 1 / 250"
+			if route == "new-series" || route == "button" {
+				want = "NEW@2 / 0 / 250"
+			}
+			if len(changes) != 1 || changes[0] != want {
+				t.Fatalf("expected one coherent snapshot %q, got %v", want, changes)
+			}
+			app.Post(func() {
+				if _, ok := chart.Crosshair(); ok {
+					t.Error("stale hover after replacement")
+				}
+				if err := chart.UpdateSeries(1, bars[250]); !errors.Is(err, ErrSeries) {
+					t.Errorf("old generation accepted: %v", err)
+				}
+			})
+		})
+	}
+}
