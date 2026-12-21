@@ -2,15 +2,27 @@
 package klinechart
 
 import (
+	"maps"
 	"math"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
 )
 
-// Options customizes a chart. Height defaults to 380 points, Timezone to UTC,
-// and Theme to a dark palette. Set PriceDecimals to specify precision,
-// including zero; a nil pointer uses two decimal places.
+// Bar is one OHLCV row. Timestamp is the opening time in Unix milliseconds.
+type Bar = chartcore.Bar
+
+// Range uses zero-based indices, with To excluded.
+type Range = chartcore.Range
+
+var (
+	ErrInvalidBar = chartcore.ErrInvalidBar
+	ErrBarOrder   = chartcore.ErrBarOrder
+)
+
+// Options customizes a chart. Height defaults to 380 logical points,
+// Timezone to UTC, and Theme to a dark palette. A nil PriceDecimals uses two.
 type Options struct {
 	Height        core.Points
 	TestID        string
@@ -20,7 +32,7 @@ type Options struct {
 	Theme         *Theme
 }
 
-// Theme contains the drawing colors, including separate rising and falling bars.
+// Theme contains chart colors, including separate rising and falling bars.
 type Theme struct {
 	Background, Grid, Text, Muted, Rising, Falling, Unchanged, Cursor, Tooltip core.Color
 	Average                                                                    [3]core.Color
@@ -35,26 +47,44 @@ func DarkTheme() Theme {
 }
 
 type cursor struct {
-	x, y  float32
+	x, y  float64
 	shown bool
 }
 
-// Chart owns its data and viewport; create one per mounted View. Call its
-// methods on its NSGo engine thread, using Scope.Post for background feeds.
+// Chart owns its data and viewport. Create one Chart per mounted View.
+// Call its methods on the NSGo engine thread (Scope.Post for background feeds).
+// A host that changes symbol or period must stop or discard the old feed.
 type Chart struct {
-	options   Options
-	theme     Theme
-	precision int
-	data      store
-	window    viewport
-	revision  *core.Signal[uint64]
-	cursor    *core.Signal[cursor]
-	bounds    core.Size
+	options        Options
+	priceStyle     PriceStyle
+	theme          Theme
+	precision      int
+	data           chartcore.Store
+	window         chartcore.Viewport
+	revision       *core.Signal[uint64]
+	plotRevision   *core.Signal[uint64]
+	tailRevision   *core.Signal[uint64]
+	cursor         *core.Signal[cursor]
+	cursorFrame    *core.Memo[cursorFrame]
+	cursorDetails  *core.Memo[cursorContent]
+	cursorInk      *core.Signal[core.Color]
+	appearance     *core.Signal[uint64]
+	slide          *core.Signal[*panSlab]
+	env            *core.Env
+	bounds         core.Size
+	layoutRevision *core.Signal[uint64]
+	dataRevision   *core.Signal[uint64]
+	registry       map[string]IndicatorDefinition
+	indicators     []indicatorInstance
+	panes          []PaneOptions
+	drawing        drawingState
+	series         Series
+	generation     uint64
 }
 
-// New creates a chart that lives for the supplied NSGo scope.
+// New creates a chart tied to the supplied NSGo scope.
 func New(cx *core.Scope, options Options) *Chart {
-	if options.Height <= 0 {
+	if !chartcore.Finite(float64(options.Height)) || options.Height <= 0 || options.Height > 32768 {
 		options.Height = 380
 	}
 	if options.TestID == "" {
@@ -74,151 +104,303 @@ func New(cx *core.Scope, options Options) *Chart {
 	if options.PriceDecimals != nil {
 		precision = min(12, max(0, *options.PriceDecimals))
 	}
-	c := &Chart{options: options, theme: theme, precision: precision, revision: core.NewSignal(cx, uint64(0)), cursor: core.NewSignal(cx, cursor{})}
-	c.window.reset(0)
+	c := &Chart{options: options, theme: theme, precision: precision,
+		revision: core.NewSignal(cx, uint64(0)), tailRevision: core.NewSignal(cx, uint64(0)), cursor: core.NewSignal(cx, cursor{})}
+	c.plotRevision = core.NewSignal(cx, uint64(0))
+	c.layoutRevision = core.NewSignal(cx, uint64(0))
+	c.dataRevision = core.NewSignal(cx, uint64(0))
+	c.drawing.revision = core.NewSignal(cx, uint64(0))
+	c.slide = core.NewSignal[*panSlab](cx, nil)
+	c.env = cx.Env()
+	c.cursorInk = core.NewSignal(cx, c.theme.Cursor)
+	c.appearance = core.NewSignal(cx, uint64(0))
+	c.cursorFrame = core.NewMemo(cx, c.makeCursorFrame)
+	c.cursorDetails = core.NewMemo(cx, func() cursorContent { return c.cursorFrame.Get().content })
+	c.registry = make(map[string]IndicatorDefinition)
+	c.registerBuiltins()
+	c.window.Reset(0)
 	return c
 }
 
-func (c *Chart) invalidate() { c.revision.Update(func(old uint64) uint64 { return old + 1 }) }
+func (c *Chart) dataChanged() { c.dataRevision.Update(func(n uint64) uint64 { return n + 1 }) }
 
-// SetData replaces history atomically and scrolls to the latest bar. bars
-// must be ordered by timestamp. The caller retains ownership of the slice.
+func (c *Chart) invalidateFrame() { c.revision.Update(func(n uint64) uint64 { return n + 1 }) }
+func (c *Chart) invalidate() {
+	c.slide.Set(nil)
+	c.plotRevision.Update(func(n uint64) uint64 { return n + 1 })
+	c.invalidateFrame()
+}
+
+// SetData atomically replaces history, clears the cursor and follows the
+// latest bar at the default candle spacing. Input must already be ordered.
 func (c *Chart) SetData(bars []Bar) error {
-	if err := c.data.replace(bars); err != nil {
+	if err := c.data.Replace(bars); err != nil {
 		return err
 	}
-	c.window.reset(len(c.data.bars))
+	for _, in := range c.indicators {
+		in.series.Reset(&c.data)
+	}
+	c.drawing.cancel()
+	c.window.Reset(c.data.Len())
+	c.generation++
+	c.dataChanged()
 	c.cursor.Set(cursor{})
 	c.invalidate()
 	return nil
 }
 
-// UpdateBar replaces the last timestamp or appends a newer bar. A viewport
-// already at the latest bar follows the feed; a historical view stays put.
-func (c *Chart) UpdateBar(b Bar) error {
-	follow := c.window.right == len(c.data.bars)
-	appended, err := c.data.update(b)
-	if err != nil {
+// PrependHistory inserts an older, non-overlapping page while preserving
+// the existing view's time anchor. The chart does not fetch history itself.
+func (c *Chart) PrependHistory(bars []Bar) error {
+	if len(bars) == 0 {
+		return nil
+	}
+	if err := c.data.Prepend(bars); err != nil {
 		return err
 	}
-	if appended && follow {
-		c.window.right = len(c.data.bars)
+	for _, in := range c.indicators {
+		in.series.Prepend(&c.data, len(bars))
+	}
+	c.window.Prepend(len(bars))
+	c.dataChanged()
+	c.invalidate()
+	return nil
+}
+
+// UpdateBar replaces the last timestamp or appends a newer one.
+func (c *Chart) UpdateBar(b Bar) error {
+	before := c.window.Projection(c.window.Width())
+	r := before.Visible()
+	n := c.data.Len()
+	var limits chartcore.PriceScale
+	var volume float64
+	var scales map[PaneID]chartcore.PriceScale
+	var patchTail bool
+	if n > 0 && r.To == n && b.Timestamp == c.data.Bar(n-1).Timestamp && b != c.data.Bar(n-1) {
+		// Same-period ticks that don't change either axis can repaint only
+		// the narrow retained Canvas for the newest bar and its MA edge.
+		_, patchTail = tailRegionFor(c.geometry(c.bounds), n)
+		if patchTail {
+			limits, volume, scales = c.paneScales(c.geometry(c.bounds), r)
+		}
+	}
+	changed, appended, err := c.data.Update(b)
+	if err != nil || !changed {
+		return err
+	}
+	for _, in := range c.indicators {
+		in.series.Update(&c.data)
+	}
+	if appended {
+		c.window.Append()
+	}
+	c.dataChanged()
+	after := c.window.Projection(c.window.Width())
+	if tile := c.slide.Get(); tile != nil && (appended && c.window.Following() || tile.geometry.Time.Visible().To >= c.data.Len()-1) {
+		c.invalidate()
+		return nil
+	}
+	// A tick outside the displayed interval cannot change candle geometry,
+	// visible indicators or the hovered tooltip. Keep recording the same
+	// frame if appending also left the viewport unchanged.
+	if r.From < r.To && r == after.Visible() && c.data.Len()-1 >= r.To &&
+		before.Center(r.From) == after.Center(r.From) {
+		return nil
+	}
+	if patchTail {
+		nextLimits, nextVolume, nextScales := c.paneScales(c.geometry(c.bounds), r)
+		if nextLimits == limits && nextVolume == volume && maps.Equal(nextScales, scales) {
+			c.tailRevision.Update(func(version uint64) uint64 { return version + 1 })
+			return nil
+		}
 	}
 	c.invalidate()
 	return nil
 }
 
-// VisibleRange exposes the currently visible half-open index range.
-func (c *Chart) VisibleRange() Range { c.revision.Get(); return c.window.visible(len(c.data.bars)) }
+// VisibleRange returns the indices of all visible bars, including partially
+// visible ones. A chart not yet laid out has an empty visible range.
+func (c *Chart) VisibleRange() Range {
+	c.revision.Get()
+	return c.window.Projection(c.window.Width()).Visible()
+}
+
+// FollowingLatest reports whether new bars should remain pinned to the right.
+func (c *Chart) FollowingLatest() bool { c.revision.Get(); return c.window.Following() }
 
 // PanBars pans toward newer bars with positive deltas, older with negative.
-func (c *Chart) PanBars(delta int) {
-	before := c.window.right
-	c.window.pan(delta, len(c.data.bars))
-	if before != c.window.right {
+func (c *Chart) PanBars(delta int) { c.pan(float64(delta)) }
+func (c *Chart) pan(delta float64) {
+	if c.window.Pan(delta) {
 		c.invalidate()
 	}
 }
 
-// ZoomAt asks for the given number of visible bars and keeps the point
-// indicated by anchor (0 left, 1 right) fixed where the history permits.
+// ZoomAt requests a visible span in bars, anchored at a fraction of the
+// plot width (0 is left; 1 is right). Layout and spacing bounds may clamp it.
 func (c *Chart) ZoomAt(bars int, anchor float64) {
-	before := c.window
-	c.window.zoom(bars, anchor, len(c.data.bars))
-	if c.window != before {
+	if !chartcore.Finite(anchor) {
+		return
+	}
+	width := c.window.Width()
+	c.zoom(width/float64(max(1, bars)), width*min(1, max(0, anchor)))
+}
+func (c *Chart) zoom(space, x float64) {
+	if c.window.Zoom(space, x) {
 		c.invalidate()
 	}
 }
 
-// ScrollToLatest returns the viewport to the latest bar.
-func (c *Chart) ScrollToLatest() { c.PanBars(len(c.data.bars)) }
+// ScrollToLatest returns the viewport to the latest bar and resumes following.
+func (c *Chart) ScrollToLatest() {
+	if c.window.Latest() {
+		c.invalidate()
+	}
+}
 
-// View returns the native chart node; mount it exactly once.
+func (c *Chart) geometry(size core.Size) chartcore.Geometry {
+	if len(c.panes) == 0 {
+		return chartcore.Layout(float64(size.Width), float64(size.Height), c.precision, c.window)
+	}
+	var panes [8]chartcore.Pane
+	for i, p := range c.panes {
+		panes[i] = chartcore.Pane{ID: string(p.ID), Weight: p.Weight}
+	}
+	return chartcore.LayoutPanes(float64(size.Width), float64(size.Height), c.precision, c.window, panes[:len(c.panes)])
+}
+
+// View returns the native chart node. Mount it once per Chart.
 func (c *Chart) View() core.Node {
 	id := c.options.TestID
-	point := func(p core.Point) { c.cursor.Set(cursor{float32(p.X), float32(p.Y), true}) }
+	point := func(p core.Point) { c.cursor.Set(cursor{float64(p.X), float64(p.Y), true}) }
 	hide := func() { c.cursor.Set(cursor{}) }
-	geometry := func() geometry {
-		return layout(float32(c.bounds.Width), float32(c.bounds.Height), c.window.visible(len(c.data.bars)))
-	}
-	ratio := func(x core.Points) float64 {
-		w := geometry().plotW
-		if w == 0 {
-			return 0.5
-		}
-		return float64(x) / float64(w)
-	}
-	var panDelta int
-	var pinchSpan int
-	var wheelRemainder float64
+	var panLast, pinchSpace float64
 	absolute := core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Width: core.Pct(100), Height: core.Pct(100)}
+	canvasSize := core.Style{Width: core.Pct(100), Height: core.Pct(100)}
 	return core.View{
-		TestID:   id,
-		Style:    core.Style{Width: core.Pct(100), Height: core.Pt(c.options.Height)},
-		OnLayout: func(b core.Bounds) { c.bounds = b.Size },
+		TestID: id,
+		StyleFunc: func() core.Style {
+			c.layoutRevision.Get()
+			return core.Style{Width: core.Pct(100), Height: core.Pt(c.options.Height)}
+		},
+		OnLayout: func(b core.Bounds) {
+			sizeChanged := c.bounds != b.Size
+			c.bounds = b.Size
+			w := chartcore.PlotWidth(float64(b.Size.Width), float64(b.Size.Height), c.precision)
+			if c.window.Resize(w) || sizeChanged {
+				c.invalidate()
+			}
+		},
 		OnMouseMove: func(e core.MouseEvent) {
 			if e.PressedButton == core.MouseButtonNone {
 				point(e.Position)
+				c.previewOverlay(plotPoint(e.Position))
 			}
 		},
 		OnMouseLeave: func(core.MouseEvent) { hide() },
 		OnPress: func(e core.PressEvent) {
 			if !e.Keyboard {
 				point(e.Position)
+				c.pressOverlay(plotPoint(e.Position))
 			}
 		},
-		PanActivation: core.PanActivation{ActiveOffsetX: 6, FailOffsetY: 8},
+		OnKeyDown: func(e core.KeyEvent) bool {
+			switch e.Key {
+			case "Escape":
+				return c.CancelDrawing()
+			case "Delete", "Backspace":
+				return c.DeleteSelectedDrawing()
+			case "ArrowLeft":
+				c.PanBars(-1)
+				return true
+			case "ArrowRight":
+				c.PanBars(1)
+				return true
+			case "Home":
+				c.ScrollToLatest()
+				return true
+			}
+			return false
+		},
+		OnPressDown: func(e core.PressEvent) {
+			if !e.Keyboard {
+				c.prepareDrawingDrag(plotPoint(e.Position))
+			}
+		},
+		PanActivation: core.PanActivation{ActiveOffsetX: 6, ActiveOffsetY: 6},
 		OnPan: func(e core.PanEvent) {
 			if e.Phase == core.GestureBegan {
-				panDelta = 0
+				panLast = 0
 				hide()
 			}
-			g := geometry()
-			if g.step <= 0 {
+			if c.dragDrawing(e) {
 				return
 			}
-			d := int(math.Round(-float64(e.Translation.X) / float64(g.step)))
-			c.PanBars(d - panDelta)
-			panDelta = d
+			x := float64(e.Translation.X)
+			if e.Phase == core.GestureCancelled {
+				c.finishPan()
+				return
+			}
+			delta := (panLast - x) / c.window.Space()
+			panLast = x
+			if e.Phase == core.GestureEnded {
+				if c.window.Pan(delta) {
+					c.invalidate()
+					return
+				}
+				c.finishPan()
+				return
+			}
+			c.pointerPan(delta)
 		},
 		OnPinch: func(e core.GestureEvent) {
-			if e.Phase == core.GestureBegan || pinchSpan == 0 {
-				pinchSpan = c.window.span
+			if e.Phase == core.GestureBegan || pinchSpace == 0 {
+				pinchSpace = c.window.Space()
 				hide()
 			}
 			if e.Phase == core.GestureChanged && e.Value > 0 {
-				span := min(maxBars, max(minBars, float64(pinchSpan)/float64(e.Value)))
-				c.ZoomAt(int(math.Round(span)), ratio(e.Position.X))
+				c.zoom(pinchSpace*float64(e.Value), float64(e.Position.X))
 			}
 		},
 		OnWheel: func(e core.WheelEvent) {
-			g := geometry()
-			if g.step <= 0 || e.Position.X < 0 || float32(e.Position.X) >= g.plotW {
+			g := c.geometry(c.bounds)
+			x := float64(e.Position.X)
+			if g.Width <= 0 || x < 0 || x >= g.Width {
 				return
 			}
 			if e.Touchpad {
-				if e.Phase == core.GestureBegan {
-					wheelRemainder = 0
-				}
-				wheelRemainder += float64(e.Delta.X) / float64(g.step)
-				delta := int(wheelRemainder)
-				wheelRemainder -= float64(delta)
-				c.PanBars(delta)
+				c.pan(float64(e.Delta.X) / g.Time.Space())
 				return
 			}
 			if e.Delta.Y == 0 {
 				return
 			}
-			factor := math.Exp(min(2, max(-2, float64(e.Delta.Y)/240)))
-			c.ZoomAt(int(math.Round(float64(c.window.span)*factor)), ratio(e.Position.X))
+			factor := math.Exp(min(2, max(-2, -float64(e.Delta.Y)/240)))
+			c.zoom(c.window.Space()*factor, x)
 		},
 		Children: []core.Node{
 			core.View{PointerEvents: core.PointerEventsNone, Style: absolute, Children: []core.Node{
-				core.Canvas{Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)}, TestID: id + "-plot", Label: c.options.Label, Draw: c.drawPlot},
+				core.Canvas{Style: canvasSize, TestID: id + "-plot", Label: c.options.Label, Draw: c.drawPlot},
 			}},
+			core.View{PointerEvents: core.PointerEventsNone, StyleFunc: func() core.Style {
+				c.revision.Get()
+				style := absolute
+				tile := tailRegion{}
+				if c.slide.Get() == nil {
+					tile, _ = c.tailRegion(c.geometry(c.bounds))
+				}
+				style.Left, style.Width = core.Pt(core.Points(tile.left)), core.Pt(core.Points(tile.width))
+				return style
+			}, Children: []core.Node{
+				core.Canvas{Style: canvasSize, TestID: id + "-tail", Draw: c.drawTail},
+			}},
+			c.panLayer(id + "-pan"),
 			core.View{PointerEvents: core.PointerEventsNone, Style: absolute, Children: []core.Node{
-				core.Canvas{Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)}, TestID: id + "-cursor", Draw: c.drawCursor},
+				core.Canvas{Style: canvasSize, TestID: id + "-drawings", Draw: c.drawOverlays},
 			}},
+			c.cursorLayer(id+"-crosshair-x", cursorVertical),
+			c.cursorLayer(id+"-crosshair-y", cursorHorizontal),
+			c.cursorLayer(id+"-cursor", cursorTooltip),
 		},
 	}
 }

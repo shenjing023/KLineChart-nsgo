@@ -5,6 +5,7 @@ import (
 	"image/draw"
 	"image/png"
 	"os"
+	"slices"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -28,7 +29,7 @@ func TestDemoPanZoomAndCrosshair(t *testing.T) {
 		t.Fatal("moving pointer re-recorded the candle canvas")
 	}
 	if filename := os.Getenv("KLINECHART_SCREENSHOT"); filename != "" {
-		writePreview(t, filename, canvas.Drawing, overlay.Drawing, canvas.Bounds().Size)
+		writePreview(t, filename, canvas, app.Find("id:klinechart-tail"), overlay)
 	}
 	app.Press("id:older")
 	app.Find("text:History")
@@ -42,17 +43,22 @@ func TestDemoPanZoomAndCrosshair(t *testing.T) {
 	app.Find("text:History")
 }
 
-func writePreview(t *testing.T, filename string, base, over *core.Drawing, size core.Size) {
+func writePreview(t *testing.T, filename string, base *nsgotest.View, layers ...*nsgotest.View) {
 	t.Helper()
-	background, err := nsgotest.Render(base, size, 1)
+	frame := base.Bounds()
+	background, err := nsgotest.Render(base.Drawing, frame.Size, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cursor, err := nsgotest.Render(over, size, 1)
-	if err != nil {
-		t.Fatal(err)
+	for _, view := range layers {
+		bounds := view.Bounds()
+		layer, err := nsgotest.Render(view.Drawing, bounds.Size, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		offset := image.Pt(int(bounds.Origin.X-frame.Origin.X), int(bounds.Origin.Y-frame.Origin.Y))
+		draw.Draw(background, layer.Bounds().Add(offset), layer, image.Point{}, draw.Over)
 	}
-	draw.Draw(background, background.Bounds(), cursor, image.Point{}, draw.Over)
 	f, err := os.Create(filename)
 	if err != nil {
 		t.Fatal(err)
@@ -61,4 +67,42 @@ func writePreview(t *testing.T, filename string, base, over *core.Drawing, size 
 	if err := png.Encode(f, background); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestDemoLoadsHistoryAndFeedsBarsWhileBrowsing(t *testing.T) {
+	app := nsgotest.Start(t, Root, nsgotest.Size(920, 610))
+	app.Press("id:older")
+	app.Find("text:History")
+	app.HoverAt("id:klinechart", core.Point{X: 390, Y: 146})
+	initial := cursorLabels(t, app.Find("id:klinechart-cursor").Drawing)
+	for _, button := range []string{"id:history", "id:history", "id:live"} {
+		app.Press(button)
+		app.Find("text:History")
+		app.HoverAt("id:klinechart", core.Point{X: 390, Y: 146})
+		got := cursorLabels(t, app.Find("id:klinechart-cursor").Drawing)
+		if !slices.Equal(got, initial) {
+			t.Fatalf("%s changed the bar under the same cursor position: %v → %v", button, initial, got)
+		}
+	}
+	app.Press("id:latest")
+	app.Find("text:Latest data")
+	app.Press("id:live")
+	app.Find("text:Latest data")
+}
+
+func cursorLabels(t *testing.T, d *core.Drawing) []string {
+	t.Helper()
+	if d == nil {
+		t.Fatal("no cursor drawing")
+	}
+	var labels []string
+	for _, op := range d.Ops {
+		if op.Text != "" {
+			labels = append(labels, op.Text)
+		}
+	}
+	if len(labels) != 4 {
+		t.Fatalf("expected timestamp, OHLC and VOL in cursor: %v", labels)
+	}
+	return labels
 }
