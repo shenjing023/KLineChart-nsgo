@@ -136,3 +136,52 @@ func TestDrawToolCanPanWithoutCompletingOrLosingItsAnchor(t *testing.T) {
 		})
 	}
 }
+
+func TestHorizontalDrawingSurvivesMissingHistoryButOtherKindsWait(t *testing.T) {
+	bars := historyBars(360)
+	app, c := withChart(t, bars)
+	anchor := DataPoint{PricePane, bars[50].Timestamp, 305}
+	check := func(wantH, wantV bool) {
+		t.Helper()
+		f := c.coordinateFrameFor(c.bounds)
+		h, ok := c.drawingSegment(f, c.drawing.items[0])
+		if ok != wantH || (ok && (h.a.X != 0 || h.b.X != f.geometry.Width || h.a.Y != h.b.Y)) {
+			t.Errorf("horizontal segment %v, present=%v, wanted %v", h, ok, wantH)
+		}
+		_, ok = c.drawingSegment(f, c.drawing.items[1])
+		if ok != wantV {
+			t.Errorf("vertical time anchor present=%v, wanted %v", ok, wantV)
+		}
+		if c.SnapshotDrawings().Drawings[0].Start != anchor {
+			t.Error("stored compatibility timestamp changed")
+		}
+		if wantH && f.price.Low < anchor.Value && f.price.High > anchor.Value {
+			if i, _ := c.hitDrawing(PlotPoint{f.geometry.Width / 2, h.a.Y}); i != 0 {
+				t.Error("rendered horizontal line cannot be selected")
+			}
+		}
+	}
+	app.Post(func() {
+		for _, d := range []Drawing{
+			{ID: "horizontal", Kind: HorizontalLine, Start: anchor},
+			{ID: "vertical", Kind: VerticalLine, Start: anchor},
+		} {
+			if err := c.AddDrawing(d); err != nil {
+				t.Error(err)
+			}
+		}
+		check(true, true)
+		if err := c.SetData(bars[150:]); err != nil {
+			t.Error(err)
+		}
+		check(true, false)
+		if err := c.PrependHistory(bars[:150]); err != nil {
+			t.Error(err)
+		}
+		check(true, true)
+		if err := c.SetData(nil); err != nil {
+			t.Error(err)
+		}
+		check(false, false)
+	})
+}

@@ -38,23 +38,26 @@ func trimSegment(s segment, w, top, bottom float64) (segment, bool) {
 
 func (c *Chart) drawingSegment(f coordinateFrame, d Drawing) (segment, bool) {
 	axis, scale, visible := f.axis(d.Start.Pane)
-	if !visible {
+	if !visible || c.data.Len() == 0 {
 		return segment{}, false
+	}
+	projectY := func(value float64) float64 {
+		return min(1e12, max(-1e12, scale.Y(value, axis.Top, axis.Bottom)))
+	}
+	if d.Kind == HorizontalLine {
+		y := projectY(d.Start.Value)
+		return segment{PlotPoint{0, y}, PlotPoint{f.geometry.Width, y}}, true
 	}
 	screen := func(p DataPoint) (PlotPoint, bool) {
 		i, ok := c.data.Index(p.Timestamp)
 		if !ok {
 			return PlotPoint{}, false
 		}
-		y := scale.Y(p.Value, axis.Top, axis.Bottom)
-		return PlotPoint{f.geometry.Time.Center(i), min(1e12, max(-1e12, y))}, true
+		return PlotPoint{f.geometry.Time.Center(i), projectY(p.Value)}, true
 	}
 	start, ok := screen(d.Start)
 	if !ok {
 		return segment{}, false
-	}
-	if d.Kind == HorizontalLine {
-		return segment{PlotPoint{0, start.Y}, PlotPoint{f.geometry.Width, start.Y}}, true
 	}
 	if d.Kind == VerticalLine {
 		return segment{PlotPoint{start.X, axis.Top}, PlotPoint{start.X, axis.Bottom}}, true
