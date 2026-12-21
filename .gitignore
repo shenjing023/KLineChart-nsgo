@@ -32,3 +32,25 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# 编译与压测二进制产物
+winbench-release.exe
+workstation-release.exe
+klinechart-demo.exe
+klinechart-workstation.exe
+
+# 本地压测数据与原始 JSON 输出（结论已合并至 docs/PERFORMANCE.md）
+bench_100k.csv
+winbench-run-*.json
+winbench-report.md
+
+# 运行时画线保存临时文件与性能剖析文件
+.kline-drawings-*.tmp
+*.pprof
+*.prof
+
+# 编辑器与系统文件
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
