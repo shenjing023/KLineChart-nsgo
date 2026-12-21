@@ -38,7 +38,7 @@ func TestFullRebuildMatchesPrependAndTailForAllIndicators(t *testing.T) {
 			t.Error(err)
 		}
 		ids := c.RegisteredIndicators()
-		if !slices.Equal(ids, []string{"BOLL", "EMA", "KDJ", "MACD", "RSI"}) {
+		if !slices.Equal(ids, []string{"BOLL", "EMA", "KDJ", "MACD", "RSI", "RSI-WILDER"}) {
 			t.Errorf("definitions: %v", ids)
 		}
 		calls := 0
