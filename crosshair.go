@@ -85,7 +85,8 @@ func (c *Chart) makeCursorFrame() cursorFrame {
 	}
 	tx = max(4, min(width-boxW-4, tx))
 	bar := c.data.Bar(i)
-	boxH := 84.0
+	tipY := g.PriceTop + 4
+	boxH := min(84.0, g.Bottom()-tipY)
 	change, hasChange := 0.0, false
 	if i > 0 {
 		if prior := c.data.Bar(i - 1).Close; prior > 0 {
@@ -94,13 +95,18 @@ func (c *Chart) makeCursorFrame() cursorFrame {
 			}
 		}
 	}
-	tipY := g.PriceTop + 4
+	// Prefer the hovered pane. Fit actual reserved rows in that pane
+	// and leave the OHLC box and time ruler untouched.
 	readoutY := tipY + boxH + 4
+	var readout indicatorReadout
 	if axis, found := g.Bounds(pane); found {
-		readoutY = max(readoutY, g.PriceTop+4, min(axis.Top+4, g.Bottom()-(6+16*maxReadoutRows)))
+		firstY := max(readoutY, axis.Top)
+		room := min(maxReadoutRows, int((axis.Bottom-firstY-readoutMargin)/readoutRowHeight))
+		readout = c.cursorIndicators(PaneID(pane), i, room, boxW)
+		if readout.count > 0 {
+			readoutY = min(max(firstY, axis.Top+4), axis.Bottom-readout.height)
+		}
 	}
-	room := min(maxReadoutRows, int((g.Bottom()-readoutY-6)/16))
-	readout := c.cursorIndicators(PaneID(pane), i, room, boxW)
 	return cursorFrame{
 		shown: true, x: x, y: cur.y, plotWidth: g.Width, top: g.PriceTop, bottom: g.Bottom(),
 		tipX: tx, tipY: tipY,
@@ -173,10 +179,14 @@ func (c *Chart) drawCursorTooltip(d *core.Drawing) {
 	d.SetTextBaseline(core.BaselineMiddle).SetTextAlign(core.TextAlignStart).SetFillColor(c.theme.Text)
 	clip(d, 6, 2, v.width-12, v.height-4)
 	b := v.bar
-	text(d, c.date(b.Timestamp, "2006-01-02 15:04"), 8, 10)
-	text(d, "O "+c.price(b.Open)+"   H "+c.price(b.High), 8, 26)
-	text(d, "L "+c.price(b.Low)+"   C "+c.price(b.Close), 8, 42)
-	text(d, "VOL "+briefVolume(b.Volume), 8, 58)
+	// Keep all five rows as the plot approaches its 140pt minimum.
+	// At standard height this is the original 16pt spacing.
+	step := (v.height - 4) / 5
+	rowY := func(i int) float64 { return 2 + (float64(i)+.5)*step }
+	text(d, c.date(b.Timestamp, "2006-01-02 15:04"), 8, rowY(0))
+	text(d, "O "+c.price(b.Open)+"   H "+c.price(b.High), 8, rowY(1))
+	text(d, "L "+c.price(b.Low)+"   C "+c.price(b.Close), 8, rowY(2))
+	text(d, "VOL "+briefVolume(b.Volume), 8, rowY(3))
 	change := "—"
 	if v.hasPriorChange {
 		if math.Abs(v.priorChange) < 10_000 {
@@ -185,7 +195,7 @@ func (c *Chart) drawCursorTooltip(d *core.Drawing) {
 			change = shortNumber(v.priorChange) + "%"
 		}
 	}
-	text(d, "Prev "+change, 8, 74)
+	text(d, "Prev "+change, 8, rowY(4))
 	d.Restore()
 }
 
@@ -203,7 +213,7 @@ func (c *Chart) drawCursorReadout(d *core.Drawing) {
 	clip(d, 6, 2, r.width-12, r.height-4)
 	for i := 0; i < r.count; i++ {
 		row := r.labels[i]
-		y := 11 + 16*float64(i)
+		y := 11 + readoutRowHeight*float64(i)
 		name := row.name
 		available := r.width - 24 - float64(d.MeasureText(row.value, smallFont))
 		if r.omitted > 0 && r.height < 24 {
@@ -227,7 +237,7 @@ func (c *Chart) drawCursorReadout(d *core.Drawing) {
 	}
 	if r.omitted > 0 && r.height >= 24 {
 		d.SetTextAlign(core.TextAlignStart)
-		text(d, fmt.Sprintf("+%d more", r.omitted), 8, 11+16*float64(r.count))
+		text(d, fmt.Sprintf("+%d more", r.omitted), 8, 11+readoutRowHeight*float64(r.count))
 	}
 	d.Restore()
 }
