@@ -295,10 +295,15 @@ func (c *Chart) drawTail(d *core.Drawing, size core.Size) {
 func (c *Chart) drawAxes(d *core.Drawing, g chartcore.Geometry, p chartcore.PriceScale, volume float64, scales map[PaneID]chartcore.PriceScale) {
 	d.SetStrokeColor(c.theme.Grid).SetLineWidth(1).SetTextAlign(core.TextAlignStart).SetFillColor(c.theme.Muted)
 	n := min(5, max(2, int((g.PriceBottom-g.PriceTop)/20)))
-	for i := range n {
-		y := g.PriceTop + (g.PriceBottom-g.PriceTop)*float64(i)/float64(n-1)
-		line(d, 0, y, g.Width, y)
-		text(d, c.price(p.ValueAt(y, g.PriceTop, g.PriceBottom)), g.Width+5, y)
+	values, count := chartcore.PriceTicks(p, n, math.Pow10(-c.precision))
+	lastLabel := ""
+	for _, value := range values[:count] {
+		if label := c.price(value); label != lastLabel {
+			y := p.Y(value, g.PriceTop, g.PriceBottom)
+			line(d, 0, y, g.Width, y)
+			text(d, label, g.Width+5, y)
+			lastLabel = label
+		}
 	}
 	line(d, 0, g.VolumeTop, g.Width, g.VolumeTop)
 	line(d, 0, g.VolumeBottom, g.Width, g.VolumeBottom)
