@@ -293,6 +293,7 @@ func (c *Chart) View() core.Node {
 	point := func(p core.Point) { c.cursor.Set(cursor{float64(p.X), float64(p.Y), true}) }
 	hide := func() { c.cursor.Set(cursor{}) }
 	var panLast, pinchSpace float64
+	var suppressPanPress bool
 	absolute := core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Width: core.Pct(100), Height: core.Pct(100)}
 	canvasSize := core.Style{Width: core.Pct(100), Height: core.Pct(100)}
 	return core.View{
@@ -317,7 +318,7 @@ func (c *Chart) View() core.Node {
 		},
 		OnMouseLeave: func(core.MouseEvent) { hide() },
 		OnPress: func(e core.PressEvent) {
-			if !e.Keyboard {
+			if !e.Keyboard && !suppressPanPress {
 				point(e.Position)
 				c.pressOverlay(plotPoint(e.Position))
 			}
@@ -342,6 +343,7 @@ func (c *Chart) View() core.Node {
 		},
 		OnPressDown: func(e core.PressEvent) {
 			if !e.Keyboard {
+				suppressPanPress = false
 				c.prepareDrawingDrag(plotPoint(e.Position))
 			}
 		},
@@ -349,6 +351,9 @@ func (c *Chart) View() core.Node {
 		OnPan: func(e core.PanEvent) {
 			if e.Phase == core.GestureBegan {
 				panLast = 0
+				// GTK can report drag-end before the click recognizer
+				// sees the same release. Only a new down re-arms press.
+				suppressPanPress = true
 				hide()
 			}
 			if c.dragDrawing(e) {

@@ -360,7 +360,7 @@ func (c *Chart) prepareDrawingDrag(p PlotPoint) {
 func (c *Chart) dragDrawing(e core.PanEvent) bool {
 	s := &c.drawing
 	if s.tool != "" {
-		// The pan recognizer has cancelled the press. Drop only the
+		// The view suppresses a press after pan activation. Drop only the
 		// pointer preview; the tool and its first data anchor survive.
 		if e.Phase == core.GestureBegan && s.draft != nil {
 			s.draft = nil

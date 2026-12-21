@@ -274,3 +274,49 @@ func TestHideDefaultAveragesChangesOnlyPriceLayerAndScale(t *testing.T) {
 		t.Fatal("show did not restore the legend")
 	}
 }
+
+func TestNativeReleaseAfterRecognizedPanIsNotAPress(t *testing.T) {
+	var c *Chart
+	var view core.View
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = New(cx, Options{})
+		if err := c.SetData(historyBars(400)); err != nil {
+			t.Error(err)
+		}
+		view = c.View().(core.View)
+		return view
+	}, nsgotest.Size(960, 410))
+	app.Settle()
+	app.Post(func() {
+		if err := c.BeginDrawing(TrendLine); err != nil {
+			t.Error(err)
+		}
+		first := core.PressEvent{Position: core.Point{X: 480, Y: 125}}
+		view.OnPressDown(first)
+		view.OnPress(first)
+		if c.drawing.start == nil {
+			t.Error("failed to place first anchor")
+			return
+		}
+		anchor := *c.drawing.start
+		before := c.VisibleRange()
+		view.OnPressDown(core.PressEvent{Position: core.Point{X: 350, Y: 135}})
+		for _, phase := range []core.GesturePhase{core.GestureBegan, core.GestureChanged, core.GestureEnded} {
+			view.OnPan(core.PanEvent{Phase: phase, Position: core.Point{X: 550, Y: 135}, Translation: core.Point{X: 200}})
+		}
+		// Unlike nsgotest.Drag, GTK can emit a press if dragEnd
+		// clears its panning state before pointerUp checks it.
+		view.OnPress(core.PressEvent{Position: core.Point{X: 550, Y: 135}})
+		if c.VisibleRange().To >= before.To || len(c.SnapshotDrawings().Drawings) != 0 || c.drawing.start == nil || *c.drawing.start != anchor {
+			t.Error("a late backend release was treated as a click or pan did not move")
+		}
+		second := core.PressEvent{Position: core.Point{X: 620, Y: 142}}
+		view.OnPressDown(second)
+		view.OnPress(second)
+		drawings := c.SnapshotDrawings().Drawings
+		if len(drawings) != 1 || drawings[0].Start != anchor || drawings[0].End == nil {
+			t.Error("next physical click failed to finish the original drawing")
+		}
+	})
+	app.Settle()
+}
