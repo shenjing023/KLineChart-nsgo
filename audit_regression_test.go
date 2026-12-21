@@ -320,3 +320,78 @@ func TestNativeReleaseAfterRecognizedPanIsNotAPress(t *testing.T) {
 	})
 	app.Settle()
 }
+
+func TestReadoutsStayInsideTheirPaneAndRuler(t *testing.T) {
+	for _, height := range []core.Points{280, 140} {
+		t.Run(fmt.Sprint(height), func(t *testing.T) {
+			var c *Chart
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				c = New(cx, Options{Height: height})
+				if err := c.SetData(historyBars(150)); err != nil {
+					t.Error(err)
+				}
+				if height == 280 {
+					for _, name := range []string{"upper", "middle", "bottom"} {
+						if err := c.AddPane(PaneOptions{ID: PaneID(name), Label: name}); err != nil {
+							t.Error(err)
+						}
+					}
+					def := IndicatorDefinition{Name: "One value", Lookback: 1, Plots: linePlots("MID7"), Calculate: func(in IndicatorInput, v, _ []float64) { v[0] = in.Current().Close }}
+					if err := c.RegisterIndicator("MID-TEST", def); err != nil {
+						t.Error(err)
+					}
+					if err := c.AddIndicator("mid", "MID-TEST", "bottom"); err != nil {
+						t.Error(err)
+					}
+				}
+				return c.View()
+			}, nsgotest.Size(950, height+20))
+			app.Settle()
+			var target core.Point
+			app.Post(func() {
+				g := c.geometry(c.bounds)
+				target = core.Point{X: 400, Y: 65}
+				if height == 280 {
+					pane, ok := g.Bounds("bottom")
+					if !ok {
+						t.Error("bottom pane missing")
+					}
+					target.Y = core.Points((pane.Top + pane.Bottom) / 2)
+				}
+			})
+			app.Settle()
+			app.HoverAt("id:klinechart", target)
+			box := app.Find("id:klinechart-cursor")
+			rows := 0
+			for _, op := range box.Drawing.Ops {
+				if op.Text != "" {
+					rows++
+				}
+			}
+			if rows != 5 {
+				t.Fatalf("OHLC tooltip drew %d rows, want 5", rows)
+			}
+			app.Post(func() {
+				f := c.cursorFrame.Get()
+				g := c.geometry(c.bounds)
+				if !f.shown {
+					t.Error("no hovered row")
+					return
+				}
+				if f.tipY+f.content.height > g.Bottom() {
+					t.Errorf("tooltip covers ruler: bottom %.3f > %.3f", f.tipY+f.content.height, g.Bottom())
+				}
+				if height == 280 {
+					a, _ := g.Bounds("bottom")
+					if f.readoutY < a.Top || f.readoutY+f.readout.height > a.Bottom {
+						t.Errorf("readout [%g,%g] outside selected pane [%g,%g]", f.readoutY, f.readoutY+f.readout.height, a.Top, a.Bottom)
+					}
+					if f.readout.count != 1 || f.readout.height >= a.Bottom-a.Top {
+						t.Error("fixture should fit one row within the active pane")
+					}
+				}
+			})
+			app.Settle()
+		})
+	}
+}

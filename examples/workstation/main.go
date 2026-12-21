@@ -4,11 +4,11 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
-
-	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -18,6 +18,9 @@ import (
 	chart "github.com/shenjing023/KLineChart-nsgo"
 )
 
+// The launch option and on-chart selector use the same indicator order.
+var extraIndicators = [...]string{"", "RSI", "RSI-WILDER", "KDJ", "EMA", "BOLL"}
+
 func main() {
 	input := flag.String("csv", "", "CSV data source: timestamp,open,high,low,close,volume (Unix milliseconds)")
 	drawingFile := flag.String("drawings", "", "Optional versioned JSON file for drawing persistence")
@@ -25,7 +28,7 @@ func main() {
 	interval := flag.String("interval", "source", "Optional CSV interval metadata")
 	live := flag.Bool("live-stdin", false, "Load the complete CSV history, then read incremental OHLCV rows from stdin")
 	styles := flag.String("style", "candle", "Price display: candle, hollow, ohlc or line")
-	extra := flag.String("indicator", "", "Optional bottom pane: EMA, BOLL, RSI, RSI-WILDER or KDJ")
+	extra := flag.String("indicator", "", "Optional bottom pane: "+strings.Join(extraIndicators[1:], ", "))
 	flag.Parse()
 	sty := chart.PriceStyle(strings.ToLower(*styles))
 	if !sty.Valid() {
@@ -33,7 +36,7 @@ func main() {
 		os.Exit(2)
 	}
 	ind := strings.ToUpper(strings.TrimSpace(*extra))
-	if ind != "" && ind != "EMA" && ind != "BOLL" && ind != "RSI" && ind != "RSI-WILDER" && ind != "KDJ" {
+	if !slices.Contains(extraIndicators[:], ind) {
 		fmt.Fprintln(os.Stderr, "unknown -indicator:", *extra)
 		os.Exit(2)
 	}
@@ -206,15 +209,8 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 		stopReplay = cx.AfterFunc(100*time.Millisecond, replay)
 	}
 	cycleIndicator := func() {
-		list := []string{"", "RSI", "KDJ", "EMA", "BOLL"}
-		idx := 0
-		for i, n := range list {
-			if o.indicator == n {
-				idx = i
-				break
-			}
-		}
-		next := list[(idx+1)%len(list)]
+		idx := max(0, slices.Index(extraIndicators[:], o.indicator))
+		next := extraIndicators[(idx+1)%len(extraIndicators)]
 		if o.indicator != "" {
 			c.RemoveIndicator("extra")
 		}

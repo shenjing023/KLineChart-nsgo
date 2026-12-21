@@ -33,6 +33,7 @@ type IndicatorSeries struct {
 	plots, state, lookback int
 	calculate              Calculator
 	points, initial        []float64
+	head                   int // reserved rows before row zero (only stateless)
 }
 
 func NewIndicatorSeries(plots, state, lookback int, calculate Calculator) *IndicatorSeries {
@@ -43,16 +44,28 @@ func NewIndicatorSeries(plots, state, lookback int, calculate Calculator) *Indic
 	return s
 }
 
+func (s *IndicatorSeries) active() []float64 {
+	return s.points[s.head*(s.plots+s.state):]
+}
+
 func (s *IndicatorSeries) Value(row, plot int) float64 {
-	return s.points[row*(s.plots+s.state)+plot]
+	return s.active()[row*(s.plots+s.state)+plot]
 }
 
 func (s *IndicatorSeries) Reset(store *Store) {
 	stride := s.plots + s.state
 	n := store.Len() * stride
 	if n == 0 {
-		s.points = nil
+		s.points, s.head = nil, 0
 		return
+	}
+	if s.state == 0 {
+		// Every row will be recalculated, so the active prefix can be
+		// repositioned without preserving the old rows.
+		s.head = historyReserve(store.Len())
+		n += s.head * stride
+	} else {
+		s.head = 0
 	}
 	if cap(s.points) < n {
 		spare := 0
@@ -74,7 +87,8 @@ func (s *IndicatorSeries) Reset(store *Store) {
 func (s *IndicatorSeries) Update(store *Store) {
 	i := store.Len() - 1
 	stride := s.plots + s.state
-	s.points = slices.Grow(s.points, (i+1)*stride-len(s.points))[:(i+1)*stride]
+	n := (i + 1 + s.head) * stride
+	s.points = slices.Grow(s.points, n-len(s.points))[:n]
 	s.row(store, i)
 }
 
@@ -84,9 +98,17 @@ func (s *IndicatorSeries) Prepend(store *Store, added int) {
 		s.Reset(store)
 		return
 	}
-	old := s.points
-	s.points = make([]float64, store.Len()*s.plots)
-	copy(s.points[added*s.plots:], old)
+	if added <= 0 {
+		return
+	}
+	if s.head < added {
+		reserve := historyReserve(store.Len())
+		head := reserve + added
+		next := make([]float64, (reserve+store.Len())*s.plots)
+		copy(next[head*s.plots:], s.active())
+		s.points, s.head = next, head
+	}
+	s.head -= added
 	for i := 0; i < min(store.Len(), added+s.lookback-1); i++ {
 		s.row(store, i)
 	}
@@ -95,7 +117,7 @@ func (s *IndicatorSeries) Prepend(store *Store, added int) {
 func (s *IndicatorSeries) row(store *Store, index int) {
 	stride := s.plots + s.state
 	start, end := index*stride, (index+1)*stride
-	p := s.points
+	p := s.active()
 	previous := s.initial
 	if index > 0 {
 		previous = p[start-s.state : start : start]

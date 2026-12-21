@@ -77,3 +77,27 @@ func TestHostReplayAdvancesWithinEngineScope(t *testing.T) {
 		t.Fatalf("replay pause: %q -> %q", after, final)
 	}
 }
+
+func TestIndicatorSelectorMatchesLaunchOptionsIncludingWilder(t *testing.T) {
+	for _, start := range []string{"", "RSI-WILDER"} {
+		t.Run(start, func(t *testing.T) {
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				return makeWorkstation(cx, demoBars(), demoDataID, "", hostOptions{indicator: start})
+			}, nsgotest.Size(1210, 870))
+			want := []string{"RSI", "RSI-WILDER", "KDJ", "EMA", "BOLL", ""}
+			if start == "RSI-WILDER" {
+				want = append(want[2:], want[:2]...)
+			}
+			for _, id := range want {
+				app.Press("id:indicator-select")
+				label := "Extra indicator: " + id
+				if id == "" {
+					label = "Extra indicator off"
+				}
+				if state := app.Find("id:work-state").Text; !strings.HasSuffix(state, label) {
+					t.Fatalf("expected %q, got %q", label, state)
+				}
+			}
+		})
+	}
+}

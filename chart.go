@@ -176,12 +176,14 @@ func (c *Chart) PrependHistory(bars []Bar) error {
 	if err := c.data.Prepend(bars); err != nil {
 		return err
 	}
-	for _, in := range c.indicators {
-		in.series.Prepend(&c.data, len(bars))
-	}
-	c.window.Prepend(len(bars))
-	c.dataChanged()
-	c.invalidate()
+	c.scope.Batch(func() {
+		for _, in := range c.indicators {
+			in.series.Prepend(&c.data, len(bars))
+		}
+		c.window.Prepend(len(bars))
+		c.dataChanged()
+		c.invalidate()
+	})
 	return nil
 }
 

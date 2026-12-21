@@ -100,7 +100,11 @@ func (c *Chart) drawIndicators(d *core.Drawing, g chartcore.Geometry, r Range, p
 	}
 }
 
-const maxReadoutRows = 4
+const (
+	maxReadoutRows   = 4
+	readoutMargin    = 6.0
+	readoutRowHeight = 16.0
+)
 
 type indicatorReadout struct {
 	labels         [maxReadoutRows]indicatorReadoutRow
@@ -144,7 +148,7 @@ func (c *Chart) cursorIndicators(pane PaneID, index, available int, width float6
 		if result.omitted > 0 && available > 1 {
 			rows++
 		}
-		result.height = 6 + 16*float64(rows)
+		result.height = readoutMargin + readoutRowHeight*float64(rows)
 	}
 	return result
 }

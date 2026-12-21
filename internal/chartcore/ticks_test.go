@@ -35,3 +35,24 @@ func TestPriceTicksAlignedAndBounded(t *testing.T) {
 		}
 	}
 }
+
+func TestPriceTicksOrdinaryPrecisionAndBoundedFallback(t *testing.T) {
+	for _, tc := range []struct {
+		low, high, minStep float64
+		limit              int
+		want               []float64
+	}{
+		{10.1, 19.9, .01, 4, []float64{12.5, 15, 17.5}},
+		{100.2, 109.8, .01, 5, []float64{102, 104, 106, 108}},
+		//  The 5-unit grid has only one
+		// visible point although a 2.5 grid can yield two.
+		{4.2, 9.9, .01, 2, []float64{5, 7.5}},
+		{10.001, 10.004, .01, 5, []float64{10.0025}},
+		{math.Copysign(0, -1), math.Copysign(0, -1), .01, 4, []float64{0}},
+	} {
+		ticks, n := PriceTicks(PriceScale{tc.low, tc.high}, tc.limit, tc.minStep)
+		if !slices.Equal(ticks[:n], tc.want) || (ticks[0] == 0 && math.Signbit(ticks[0])) {
+			t.Errorf("[%g,%g] budget %d: got %v, want %v", tc.low, tc.high, tc.limit, ticks[:n], tc.want)
+		}
+	}
+}
