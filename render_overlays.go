@@ -1,8 +1,10 @@
 package klinechart
 
 import (
-	"github.com/nsgo-dev/nsgo/core"
 	"math"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
 )
 
 type segment struct{ a, b PlotPoint }
@@ -38,32 +40,62 @@ func trimSegment(s segment, w, top, bottom float64) (segment, bool) {
 
 func (c *Chart) drawingSegment(f coordinateFrame, d Drawing) (segment, bool) {
 	axis, scale, visible := f.axis(d.Start.Pane)
-	if !visible || c.data.Len() == 0 {
+	if !visible || c.data.Len() == 0 || !chartcore.Finite(f.geometry.Width) ||
+		!chartcore.Finite(axis.Top) || !chartcore.Finite(axis.Bottom) || axis.Top >= axis.Bottom {
 		return segment{}, false
 	}
-	projectY := func(value float64) float64 {
-		return min(1e12, max(-1e12, scale.Y(value, axis.Top, axis.Bottom)))
+	xAt := func(ts int64) (float64, bool) {
+		i, loaded := c.data.Index(ts)
+		if !loaded {
+			return 0, false
+		}
+		x := f.geometry.Time.Center(i)
+		return x, chartcore.Finite(x)
+	}
+	if d.Kind == VerticalLine {
+		x, loaded := xAt(d.Start.Timestamp)
+		if !loaded {
+			return segment{}, false
+		}
+		// A vertical line needs only its time and the pane's bounds.
+		return segment{PlotPoint{x, axis.Top}, PlotPoint{x, axis.Bottom}}, true
+	}
+	if !chartcore.Finite(scale.Low) || !chartcore.Finite(scale.High) || scale.Low >= scale.High {
+		return segment{}, false
+	}
+	projectY := func(value float64) (float64, bool) {
+		if !chartcore.Finite(value) {
+			return 0, false
+		}
+		// A finite point far outside a valid scale may project to infinity.
+		// Keep the bounded offscreen sentinel for clipping, but reject NaN.
+		y := min(1e12, max(-1e12, scale.Y(value, axis.Top, axis.Bottom)))
+		return y, chartcore.Finite(y)
 	}
 	if d.Kind == HorizontalLine {
-		y := projectY(d.Start.Value)
+		y, good := projectY(d.Start.Value)
+		if !good {
+			return segment{}, false
+		}
 		return segment{PlotPoint{0, y}, PlotPoint{f.geometry.Width, y}}, true
 	}
 	screen := func(p DataPoint) (PlotPoint, bool) {
-		i, ok := c.data.Index(p.Timestamp)
-		if !ok {
+		x, good := xAt(p.Timestamp)
+		if !good {
 			return PlotPoint{}, false
 		}
-		return PlotPoint{f.geometry.Time.Center(i), projectY(p.Value)}, true
+		y, good := projectY(p.Value)
+		return PlotPoint{x, y}, good
 	}
 	start, ok := screen(d.Start)
+	if !ok || d.End == nil {
+		return segment{}, false
+	}
+	end, ok := screen(*d.End)
 	if !ok {
 		return segment{}, false
 	}
-	if d.Kind == VerticalLine {
-		return segment{PlotPoint{start.X, axis.Top}, PlotPoint{start.X, axis.Bottom}}, true
-	}
-	end, ok := screen(*d.End)
-	return segment{start, end}, ok
+	return segment{start, end}, true
 }
 
 var retracementRatios = [...]float64{0, .236, .382, .5, .618, .786, 1}
