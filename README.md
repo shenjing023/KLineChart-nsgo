@@ -56,7 +56,7 @@ KLineChart 的上游实现为 Apache-2.0；本项目借鉴架构与行为，使�
 
 首版核心功能以纯 Go 内核提供历史前插与连续位置锚定，当前代码同时包含路线图后续的多窗格、指标、画线行为及中文四皮肤桌面工作台。详见[项目规范](docs/PROJECT-SPEC.md)和[路线图](docs/ROADMAP.md)。
 
-Windows 11 x64 是首个计划支持的平台：150% DPI 下的三轮 10 万根端到端压测已通过，详见[绘制性能复验](docs/PERFORMANCE.md)。正式打 `v0.1.0` 标签前仍需完成 100% DPI 人工截图检查与托管 GitHub CI 全绿验收，见[兼容矩阵](docs/COMPATIBILITY.md)。
+Windows 11 x64 是首个计划支持的平台：150% DPI 下的三轮 10 万根端到端压测已通过，详见[绘制性能复验](docs/PERFORMANCE.md)。
 
 基础示例中的 **Older → Load history → Next live bar** 用来验证浏览历史时补数据、收实时数据不会把视窗拉走；**Latest** 恢复跟随。`PrependHistory` 只接受严格早于当前首根的有序数据，不负责向外部获取行情。使用 `VisibleRange` 查询数据索引时，请在图表布局后读取。
 
