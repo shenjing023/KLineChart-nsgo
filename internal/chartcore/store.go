@@ -60,23 +60,36 @@ func validateBatch(bars []Bar) error {
 type Store struct {
 	bars     []Bar
 	averages [][AverageCount]float64
+	head     int // unused slots before logical bar 0
 }
 
-func (s *Store) Len() int                            { return len(s.bars) }
-func (s *Store) Bar(i int) Bar                       { return s.bars[i] }
-func (s *Store) Average(i int) [AverageCount]float64 { return s.averages[i] }
+func (s *Store) Len() int                            { return len(s.bars) - s.head }
+func (s *Store) Bar(i int) Bar                       { return s.bars[s.head:][i] }
+func (s *Store) Average(i int) [AverageCount]float64 { return s.averages[s.head:][i] }
 
 func (s *Store) Replace(bars []Bar) error {
 	if err := validateBatch(bars); err != nil {
 		return err
 	}
-	s.bars = slices.Clone(bars)
-	s.averages = make([][AverageCount]float64, len(bars))
-	for i := range s.bars {
+	if len(bars) == 0 {
+		*s = Store{}
+		return nil
+	}
+	// Reserve a prefix once so the first small history page, not just
+	// later pages, avoids moving the loaded history.
+	s.head = historyReserve(len(bars))
+	s.bars = make([]Bar, s.head+len(bars))
+	s.averages = make([][AverageCount]float64, len(s.bars))
+	copy(s.bars[s.head:], bars)
+	for i := range s.Len() {
 		s.calculate(i)
 	}
 	return nil
 }
+
+// Reserve proportional headroom to amortize repeated prepends, with a
+// small floor for demo-sized histories. Unused head slots are never exposed.
+func historyReserve(rows int) int { return max(256, rows/8) }
 
 func (s *Store) Prepend(bars []Bar) error {
 	if len(bars) == 0 {
@@ -85,20 +98,25 @@ func (s *Store) Prepend(bars []Bar) error {
 	if err := validateBatch(bars); err != nil {
 		return err
 	}
-	if len(s.bars) > 0 && bars[len(bars)-1].Timestamp >= s.bars[0].Timestamp {
+	if s.Len() > 0 && bars[len(bars)-1].Timestamp >= s.Bar(0).Timestamp {
 		return ErrBarOrder
 	}
 
 	added := len(bars)
-	combined := make([]Bar, added+len(s.bars))
-	copy(combined, bars)
-	copy(combined[added:], s.bars)
-	averages := make([][AverageCount]float64, len(combined))
-	copy(averages[added:], s.averages)
-	s.bars, s.averages = combined, averages
+	if s.head < added {
+		count := s.Len() + added
+		reserve := historyReserve(count)
+		newBars := make([]Bar, count+reserve)
+		newAverages := make([][AverageCount]float64, len(newBars))
+		copy(newBars[reserve+added:], s.bars[s.head:])
+		copy(newAverages[reserve+added:], s.averages[s.head:])
+		s.bars, s.averages, s.head = newBars, newAverages, reserve+added
+	}
+	s.head -= added
+	copy(s.bars[s.head:], bars)
 	// Only the inserted rows and the old indicator warm-up prefix
 	// can acquire newly available inputs.
-	for i := 0; i < min(len(s.bars), added+longestAverage-1); i++ {
+	for i := 0; i < min(s.Len(), added+longestAverage-1); i++ {
 		s.calculate(i)
 	}
 	return nil
@@ -110,15 +128,15 @@ func (s *Store) Update(b Bar) (changed, appended bool, err error) {
 	if err := b.validate(); err != nil {
 		return false, false, err
 	}
-	n := len(s.bars)
+	n := s.Len()
 	if n > 0 {
-		switch last := s.bars[n-1]; {
+		switch last := s.Bar(n - 1); {
 		case b.Timestamp < last.Timestamp:
 			return false, false, ErrBarOrder
 		case b == last:
 			return false, false, nil
 		case b.Timestamp == last.Timestamp:
-			s.bars[n-1] = b
+			s.bars[s.head+n-1] = b
 			s.calculate(n - 1)
 			return true, false, nil
 		}
@@ -134,20 +152,20 @@ func (s *Store) calculate(i int) {
 	// or prepend produce the same values as a clean full load.
 	for j, p := range AveragePeriods() {
 		if i+1 < p {
-			s.averages[i][j] = math.NaN()
+			s.averages[s.head+i][j] = math.NaN()
 			continue
 		}
 		sum := 0.0
 		for k := i + 1 - p; k <= i; k++ {
-			sum += s.bars[k].Close
+			sum += s.Bar(k).Close
 		}
-		s.averages[i][j] = sum / float64(p)
+		s.averages[s.head+i][j] = sum / float64(p)
 	}
 }
 
 // Index resolves an exact timestamp; missing sessions are not synthesized.
 func (s *Store) Index(ts int64) (int, bool) {
-	return slices.BinarySearchFunc(s.bars, ts, func(b Bar, t int64) int {
+	return slices.BinarySearchFunc(s.bars[s.head:], ts, func(b Bar, t int64) int {
 		if b.Timestamp < t {
 			return -1
 		}
