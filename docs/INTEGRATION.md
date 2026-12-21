@@ -1,0 +1,95 @@
+# 原生 Go 宿主接入
+
+图表是原生 NSGo `core.Node`，不依赖浏览器、WebView 或 JavaScript。尽量保留
+原来宿主的 `New`、`View`、`SetData`、`UpdateBar`、`PrependHistory`、
+`PanBars` 和 `ZoomAt` 调用。这些仍可用。
+
+## 独立宿主
+
+`examples/workstation` 仅使用公开接口。作为另一个模块接入时，从该应用
+的 `go.mod` 依赖 Git 提交或受审发布；在本地审阅时可用
+`go mod edit -replace github.com/shenjing023/KLineChart-nsgo=../source`。
+依赖路径区分大小写。示意：
+
+```go
+chart := klinechart.New(cx, klinechart.Options{Height: 570})
+epoch, err := chart.SetSeries(klinechart.Series{
+    Symbol: "SAMPLE", Interval: "1d",
+}, initial)
+if err != nil {
+    return core.Text{Content: err.Error()}
+}
+// 此处返回 chart.View() 或将它放进宿主树。
+// 订阅回调可以在其他 goroutine，但须提交到 NSGo：
+onTick := func(bar klinechart.Bar) {
+    cx.Post(func() {
+        if err := chart.UpdateSeries(epoch, bar); err != nil {
+            // ErrSeries 表示旧订阅；其他错误交给宿主处理。
+        }
+    })
+}
+_ = onTick
+return chart.View()
+```
+
+- 每个挂载实例创建一个 Chart 和一个 Scope，不把同一个组件挂载两次。
+  `Scope.Post` 在释放后丢弃排队回调，宿主仍负责终止网络订阅和其他资源。
+- `SetSeries` 在通过批次校验后才推进版本并发布；`UpdateSeries` /
+  `PrependSeries` 比较提交时带的版本。品种或周期改变清空绘图，不会
+  把上一个品种的画线带进下一个品种。刷新同一个 Series 不清空画线。
+  `SetData` 总是替换数据、清空光标并重置视窗。
+- 时间戳为 Unix 毫秒，且严格升序。周期字符串只作元数据。可用
+  `ValidateData` 提前检查批次。图表复制输入；宿主不能修改内部数组。
+- `VisibleRange` 是半开索引范围，历史前插后索引会变化；应以时间戳作为
+  业务标识。只关心可读快照时，可以在 NSGo `ContentFunc` 里读取
+  `VisibleRange`、`FollowingLatest`、`Crosshair`、`IndicatorValue` 或
+  `SelectedDrawing`。坐标方法采用图表局部逻辑点；`DataToScreen` 可能
+  返回屏外位置，`ScreenToData` 不会吸附到虚构时间。
+
+## 窗格和指标
+
+内置 `price`、`volume` 窗格不可删除。自定义窗格有稳定 ID，独立比例尺、
+按添加顺序摆放，共享同一个 X 和十字线；不可删除仍含指标或画线的窗格。
+高度不足时隐藏最末尾的额外窗格，数据与 ID 不变，扩大高度后复现；
+`SetHeight` 能从宿主调整绘图高度。
+
+`RegisterIndicator` 注册当前 chart 实例内的定义，`AddIndicator` 将定义
+装入指定窗格；两者 ID 独立。默认 MA5/10/20 与成交量层不属于注册实例。
+`RegisteredIndicators` 列出可安装的内置或自定义定义：
+
+| 定义 | 参数与初始化 |
+| --- | --- |
+| EMA | 6/12/20；首根收盘价为递推种子，对应期数之前不显示 |
+| MACD | 12/26/9；首根收盘价初始化快慢 EMA，信号初始 0；第 26 根起 DIF，第 34 根起 DEA 和两倍差值柱 |
+| BOLL | 20 根收盘价、两倍总体标准差 |
+| RSI | 6/12/24 个变化的涨量占绝对变化比例；全平时 50 |
+| KDJ | 9 根高低价窗口，K/D 从 50 起做 1/3 平滑，J=3K−2D；全平窗口 RSV 为 50 |
+
+自定义 `Calculate` 只读取当前及有限历史。未就绪输出保留 NaN，画线不跨空值，
+柱的基线是零。无状态指标在前插后仅刷新受影响的缓存前缀；使用
+`StateSize` 的递推指标重新计算，因为输入序列起点变了。两者处理末根
+替换或新增时都只算一行。不要在回调中做 I/O、改图表、保存临时视图，
+或从其他 goroutine 动态修改闭包状态。若更换计算参数，用新定义；不要
+在后台突变回调的依赖。
+
+## 绘图持久化
+
+图形通过 `SnapshotDrawings` 得到版本化结构，由宿主选择保存位置。包括
+Series、绘图 ID、形状和时间戳/值/窗格 ID。不持久化像素、数组索引和视窗。
+未知窗口外时间戳可随文档保存，已加载后才画；多点图形的全部时间戳均加载
+才能显示。跨品种恢复、未知版本、缺失窗格、重复 ID 或无效锚点整批拒绝。
+先设置 Series，再创建自定义窗格，最后还原文档。缩放、窗口变化和补历史
+不修改锚点；显式拖动才会改。默认主题上涨红、下跌绿；`LightTheme`、
+`DarkTheme`、`SetTheme` 只改变外观。
+
+
+## 原生价格样式和扩展画线
+
+`SetPriceStyle` 接受 `PriceCandles`、`PriceHollow`、`PriceOHLC` 或 `PriceLine`。只切换价格绘制方式；不改变数据、均线、指针读到的 OHLCV、跟随状态或时间/价格锚点。末根图块与底图采用同一形态，收盘折线跨图块保持连续。
+
+`BeginDrawing(VerticalLine)` 与 `HorizontalLine` 只需一个数据锚点。两点工具为 `TrendLine`、`Rectangle`、`FibonacciRetracement`、`RayLine`、`StraightLine`。斐波那契线显示从第一个锚点价格到第二个价格的 0/23.6/38.2/50/61.8/78.6/100%，方向可反转。所有图形共用呈现和命中的裁剪几何，离屏数据不会污染轴范围。两点工具可编辑任一端点或平移整体。水平线只改变值，垂直线只改变时间戳。JSON 仍为 v1 结构；旧应用只识别旧的 kind，遇到未知 kind 会拒绝恢复而不改变已有图形。
+
+工作台的 `-live-stdin` 展示如何将阻塞输入的读取工作放到后台，再通过 `Scope.Post` 逐条提交。只允许一个等待处理的更新，避免生产者快于 UI 时无限挤压内存。截断/错误行直接报错，不静默排序或生成行情。一根只改末尾或追加，历史批次仍通过 `PrependSeries` 提交。
+
+
+原生拖动画布可复用，以避免鼠标事件滞后。保留条带使用和图上成交量/指标/画线一致的 Y 轴；在一次拖动的小范围内，轴范围不会因暂时离开图边的极值缩小。拖出条带或松手后恢复按当前可见窗口计算。程序化调用 `PanBars` 的行为不变。

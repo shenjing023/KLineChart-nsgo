@@ -1,6 +1,7 @@
 package klinechart
 
 import (
+	"math"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -8,7 +9,7 @@ import (
 )
 
 func TestChartPreservesHistoricalRangeWhileUpdating(t *testing.T) {
-	data := bars(152)
+	data := historyBars(152)
 	var c *Chart
 	a := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		c = New(cx, Options{})
@@ -34,5 +35,33 @@ func TestChartPreservesHistoricalRangeWhileUpdating(t *testing.T) {
 	}
 	if old.To != 140 || updated != old || followed.To != 152 {
 		t.Fatalf("range before=%v after=%v latest=%v", old, updated, followed)
+	}
+}
+
+func TestChartHistoricalCenterSurvivesNativeLayoutResize(t *testing.T) {
+	var c *Chart
+	a := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = New(cx, Options{})
+		if err := c.SetData(historyBars(400)); err != nil {
+			t.Error(err)
+		}
+		return c.View()
+	}, nsgotest.Size(900, 400))
+	a.Post(func() { c.PanBars(-120) })
+	a.Settle()
+	center := func() float64 {
+		var u float64
+		a.Post(func() {
+			g := c.geometry(c.bounds)
+			u = g.Time.U(g.Width / 2)
+		})
+		a.Settle()
+		return u
+	}
+	before := center()
+	a.Resize(720, 400)
+	after := center()
+	if before <= 0 || math.Abs(before-after) > 1e-9 {
+		t.Fatalf("resize moved the historical center: %g → %g", before, after)
 	}
 }

@@ -1,0 +1,111 @@
+package chartcore
+
+import (
+	"math"
+	"slices"
+)
+
+// IndicatorInput gives a bounded, read-only history ending at the current bar.
+// Bar(0) is the oldest available input; there is never a future bar.
+type IndicatorInput struct {
+	store   *Store
+	end     int
+	maxBars int
+	state   []float64
+}
+
+func (i IndicatorInput) Len() int { return min(i.end, i.maxBars) }
+func (i IndicatorInput) Bar(n int) Bar {
+	if n < 0 || n >= i.Len() {
+		panic("indicator bar index out of bounds")
+	}
+	return i.store.Bar(i.end - i.Len() + n)
+}
+func (i IndicatorInput) Current() Bar { return i.Bar(i.Len() - 1) }
+
+// PreviousState returns the preceding row's state, or NaN on the first row.
+func (i IndicatorInput) PreviousState(index int) float64 { return i.state[index] }
+
+// Calculator writes values and optional next-row state into NaN-filled slices.
+type Calculator func(input IndicatorInput, values, state []float64)
+
+type IndicatorSeries struct {
+	plots, state, lookback int
+	calculate              Calculator
+	points, initial        []float64
+}
+
+func NewIndicatorSeries(plots, state, lookback int, calculate Calculator) *IndicatorSeries {
+	s := &IndicatorSeries{plots: plots, state: state, lookback: lookback, calculate: calculate, initial: make([]float64, state)}
+	for i := range s.initial {
+		s.initial[i] = math.NaN()
+	}
+	return s
+}
+
+func (s *IndicatorSeries) Value(row, plot int) float64 {
+	return s.points[row*(s.plots+s.state)+plot]
+}
+
+func (s *IndicatorSeries) Reset(store *Store) {
+	stride := s.plots + s.state
+	n := store.Len() * stride
+	if n == 0 {
+		s.points = nil
+		return
+	}
+	if cap(s.points) < n {
+		s.points = make([]float64, n)
+	} else {
+		s.points = s.points[:n]
+	}
+	for index := range store.Len() {
+		s.row(store, index)
+	}
+}
+
+func (s *IndicatorSeries) Update(store *Store) {
+	i := store.Len() - 1
+	stride := s.plots + s.state
+	s.points = slices.Grow(s.points, (i+1)*stride-len(s.points))[:(i+1)*stride]
+	s.row(store, i)
+}
+
+func (s *IndicatorSeries) Prepend(store *Store, added int) {
+	if s.state > 0 {
+		// Recursive indicators depend on the new starting point.
+		s.Reset(store)
+		return
+	}
+	old := s.points
+	s.points = make([]float64, store.Len()*s.plots)
+	copy(s.points[added*s.plots:], old)
+	for i := 0; i < min(store.Len(), added+s.lookback-1); i++ {
+		s.row(store, i)
+	}
+}
+
+func (s *IndicatorSeries) row(store *Store, index int) {
+	stride := s.plots + s.state
+	start, end := index*stride, (index+1)*stride
+	p := s.points
+	previous := s.initial
+	if index > 0 {
+		previous = p[start-s.state : start : start]
+	}
+	for j := start; j < end; j++ {
+		p[j] = math.NaN()
+	}
+	values, state := p[start:start+s.plots:start+s.plots], p[start+s.plots:end:end]
+	s.calculate(IndicatorInput{store: store, end: index + 1, maxBars: s.lookback, state: previous}, values, state)
+	for j := range values {
+		if !Finite(values[j]) || math.Abs(values[j]) > 1e200 {
+			values[j] = math.NaN()
+		}
+	}
+	for j := range state {
+		if !Finite(state[j]) || math.Abs(state[j]) > 1e200 {
+			state[j] = math.NaN()
+		}
+	}
+}

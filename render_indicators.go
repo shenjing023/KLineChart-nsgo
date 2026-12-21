@@ -1,0 +1,165 @@
+package klinechart
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
+)
+
+func shortNumber(v float64) string { return strconv.FormatFloat(v, 'g', 4, 64) }
+
+func volumeScale(volume float64, scales map[PaneID]chartcore.PriceScale) chartcore.PriceScale {
+	if custom, ok := scales[VolumePane]; ok && custom.Low < 0 {
+		return custom
+	}
+	if volume == 0 {
+		volume = 1
+	}
+	return chartcore.PriceScale{Low: 0, High: volume}
+}
+func scaleForPane(pane PaneID, price chartcore.PriceScale, volume float64, scales map[PaneID]chartcore.PriceScale) chartcore.PriceScale {
+	switch pane {
+	case PricePane:
+		return price
+	case VolumePane:
+		return volumeScale(volume, scales)
+	default:
+		if result, ok := scales[pane]; ok {
+			return result
+		}
+		return chartcore.PriceScale{Low: 0, High: 1}
+	}
+}
+
+func (c *Chart) drawPaneLabels(d *core.Drawing, g chartcore.Geometry) {
+	for _, pane := range g.Extra {
+		for _, p := range c.panes {
+			if string(p.ID) != pane.ID {
+				continue
+			}
+			clip(d, 0, pane.Top, g.Width, pane.Bottom-pane.Top)
+			d.SetTextAlign(core.TextAlignStart).SetFillColor(c.theme.Muted)
+			text(d, p.Label, 8, pane.Top+9)
+			d.Restore()
+			break
+		}
+	}
+}
+
+func (c *Chart) drawIndicators(d *core.Drawing, g chartcore.Geometry, r Range, price chartcore.PriceScale, volume float64, scales map[PaneID]chartcore.PriceScale) {
+	for _, in := range c.indicators {
+		pane, ok := g.Bounds(string(in.pane))
+		if !ok {
+			continue
+		}
+		p := scaleForPane(in.pane, price, volume, scales)
+		py := func(v float64) float64 { return p.Y(v, pane.Top, pane.Bottom) }
+		clip(d, 0, pane.Top, g.Width, pane.Bottom-pane.Top)
+		for k, plot := range in.def.Plots {
+			if plot.Kind == PlotHistogram {
+				zero := py(0)
+				body := candleWidth(g.Time.Space())
+				for _, negative := range []bool{false, true} {
+					color := plot.Color
+					if negative && plot.NegativeColor != core.Color(0) {
+						color = plot.NegativeColor
+					}
+					d.SetFillColor(color).BeginPath()
+					for i := r.From; i < r.To; i++ {
+						v := in.series.Value(i, k)
+						if !chartcore.Finite(v) || (v < 0) != negative || v == 0 {
+							continue
+						}
+						y := py(v)
+						d.Rect(float32(g.Time.Center(i)-body/2), float32(min(y, zero)), float32(body), float32(max(y, zero)-min(y, zero)))
+					}
+					d.Fill()
+				}
+				continue
+			}
+			d.SetStrokeColor(plot.Color).SetLineWidth(1.3).BeginPath()
+			started := false
+			for i := r.From; i < r.To; i++ {
+				v := in.series.Value(i, k)
+				if !chartcore.Finite(v) {
+					started = false
+					continue
+				}
+				x, y := float32(g.Time.Center(i)), float32(py(v))
+				if started {
+					d.LineTo(x, y)
+				} else {
+					d.MoveTo(x, y)
+					started = true
+				}
+			}
+			d.Stroke()
+		}
+		d.Restore()
+	}
+}
+
+func (c *Chart) cursorIndicators(pane PaneID, index int) string {
+	var result strings.Builder
+	for _, in := range c.indicators {
+		if pane != in.pane {
+			continue
+		}
+		for k, plot := range in.def.Plots {
+			v := in.series.Value(index, k)
+			if !chartcore.Finite(v) {
+				continue
+			}
+			if result.Len() > 0 {
+				result.WriteString("  ")
+			}
+			result.WriteString(plot.Name + " " + shortNumber(v))
+			if result.Len() >= 32 {
+				return result.String()
+			}
+		}
+	}
+	return result.String()
+}
+
+func (c *Chart) drawTailIndicators(d *core.Drawing, g chartcore.Geometry, r Range, tile tailRegion, price chartcore.PriceScale, volume float64, scales map[PaneID]chartcore.PriceScale) {
+	i := r.To - 1
+	for _, in := range c.indicators {
+		pane, ok := g.Bounds(string(in.pane))
+		if !ok {
+			continue
+		}
+		p := scaleForPane(in.pane, price, volume, scales)
+		x := g.Time.Center(i) - tile.left
+		clip(d, 0, pane.Top, tile.width, pane.Bottom-pane.Top)
+		for k, plot := range in.def.Plots {
+			v := in.series.Value(i, k)
+			if !chartcore.Finite(v) {
+				continue
+			}
+			y := p.Y(v, pane.Top, pane.Bottom)
+			if plot.Kind == PlotHistogram {
+				if v == 0 {
+					continue
+				}
+				zero := p.Y(0, pane.Top, pane.Bottom)
+				color := plot.Color
+				if v < 0 && plot.NegativeColor != 0 {
+					color = plot.NegativeColor
+				}
+				body := candleWidth(g.Time.Space())
+				d.SetFillColor(color)
+				fill(d, x-body/2, min(y, zero), body, max(y, zero)-min(y, zero))
+			} else if i > r.From {
+				prev := in.series.Value(i-1, k)
+				if chartcore.Finite(prev) {
+					d.SetStrokeColor(plot.Color).SetLineWidth(1.3)
+					line(d, g.Time.Center(i-1)-tile.left, p.Y(prev, pane.Top, pane.Bottom), x, y)
+				}
+			}
+		}
+		d.Restore()
+	}
+}

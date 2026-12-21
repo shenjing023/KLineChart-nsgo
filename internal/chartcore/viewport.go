@@ -1,0 +1,179 @@
+package chartcore
+
+import "math"
+
+const (
+	defaultSpace = 10.0
+	minSpace     = 2.0
+	maxSpace     = 36.0
+)
+
+// Range uses zero-based indices with To excluded.
+type Range struct{ From, To int }
+
+// Viewport stores continuous series coordinates. Bars are equal-width
+// ordinal units even when sessions have gaps. Following is explicit: a
+// clamp caused by resizing does not turn historical inspection into follow.
+type Viewport struct {
+	count              int
+	width, left, space float64
+	follow             bool
+}
+
+func (v *Viewport) Reset(count int) {
+	v.count, v.space, v.follow = count, defaultSpace, true
+	v.clamp()
+}
+
+func (v *Viewport) Latest() bool {
+	old := *v
+	v.follow = true
+	v.clamp()
+	return *v != old
+}
+
+func (v *Viewport) Prepend(added int) {
+	if added <= 0 {
+		return
+	}
+	if v.count == 0 {
+		v.Reset(added)
+		return
+	}
+	v.count += added
+	v.left += float64(added)
+	v.clamp()
+}
+
+func (v *Viewport) Append() {
+	if v.count == 0 {
+		v.Reset(1)
+		return
+	}
+	v.count++
+	v.clamp()
+}
+
+func (v *Viewport) Resize(width float64) bool {
+	if !Finite(width) || width < 0 {
+		return false
+	}
+	if width == v.width {
+		return false
+	}
+	if v.space <= 0 {
+		v.space = defaultSpace
+	}
+	mid := v.left + (v.width/v.space)/2
+	v.width = width
+	v.left = mid - (width/v.space)/2
+	v.clamp()
+	return true
+}
+
+func (v *Viewport) Pan(bars float64) bool {
+	if !Finite(bars) || bars == 0 || v.count == 0 || v.width <= 0 {
+		return false
+	}
+	lo, hi := v.limits()
+	next := min(hi, max(lo, v.left+bars))
+	if next == v.left && !(bars > 0 && next == hi && !v.follow) {
+		return false
+	}
+	v.left, v.follow = next, bars > 0 && next == hi
+	return true
+}
+
+func (v *Viewport) Zoom(space, x float64) bool {
+	if v.width <= 0 || v.count == 0 || !Finite(space) || !Finite(x) {
+		return false
+	}
+	space = min(maxSpace, max(minSpace, space))
+	if space == v.space {
+		return false
+	}
+	x = min(v.width, max(0, x))
+	anchor := v.left + x/v.space
+	v.space = space
+	v.left = anchor - x/space
+	lo, hi := v.limits()
+	// Reaching the edge due solely to zoom does not opt a historical
+	// view back into following. An anchored zoom away from the edge
+	// does stop following so the cursor target remains stable.
+	v.left = min(hi, max(lo, v.left))
+	v.follow = v.follow && v.left == hi
+	return true
+}
+
+func (v Viewport) limits() (lo, hi float64) {
+	if v.count == 0 || v.space <= 0 {
+		return 0, 0
+	}
+	hi = float64(v.count) - v.width/v.space
+	return min(0, hi), hi
+}
+
+func (v *Viewport) clamp() {
+	lo, hi := v.limits()
+	if v.follow {
+		v.left = hi
+	} else {
+		v.left = min(hi, max(lo, v.left))
+	}
+}
+
+func (v Viewport) Following() bool { return v.follow }
+func (v Viewport) Space() float64  { return v.space }
+func (v Viewport) Width() float64  { return v.width }
+
+func (v Viewport) Projection(width float64) Projection {
+	v.Resize(width)
+	return Projection{left: v.left, space: v.space, width: v.width, count: v.count}
+}
+
+// Projection is the shared X transform for the candle, volume, and cursor
+// layers. Indices denote centers. Screen positions use logical points.
+type Projection struct {
+	left, space, width float64
+	count              int
+}
+
+func (p Projection) Space() float64           { return p.space }
+func (p Projection) Center(index int) float64 { return p.X(float64(index) + .5) }
+func (p Projection) X(u float64) float64      { return (u - p.left) * p.space }
+func (p Projection) U(x float64) float64      { return p.left + x/p.space }
+
+func (p Projection) Visible() Range {
+	if p.width <= 0 || p.space <= 0 || p.count == 0 {
+		return Range{}
+	}
+	start := max(0, min(p.count, int(math.Floor(snapIndex(p.left)))))
+	end := max(start, min(p.count, int(math.Ceil(snapIndex(p.U(p.width))))))
+	return Range{start, end}
+}
+
+func (p Projection) Pick(x float64) (int, bool) {
+	if !Finite(x) || p.space <= 0 || x < 0 || x >= p.width {
+		return 0, false
+	}
+	i := int(math.Floor(snapIndex(p.U(x))))
+	if i < 0 || i >= p.count {
+		return 0, false
+	}
+	return i, true
+}
+
+func snapIndex(value float64) float64 {
+	integer := math.Round(value)
+	if math.Abs(value-integer) < 1e-10 {
+		return integer
+	}
+	return value
+}
+
+// Slice translates a chart's horizontal projection into a retained drawing
+// whose origin can be placed independently under the clipped viewport.
+func (p Projection) Slice(left, width float64) Projection {
+	p.left, p.width = left, width
+	return p
+}
