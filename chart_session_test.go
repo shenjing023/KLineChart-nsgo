@@ -35,8 +35,8 @@ func TestTimeZoneChangesTooltipLabelWithoutMovingTheBar(t *testing.T) {
 				parsed = append(parsed, op.Text)
 			}
 		}
-		if len(parsed) != 4 {
-			t.Fatalf("expected timestamp and 3 values rows: %q", parsed)
+		if len(parsed) != 5 {
+			t.Fatalf("expected timestamp and 4 values rows: %q", parsed)
 		}
 		return parsed[0], parsed[1:]
 	}

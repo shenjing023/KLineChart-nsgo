@@ -104,26 +104,28 @@ func (g Geometry) Bottom() float64 {
 type PriceScale struct{ Low, High float64 }
 
 func RawPriceScale(s *Store, r Range) PriceScale {
-	p, _ := rawScales(s, r)
+	p, _ := VisibleScales(s, r, true)
 	return p
 }
-func rawScales(s *Store, r Range) (PriceScale, float64) {
+func VisibleScales(s *Store, r Range, averages bool) (PriceScale, float64) {
 	p := PriceScale{math.Inf(1), math.Inf(-1)}
 	volume := 0.0
 	for i := r.From; i < r.To; i++ {
 		b := s.Bar(i)
 		p.Low, p.High = min(p.Low, b.Low), max(p.High, b.High)
 		volume = max(volume, b.Volume)
-		for _, a := range s.Average(i) {
-			if !math.IsNaN(a) {
-				p.Low, p.High = min(p.Low, a), max(p.High, a)
+		if averages {
+			for _, a := range s.Average(i) {
+				if !math.IsNaN(a) {
+					p.Low, p.High = min(p.Low, a), max(p.High, a)
+				}
 			}
 		}
 	}
 	return p, volume
 }
 func ScaleFor(s *Store, r Range, precision int) (p PriceScale, volume float64) {
-	p, volume = rawScales(s, r)
+	p, volume = VisibleScales(s, r, true)
 	if !Finite(p.Low) {
 		return PriceScale{0, 1}, 0
 	}

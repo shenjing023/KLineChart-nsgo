@@ -128,7 +128,8 @@ func (c *Chart) drawingIndex(id string) int {
 }
 
 // AddDrawing adds data-coordinate geometry. Missing timestamps are allowed;
-// a drawing becomes visible only when its anchor bars are loaded.
+// time-based drawings need loaded anchor bars; a horizontal line needs
+// only its pane and value when the chart has data.
 func (c *Chart) AddDrawing(d Drawing) error {
 	if !c.validatesDrawing(d) || c.drawingIndex(d.ID) >= 0 || len(c.drawing.items) >= 512 {
 		return ErrDrawing
@@ -166,7 +167,8 @@ func (c *Chart) SnapshotDrawings() DrawingDocument {
 }
 
 // RestoreDrawings validates and atomically replaces the drawing list.
-// A named series must match exactly; unloaded timestamps remain dormant.
+// A named series must match exactly; time-based anchors remain dormant
+// until their timestamps are loaded.
 func (c *Chart) RestoreDrawings(doc DrawingDocument) error {
 	if doc.Version != 1 || doc.Series != c.series || len(doc.Drawings) > 512 {
 		return ErrDrawing
@@ -358,7 +360,13 @@ func (c *Chart) prepareDrawingDrag(p PlotPoint) {
 func (c *Chart) dragDrawing(e core.PanEvent) bool {
 	s := &c.drawing
 	if s.tool != "" {
-		return true
+		// The view suppresses a press after pan activation. Drop only the
+		// pointer preview; the tool and its first data anchor survive.
+		if e.Phase == core.GestureBegan && s.draft != nil {
+			s.draft = nil
+			s.touch()
+		}
+		return false
 	}
 	p := plotPoint(e.Position)
 	if e.Phase == core.GestureBegan && s.drag == nil {

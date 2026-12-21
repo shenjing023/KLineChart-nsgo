@@ -55,31 +55,34 @@ type cursor struct {
 // Call its methods on the NSGo engine thread (Scope.Post for background feeds).
 // A host that changes symbol or period must stop or discard the old feed.
 type Chart struct {
-	options        Options
-	priceStyle     PriceStyle
-	theme          Theme
-	precision      int
-	data           chartcore.Store
-	window         chartcore.Viewport
-	revision       *core.Signal[uint64]
-	plotRevision   *core.Signal[uint64]
-	tailRevision   *core.Signal[uint64]
-	cursor         *core.Signal[cursor]
-	cursorFrame    *core.Memo[cursorFrame]
-	cursorDetails  *core.Memo[cursorContent]
-	cursorInk      *core.Signal[core.Color]
-	appearance     *core.Signal[uint64]
-	slide          *core.Signal[*panSlab]
-	env            *core.Env
-	bounds         core.Size
-	layoutRevision *core.Signal[uint64]
-	dataRevision   *core.Signal[uint64]
-	registry       map[string]IndicatorDefinition
-	indicators     []indicatorInstance
-	panes          []PaneOptions
-	drawing        drawingState
-	series         Series
-	generation     uint64
+	scope               *core.Scope
+	options             Options
+	priceStyle          PriceStyle
+	theme               Theme
+	precision           int
+	hideDefaultAverages bool
+	data                chartcore.Store
+	window              chartcore.Viewport
+	revision            *core.Signal[uint64]
+	plotRevision        *core.Signal[uint64]
+	tailRevision        *core.Signal[uint64]
+	cursor              *core.Signal[cursor]
+	cursorFrame         *core.Memo[cursorFrame]
+	cursorDetails       *core.Memo[cursorContent]
+	cursorReadout       *core.Memo[indicatorReadout]
+	cursorInk           *core.Signal[core.Color]
+	appearance          *core.Signal[uint64]
+	slide               *core.Signal[*panSlab]
+	env                 *core.Env
+	bounds              core.Size
+	layoutRevision      *core.Signal[uint64]
+	dataRevision        *core.Signal[uint64]
+	registry            map[string]IndicatorDefinition
+	indicators          []indicatorInstance
+	panes               []PaneOptions
+	drawing             drawingState
+	series              Series
+	generation          uint64
 }
 
 // New creates a chart tied to the supplied NSGo scope.
@@ -104,7 +107,7 @@ func New(cx *core.Scope, options Options) *Chart {
 	if options.PriceDecimals != nil {
 		precision = min(12, max(0, *options.PriceDecimals))
 	}
-	c := &Chart{options: options, theme: theme, precision: precision,
+	c := &Chart{scope: cx, options: options, theme: theme, precision: precision,
 		revision: core.NewSignal(cx, uint64(0)), tailRevision: core.NewSignal(cx, uint64(0)), cursor: core.NewSignal(cx, cursor{})}
 	c.plotRevision = core.NewSignal(cx, uint64(0))
 	c.layoutRevision = core.NewSignal(cx, uint64(0))
@@ -116,6 +119,7 @@ func New(cx *core.Scope, options Options) *Chart {
 	c.appearance = core.NewSignal(cx, uint64(0))
 	c.cursorFrame = core.NewMemo(cx, c.makeCursorFrame)
 	c.cursorDetails = core.NewMemo(cx, func() cursorContent { return c.cursorFrame.Get().content })
+	c.cursorReadout = core.NewMemo(cx, func() indicatorReadout { return c.cursorFrame.Get().readout })
 	c.registry = make(map[string]IndicatorDefinition)
 	c.registerBuiltins()
 	c.window.Reset(0)
@@ -134,18 +138,32 @@ func (c *Chart) invalidate() {
 // SetData atomically replaces history, clears the cursor and follows the
 // latest bar at the default candle spacing. Input must already be ordered.
 func (c *Chart) SetData(bars []Bar) error {
+	return c.replaceData(c.series, bars)
+}
+
+func (c *Chart) replaceData(meta Series, bars []Bar) error {
 	if err := c.data.Replace(bars); err != nil {
 		return err
 	}
-	for _, in := range c.indicators {
-		in.series.Reset(&c.data)
-	}
-	c.drawing.cancel()
-	c.window.Reset(c.data.Len())
-	c.generation++
-	c.dataChanged()
-	c.cursor.Set(cursor{})
-	c.invalidate()
+	// No subscriber may see the new store with the old viewport, drawings
+	// or series identity, even if the host didn't batch its own callback.
+	c.scope.Batch(func() {
+		for _, in := range c.indicators {
+			in.series.Reset(&c.data)
+		}
+		changedSeries := meta != c.series
+		c.series = meta
+		c.window.Reset(c.data.Len())
+		c.generation++
+		if changedSeries {
+			c.drawing.replace(nil)
+		} else {
+			c.drawing.cancel()
+		}
+		c.cursor.Set(cursor{})
+		c.dataChanged()
+		c.invalidate()
+	})
 	return nil
 }
 
@@ -275,6 +293,7 @@ func (c *Chart) View() core.Node {
 	point := func(p core.Point) { c.cursor.Set(cursor{float64(p.X), float64(p.Y), true}) }
 	hide := func() { c.cursor.Set(cursor{}) }
 	var panLast, pinchSpace float64
+	var suppressPanPress bool
 	absolute := core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Width: core.Pct(100), Height: core.Pct(100)}
 	canvasSize := core.Style{Width: core.Pct(100), Height: core.Pct(100)}
 	return core.View{
@@ -299,7 +318,7 @@ func (c *Chart) View() core.Node {
 		},
 		OnMouseLeave: func(core.MouseEvent) { hide() },
 		OnPress: func(e core.PressEvent) {
-			if !e.Keyboard {
+			if !e.Keyboard && !suppressPanPress {
 				point(e.Position)
 				c.pressOverlay(plotPoint(e.Position))
 			}
@@ -324,6 +343,7 @@ func (c *Chart) View() core.Node {
 		},
 		OnPressDown: func(e core.PressEvent) {
 			if !e.Keyboard {
+				suppressPanPress = false
 				c.prepareDrawingDrag(plotPoint(e.Position))
 			}
 		},
@@ -331,6 +351,9 @@ func (c *Chart) View() core.Node {
 		OnPan: func(e core.PanEvent) {
 			if e.Phase == core.GestureBegan {
 				panLast = 0
+				// GTK can report drag-end before the click recognizer
+				// sees the same release. Only a new down re-arms press.
+				suppressPanPress = true
 				hide()
 			}
 			if c.dragDrawing(e) {
@@ -401,6 +424,7 @@ func (c *Chart) View() core.Node {
 			c.cursorLayer(id+"-crosshair-x", cursorVertical),
 			c.cursorLayer(id+"-crosshair-y", cursorHorizontal),
 			c.cursorLayer(id+"-cursor", cursorTooltip),
+			c.cursorLayer(id+"-cursor-indicators", cursorIndicatorReadout),
 		},
 	}
 }

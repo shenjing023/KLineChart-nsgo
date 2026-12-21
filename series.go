@@ -2,8 +2,9 @@ package klinechart
 
 import (
 	"errors"
-	"github.com/nsgo-dev/nsgo/core"
 	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
 
 	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
 )
@@ -23,13 +24,9 @@ func (c *Chart) SetSeries(meta Series, bars []Bar) (uint64, error) {
 	if !validLabel(meta.Symbol) || !validLabel(meta.Interval) {
 		return c.generation, ErrSeries
 	}
-	if err := c.SetData(bars); err != nil {
+	if err := c.replaceData(meta, bars); err != nil {
 		return c.generation, err
 	}
-	if meta != c.series {
-		c.drawing.replace(nil)
-	}
-	c.series = meta
 	return c.generation, nil
 }
 

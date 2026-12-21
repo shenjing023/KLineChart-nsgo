@@ -2,7 +2,6 @@ package klinechart
 
 import (
 	"strconv"
-	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
@@ -101,8 +100,22 @@ func (c *Chart) drawIndicators(d *core.Drawing, g chartcore.Geometry, r Range, p
 	}
 }
 
-func (c *Chart) cursorIndicators(pane PaneID, index int) string {
-	var result strings.Builder
+const maxReadoutRows = 4
+
+type indicatorReadout struct {
+	labels         [maxReadoutRows]indicatorReadoutRow
+	count, omitted int
+	width, height  float64
+}
+type indicatorReadoutRow struct {
+	name, value string
+}
+
+func (c *Chart) cursorIndicators(pane PaneID, index, available int, width float64) indicatorReadout {
+	var result indicatorReadout
+	if available <= 0 {
+		return result
+	}
 	for _, in := range c.indicators {
 		if pane != in.pane {
 			continue
@@ -112,16 +125,28 @@ func (c *Chart) cursorIndicators(pane PaneID, index int) string {
 			if !chartcore.Finite(v) {
 				continue
 			}
-			if result.Len() > 0 {
-				result.WriteString("  ")
-			}
-			result.WriteString(plot.Name + " " + shortNumber(v))
-			if result.Len() >= 32 {
-				return result.String()
+			if result.count < available {
+				result.labels[result.count] = indicatorReadoutRow{plot.Name, shortNumber(v)}
+				result.count++
+			} else {
+				result.omitted++
 			}
 		}
 	}
-	return result.String()
+	if result.omitted > 0 && result.count > 1 {
+		result.count--
+		result.labels[result.count] = indicatorReadoutRow{}
+		result.omitted++
+	}
+	if result.count > 0 {
+		result.width = width
+		rows := result.count
+		if result.omitted > 0 && available > 1 {
+			rows++
+		}
+		result.height = 6 + 16*float64(rows)
+	}
+	return result
 }
 
 func (c *Chart) drawTailIndicators(d *core.Drawing, g chartcore.Geometry, r Range, tile tailRegion, price chartcore.PriceScale, volume float64, scales map[PaneID]chartcore.PriceScale) {

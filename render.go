@@ -111,7 +111,7 @@ func (c *Chart) recordBase(d *core.Drawing, size core.Size, separateTail bool, t
 		}
 		c.recordPriceAndVolume(d, g, r, p, vol, scales)
 	}
-	if g.Width >= 166 {
+	if !c.hideDefaultAverages && g.Width >= 166 {
 		d.SetTextAlign(core.TextAlignStart)
 		for j, label := range averageLabels {
 			d.SetFillColor(t.Average[j])
@@ -131,24 +131,26 @@ func (c *Chart) recordPriceAndVolume(d *core.Drawing, g chartcore.Geometry, r Ra
 	} else {
 		c.recordStyledPrice(d, g, r, body, py, colors, 0, false)
 	}
-	for k := range chartcore.AveragePeriods() {
-		d.SetStrokeColor(t.Average[k]).SetLineWidth(1.3).BeginPath()
-		started := false
-		for i := r.From; i < r.To; i++ {
-			a := c.data.Average(i)[k]
-			if math.IsNaN(a) {
-				started = false
-				continue
+	if !c.hideDefaultAverages {
+		for k := range chartcore.AveragePeriods() {
+			d.SetStrokeColor(t.Average[k]).SetLineWidth(1.3).BeginPath()
+			started := false
+			for i := r.From; i < r.To; i++ {
+				a := c.data.Average(i)[k]
+				if math.IsNaN(a) {
+					started = false
+					continue
+				}
+				x, y := float32(g.Time.Center(i)), float32(py(a))
+				if started {
+					d.LineTo(x, y)
+				} else {
+					d.MoveTo(x, y)
+					started = true
+				}
 			}
-			x, y := float32(g.Time.Center(i)), float32(py(a))
-			if started {
-				d.LineTo(x, y)
-			} else {
-				d.MoveTo(x, y)
-				started = true
-			}
+			d.Stroke()
 		}
-		d.Stroke()
 	}
 	d.Restore()
 
@@ -267,7 +269,7 @@ func (c *Chart) drawTail(d *core.Drawing, size core.Size) {
 	} else {
 		c.recordStyledPrice(d, g, Range{From: last, To: last + 1}, body, py, colors, tile.left, last > r.From)
 	}
-	if last > r.From {
+	if !c.hideDefaultAverages && last > r.From {
 		prev, current := c.data.Average(last-1), c.data.Average(last)
 		for k, value := range current {
 			if math.IsNaN(value) || math.IsNaN(prev[k]) {
@@ -293,10 +295,15 @@ func (c *Chart) drawTail(d *core.Drawing, size core.Size) {
 func (c *Chart) drawAxes(d *core.Drawing, g chartcore.Geometry, p chartcore.PriceScale, volume float64, scales map[PaneID]chartcore.PriceScale) {
 	d.SetStrokeColor(c.theme.Grid).SetLineWidth(1).SetTextAlign(core.TextAlignStart).SetFillColor(c.theme.Muted)
 	n := min(5, max(2, int((g.PriceBottom-g.PriceTop)/20)))
-	for i := range n {
-		y := g.PriceTop + (g.PriceBottom-g.PriceTop)*float64(i)/float64(n-1)
-		line(d, 0, y, g.Width, y)
-		text(d, c.price(p.ValueAt(y, g.PriceTop, g.PriceBottom)), g.Width+5, y)
+	values, count := chartcore.PriceTicks(p, n, math.Pow10(-c.precision))
+	lastLabel := ""
+	for _, value := range values[:count] {
+		if label := c.price(value); label != lastLabel {
+			y := p.Y(value, g.PriceTop, g.PriceBottom)
+			line(d, 0, y, g.Width, y)
+			text(d, label, g.Width+5, y)
+			lastLabel = label
+		}
 	}
 	line(d, 0, g.VolumeTop, g.Width, g.VolumeTop)
 	line(d, 0, g.VolumeBottom, g.Width, g.VolumeBottom)

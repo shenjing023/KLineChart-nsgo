@@ -3,7 +3,6 @@ package chartcore
 import (
 	"errors"
 	"math"
-	"reflect"
 	"testing"
 )
 
@@ -30,10 +29,13 @@ func TestPrependMatchesFreshLoad(t *testing.T) {
 	if err := full.Replace(bars); err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(full.bars, partial.bars) {
-		t.Fatal("prepend changed bars")
+	if full.Len() != partial.Len() {
+		t.Fatal("prepend changed row count")
 	}
 	for i := range bars {
+		if full.Bar(i) != partial.Bar(i) {
+			t.Fatalf("row %d changed", i)
+		}
 		for j, want := range full.Average(i) {
 			got := partial.Average(i)[j]
 			if want != got && !(math.IsNaN(want) && math.IsNaN(got)) {
@@ -126,5 +128,59 @@ func BenchmarkVisibleScale100K(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		ScaleFor(&s, r, 2)
+	}
+}
+
+func TestHistoryReserveGrowthWithAppendReplaceAndTimestampIndex(t *testing.T) {
+	bars := fixture(820)
+	var got, want Store
+	if err := got.Replace(bars[610:800]); err != nil {
+		t.Fatal(err)
+	}
+	originalBacking := &got.bars[0]
+	if err := got.Prepend(bars[420:610]); err != nil {
+		t.Fatal(err)
+	}
+	if &got.bars[0] != originalBacking {
+		t.Fatal("first page displaced the reserved store")
+	}
+	if idx, ok := got.Index(bars[419].Timestamp); ok || idx != 0 {
+		t.Error("unused headroom leaked into timestamp index")
+	}
+	if err := got.Prepend(bars[:420]); err != nil {
+		t.Fatal(err)
+	}
+	if &got.bars[0] == originalBacking {
+		t.Fatal("expected page to exhaust the reserve")
+	}
+	for _, b := range bars[800:] {
+		if _, created, err := got.Update(b); err != nil || !created {
+			t.Fatalf("append: %v %v", created, err)
+		}
+	}
+	tail := &bars[len(bars)-1]
+	tail.Close, tail.High = tail.Close+2, tail.Close+2
+	if _, created, err := got.Update(*tail); err != nil || created {
+		t.Fatalf("replace tail: %v %v", created, err)
+	}
+	if err := want.Replace(bars); err != nil {
+		t.Fatal(err)
+	}
+	for i, b := range bars {
+		if j, ok := got.Index(b.Timestamp); !ok || i != j || got.Bar(i) != want.Bar(i) {
+			t.Fatalf("row/index %d -> %d, %v", i, j, ok)
+		}
+		for j, a := range got.Average(i) {
+			w := want.Average(i)[j]
+			if a != w && !(math.IsNaN(a) && math.IsNaN(w)) {
+				t.Fatalf("MA[%d][%d] = %g want %g", i, j, a, w)
+			}
+		}
+	}
+	if err := got.Replace(nil); err != nil || got.Len() != 0 || got.head != 0 {
+		t.Fatalf("clear retained data: %d %v", got.Len(), err)
+	}
+	if err := got.Prepend(bars[:1]); err != nil || got.Bar(0) != bars[0] {
+		t.Fatalf("prepend into cleared store: %v", err)
 	}
 }

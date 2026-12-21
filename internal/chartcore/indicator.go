@@ -55,7 +55,14 @@ func (s *IndicatorSeries) Reset(store *Store) {
 		return
 	}
 	if cap(s.points) < n {
-		s.points = make([]float64, n)
+		spare := 0
+		if s.state > 0 {
+			// Prepending still recalculates recursive values from their
+			// new seed. Keep modest room to avoid allocating a second
+			// full series when the next history page is small.
+			spare = min(1024, max(128, store.Len()/16)) * stride
+		}
+		s.points = make([]float64, n, n+spare)
 	} else {
 		s.points = s.points[:n]
 	}
