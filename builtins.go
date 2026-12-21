@@ -17,6 +17,23 @@ func (c *Chart) RegisteredIndicators() []string {
 	return out
 }
 
+// DefaultAveragesVisible reports whether the built-in MA5/10/20 are shown.
+// It is reactive and does not affect registered indicator instances.
+func (c *Chart) DefaultAveragesVisible() bool {
+	c.revision.Get()
+	return !c.hideDefaultAverages
+}
+
+// SetDefaultAveragesVisible changes the price layer, labels and auto-scale.
+// The defaults remain visible unless disabled by the host.
+func (c *Chart) SetDefaultAveragesVisible(visible bool) {
+	if c.hideDefaultAverages == !visible {
+		return
+	}
+	c.hideDefaultAverages = !visible
+	c.invalidate()
+}
+
 func (c *Chart) registerBuiltins() {
 	for name, def := range map[string]IndicatorDefinition{
 		"MACD":       macdDefinition(),

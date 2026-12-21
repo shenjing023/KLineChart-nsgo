@@ -55,6 +55,8 @@ return chart.View()
 
 `RegisterIndicator` 注册当前 chart 实例内的定义，`AddIndicator` 将定义
 装入指定窗格；两者 ID 独立。默认 MA5/10/20 与成交量层不属于注册实例。
+`SetDefaultAveragesVisible(false)` 可隐藏默认均线和图例，并排除其自动轴范围，
+不会影响宿主独立注册的指标。
 `RegisteredIndicators` 列出可安装的内置或自定义定义：
 
 | 定义 | 参数与初始化 |

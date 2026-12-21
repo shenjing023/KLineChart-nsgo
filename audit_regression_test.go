@@ -232,3 +232,45 @@ func TestRetainedReadoutKeepsMACDValuesAndUsesPreviousLoadedClose(t *testing.T) 
 		t.Error("chart guessed a previous close for first row")
 	}
 }
+
+func TestHideDefaultAveragesChangesOnlyPriceLayerAndScale(t *testing.T) {
+	bars := historyBars(175)
+	for i := range bars {
+		value := 40.0
+		if i < len(bars)-4 {
+			value = 100
+		}
+		bars[i].Close, bars[i].Open, bars[i].High, bars[i].Low = value, value, value+1, value-1
+	}
+	app, c := withChart(t, bars)
+	var before, after float64
+	app.Post(func() {
+		c.ZoomAt(2, 1)
+		if !c.DefaultAveragesVisible() {
+			t.Error("default moving averages should be visible")
+		}
+		g := c.geometry(c.bounds)
+		// Inspect the final two candles directly; their moving averages
+		// still contain older values far outside the last bars' prices.
+		p, _, _ := c.paneScales(g, Range{From: 173, To: 175})
+		before = p.High
+		c.SetDefaultAveragesVisible(false)
+		p, _, _ = c.paneScales(g, Range{From: 173, To: 175})
+		after = p.High
+		if c.DefaultAveragesVisible() || before <= 60 || after >= 50 || c.data.Len() != len(bars) {
+			t.Errorf("not confined to display and built-in scaling: %g -> %g", before, after)
+		}
+	})
+	app.Settle()
+	hasMA := func() bool {
+		return slices.ContainsFunc(app.Find("id:klinechart-plot").Drawing.Ops, func(op core.DrawOp) bool { return op.Text == "MA20" })
+	}
+	if hasMA() {
+		t.Fatal("hidden average still has a legend")
+	}
+	app.Post(func() { c.SetDefaultAveragesVisible(true) })
+	app.Settle()
+	if !hasMA() {
+		t.Fatal("show did not restore the legend")
+	}
+}

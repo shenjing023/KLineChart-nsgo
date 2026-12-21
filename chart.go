@@ -55,33 +55,34 @@ type cursor struct {
 // Call its methods on the NSGo engine thread (Scope.Post for background feeds).
 // A host that changes symbol or period must stop or discard the old feed.
 type Chart struct {
-	scope          *core.Scope
-	options        Options
-	priceStyle     PriceStyle
-	theme          Theme
-	precision      int
-	data           chartcore.Store
-	window         chartcore.Viewport
-	revision       *core.Signal[uint64]
-	plotRevision   *core.Signal[uint64]
-	tailRevision   *core.Signal[uint64]
-	cursor         *core.Signal[cursor]
-	cursorFrame    *core.Memo[cursorFrame]
-	cursorDetails  *core.Memo[cursorContent]
-	cursorReadout  *core.Memo[indicatorReadout]
-	cursorInk      *core.Signal[core.Color]
-	appearance     *core.Signal[uint64]
-	slide          *core.Signal[*panSlab]
-	env            *core.Env
-	bounds         core.Size
-	layoutRevision *core.Signal[uint64]
-	dataRevision   *core.Signal[uint64]
-	registry       map[string]IndicatorDefinition
-	indicators     []indicatorInstance
-	panes          []PaneOptions
-	drawing        drawingState
-	series         Series
-	generation     uint64
+	scope               *core.Scope
+	options             Options
+	priceStyle          PriceStyle
+	theme               Theme
+	precision           int
+	hideDefaultAverages bool
+	data                chartcore.Store
+	window              chartcore.Viewport
+	revision            *core.Signal[uint64]
+	plotRevision        *core.Signal[uint64]
+	tailRevision        *core.Signal[uint64]
+	cursor              *core.Signal[cursor]
+	cursorFrame         *core.Memo[cursorFrame]
+	cursorDetails       *core.Memo[cursorContent]
+	cursorReadout       *core.Memo[indicatorReadout]
+	cursorInk           *core.Signal[core.Color]
+	appearance          *core.Signal[uint64]
+	slide               *core.Signal[*panSlab]
+	env                 *core.Env
+	bounds              core.Size
+	layoutRevision      *core.Signal[uint64]
+	dataRevision        *core.Signal[uint64]
+	registry            map[string]IndicatorDefinition
+	indicators          []indicatorInstance
+	panes               []PaneOptions
+	drawing             drawingState
+	series              Series
+	generation          uint64
 }
 
 // New creates a chart tied to the supplied NSGo scope.

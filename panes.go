@@ -90,9 +90,10 @@ func paddedRange(low, high, precision float64) chartcore.PriceScale {
 }
 
 func (c *Chart) paneScales(g chartcore.Geometry, r Range) (chartcore.PriceScale, float64, map[PaneID]chartcore.PriceScale) {
-	price, volume := chartcore.ScaleFor(&c.data, r, c.precision)
+	base, volume := chartcore.VisibleScales(&c.data, r, !c.hideDefaultAverages)
+	precision := math.Pow10(-c.precision)
 	if len(c.indicators) == 0 {
-		return price, volume, nil
+		return paddedRange(base.Low, base.High, precision), volume, nil
 	}
 	raw := make(map[PaneID]chartcore.PriceScale)
 	for _, in := range c.indicators {
@@ -118,8 +119,7 @@ func (c *Chart) paneScales(g chartcore.Geometry, r Range) (chartcore.PriceScale,
 		raw[in.pane] = cur
 	}
 	if cur, ok := raw[PricePane]; ok {
-		base := chartcore.RawPriceScale(&c.data, r)
-		price = paddedRange(min(cur.Low, base.Low), max(cur.High, base.High), math.Pow10(-c.precision))
+		base = chartcore.PriceScale{Low: min(cur.Low, base.Low), High: max(cur.High, base.High)}
 	}
 	for _, p := range c.panes {
 		if cur, ok := raw[p.ID]; ok {
@@ -133,5 +133,5 @@ func (c *Chart) paneScales(g chartcore.Geometry, r Range) (chartcore.PriceScale,
 			raw[VolumePane] = paddedRange(cur.Low, max(volume, cur.High), 1e-6)
 		}
 	}
-	return price, volume, raw
+	return paddedRange(base.Low, base.High, precision), volume, raw
 }
