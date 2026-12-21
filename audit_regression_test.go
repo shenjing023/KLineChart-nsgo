@@ -82,3 +82,57 @@ func TestReplacementPublishesOneCoherentChart(t *testing.T) {
 		})
 	}
 }
+
+func TestDrawToolCanPanWithoutCompletingOrLosingItsAnchor(t *testing.T) {
+	for _, tool := range []DrawingKind{TrendLine, Rectangle, RayLine, HorizontalLine} {
+		t.Run(string(tool), func(t *testing.T) {
+			app, c := withChart(t, historyBars(400))
+			var before Range
+			var anchor *DataPoint
+			app.Post(func() {
+				before = c.VisibleRange()
+				if err := c.BeginDrawing(tool); err != nil {
+					t.Error(err)
+				}
+			})
+			if tool.twoPoints() {
+				app.PressAt("id:klinechart", core.Point{X: 260, Y: 140})
+				app.HoverAt("id:klinechart", core.Point{X: 420, Y: 167})
+				app.Post(func() {
+					if c.drawing.start == nil || c.drawing.draft == nil {
+						t.Error("missing first point or preview")
+						return
+					}
+					copy := *c.drawing.start
+					anchor = &copy
+				})
+			}
+			app.DragAt("id:klinechart", core.Point{X: 380, Y: 155}, core.Point{X: 82}, core.Point{X: 230})
+			app.Post(func() {
+				if after := c.VisibleRange(); after.To >= before.To {
+					t.Errorf("drag did not pan: %v -> %v", before, after)
+				}
+				if c.drawing.tool != tool || c.drawing.draft != nil || len(c.SnapshotDrawings().Drawings) != 0 {
+					t.Error("drag completed or left stale preview of the drawing")
+				}
+				if anchor != nil && (c.drawing.start == nil || *anchor != *c.drawing.start) {
+					t.Error("drag stole the first anchor")
+				}
+			})
+			app.PressAt("id:klinechart", core.Point{X: 520, Y: 211})
+			app.Post(func() {
+				got := c.SnapshotDrawings().Drawings
+				if len(got) != 1 || got[0].Kind != tool {
+					t.Error("next deliberate press did not finish the drawing")
+					return
+				}
+				if anchor != nil && got[0].Start != *anchor {
+					t.Error("saved drawing moved first anchor")
+				}
+				if err := c.BeginDrawing(tool); err != nil || !c.CancelDrawing() || c.drawing.tool != "" {
+					t.Error("cancel no longer clears the tool")
+				}
+			})
+		})
+	}
+}

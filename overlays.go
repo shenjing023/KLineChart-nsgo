@@ -358,7 +358,13 @@ func (c *Chart) prepareDrawingDrag(p PlotPoint) {
 func (c *Chart) dragDrawing(e core.PanEvent) bool {
 	s := &c.drawing
 	if s.tool != "" {
-		return true
+		// The pan recognizer has cancelled the press. Drop only the
+		// pointer preview; the tool and its first data anchor survive.
+		if e.Phase == core.GestureBegan && s.draft != nil {
+			s.draft = nil
+			s.touch()
+		}
+		return false
 	}
 	p := plotPoint(e.Position)
 	if e.Phase == core.GestureBegan && s.drag == nil {
