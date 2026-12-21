@@ -10,7 +10,7 @@
 - 成批设置历史、更新当前 K 线、追加新 K 线。停在最新位置时自动跟随，查看历史时保持视窗。
 
 - 七种原生绘图：水平线、趋势线段、垂直线、矩形、射线、无限直线和斐波那契回撤线。按数据坐标编辑并保存。
-- Go 指标注册、MACD/EMA/BOLL/RSI/KDJ，图上切换附图；独立 CSV 历史和实时管道输入。
+- Go 指标注册、MACD/EMA/BOLL/RSI/RSI-WILDER/KDJ，图上切换附图；独立 CSV 历史和实时管道输入。
 
 ## 运行示例
 
@@ -73,7 +73,7 @@ go run ./examples/workstation -csv /path/to/bars.csv -symbol SAMPLE -interval 1d
 表头为 `timestamp,open,high,low,close,volume`；时间戳用 Unix 毫秒，严格升序。
 回放按 100 ms 调度，不因渲染变慢而堆积回调。无需账号、API Key 或联网。
 
-- 价量与多指标窗格共享时间轴，纵轴各自缩放。工作台同时示范 MACD 和宿主自定义指标；还可安装 EMA、BOLL、RSI 和 KDJ。
+- 价量与多指标窗格共享时间轴，纵轴各自缩放。工作台同时示范 MACD 和宿主自定义指标；还可安装 EMA、BOLL、RSI、RSI-WILDER 和 KDJ。
 - **Horizontal** 点一次创建水平线；**Trend line** 在同一窗格点两次创建趋势线。单击选中，拖整线或趋势线端点；用 **Delete** 删除、**Escape** 取消。
 - **Save drawings** 保存数据锚点；指定 `-drawings` 可退出后重开还原。未指定时仅保存到当前程序内存。指定 CSV 时建议用 `-symbol` 明确标识，可在后续追加或前插数据而不丢画线。
 - **Theme** 切换深浅配色，不重置视窗。
@@ -93,5 +93,5 @@ go run ./examples/workstation -csv history.csv -live-stdin -symbol SAMPLE -inter
 
 - 实时 CSV 可带同名的首行表头，后续每行一根，格式与历史相同；标准输入 EOF 后保留窗口。
 - `-style` 取 `candle`、`hollow`、`ohlc`、`line`；亦可点底部 **Price style** 切换。
-- `-indicator` 可选 RSI / KDJ / EMA / BOLL；**Indicator** 可切换额外窗格，绘图所在窗格不会被强制删除。
+- `-indicator` 可选 RSI / RSI-WILDER / KDJ / EMA / BOLL；**Indicator** 可切换额外窗格，绘图所在窗格不会被强制删除。RSI 保持原窗口口径；RSI-WILDER 为独立的 Wilder 平滑版本。
 - 底部绘图工具栏还有 **Fibonacci / Rectangle / Vertical / Ray / Straight**。窗口较矮时向下滚动。百分比刻度标的是两锚点价格之间的线性分位，不是买卖建议。
