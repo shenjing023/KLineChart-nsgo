@@ -14,34 +14,66 @@ import (
 
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/ui"
 	chart "github.com/shenjing023/KLineChart-nsgo"
 )
 
 // The launch option and on-chart selector use the same indicator order.
 var extraIndicators = [...]string{"", "RSI", "RSI-WILDER", "KDJ", "EMA", "BOLL"}
 
+type tfSpec struct {
+	id, label string
+	w         float64
+}
+
+var allTimeframes = [...]tfSpec{
+	{"15m", "15分", 34},
+	{"1h", "1时", 30},
+	{"4h", "4时", 30},
+	{"1d", "日线", 34},
+	{"1w", "周线", 34},
+}
+
+var compactTimeframes = [...]tfSpec{
+	{"15m", "15分", 34},
+	{"1h", "1时", 30},
+	{"1d", "日线", 34},
+	{"1w", "周线", 34},
+}
+
+const (
+	appWindowTitle = "KLineChart-nsgo"
+	defaultWindowW = 1190
+	defaultWindowH = 760
+)
+
 func main() {
-	input := flag.String("csv", "", "CSV data source: timestamp,open,high,low,close,volume (Unix milliseconds)")
-	drawingFile := flag.String("drawings", "", "Optional versioned JSON file for drawing persistence")
-	symbol := flag.String("symbol", "", "Optional CSV series identity (default: filename)")
-	interval := flag.String("interval", "source", "Optional CSV interval metadata")
-	live := flag.Bool("live-stdin", false, "Load the complete CSV history, then read incremental OHLCV rows from stdin")
-	styles := flag.String("style", "candle", "Price display: candle, hollow, ohlc or line")
-	extra := flag.String("indicator", "", "Optional bottom pane: "+strings.Join(extraIndicators[1:], ", "))
+	input := flag.String("csv", "", "CSV 行情路径: timestamp,open,high,low,close,volume (Unix 毫秒)")
+	drawingFile := flag.String("drawings", "", "可选画线持久化 JSON 文件路径")
+	symbol := flag.String("symbol", "", "可选 CSV 品种代码（默认取文件名）")
+	interval := flag.String("interval", "source", "可选 CSV 周期元信息")
+	live := flag.Bool("live-stdin", false, "先加载完整 CSV 历史，再从标准输入逐行接收实时 OHLCV")
+	styles := flag.String("style", "candle", "主图形态: candle, hollow, ohlc 或 line")
+	extra := flag.String("indicator", "", "可选附图指标: "+strings.Join(extraIndicators[1:], ", "))
+	skinFlag := flag.String("skin", string(skinObsidian), "界面皮肤: obsidian, paper, studio 或 terminal")
 	flag.Parse()
+
 	sty := chart.PriceStyle(strings.ToLower(*styles))
 	if !sty.Valid() {
-		fmt.Fprintln(os.Stderr, "unknown -style:", *styles)
+		fmt.Fprintln(os.Stderr, "未知的 -style 参数:", *styles)
 		os.Exit(2)
 	}
 	ind := strings.ToUpper(strings.TrimSpace(*extra))
 	if !slices.Contains(extraIndicators[:], ind) {
-		fmt.Fprintln(os.Stderr, "unknown -indicator:", *extra)
+		fmt.Fprintln(os.Stderr, "未知的 -indicator 参数:", *extra)
+		os.Exit(2)
+	}
+	sk, ok := parseSkinID(*skinFlag)
+	if !ok {
+		fmt.Fprintln(os.Stderr, "未知的 -skin 参数:", *skinFlag)
 		os.Exit(2)
 	}
 	if *live && *input == "" {
-		fmt.Fprintln(os.Stderr, "-live-stdin requires -csv history.csv")
+		fmt.Fprintln(os.Stderr, "-live-stdin 需要配合 -csv history.csv 使用")
 		os.Exit(2)
 	}
 	var feed io.ReadCloser
@@ -49,7 +81,9 @@ func main() {
 		feed = os.Stdin
 	}
 	bars := demoBars()
+	external := false
 	if *input != "" {
+		external = true
 		f, err := os.Open(*input)
 		if err == nil {
 			bars, err = loadCSV(f)
@@ -67,9 +101,12 @@ func main() {
 		}
 		data = chart.Series{Symbol: *symbol, Interval: *interval}
 	}
+	applyWindowBranding(appWindowTitle)
 	nsgo.Run(func(cx *core.Scope) core.Node {
-		return makeWorkstation(cx, bars, data, *drawingFile, hostOptions{feed: feed, style: sty, indicator: ind})
-	}, nsgo.WindowSize(1190, 760))
+		return makeWorkstation(cx, bars, data, *drawingFile, hostOptions{
+			feed: feed, style: sty, indicator: ind, skin: sk, externalData: external,
+		})
+	}, nsgo.WindowSize(defaultWindowW, defaultWindowH))
 }
 
 func Workstation(cx *core.Scope, bars []chart.Bar) core.Node {
@@ -81,21 +118,48 @@ func workstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawingPat
 }
 
 type hostOptions struct {
-	feed      io.ReadCloser
-	style     chart.PriceStyle
-	indicator string
+	feed         io.ReadCloser
+	style        chart.PriceStyle
+	indicator    string
+	skin         skinID
+	externalData bool
 }
 
 func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawingPath string, o hostOptions) core.Node {
-	c := chart.New(cx, chart.Options{Height: 575, TestID: "work-chart"})
+	initialSkin := o.skin
+	if initialSkin == "" {
+		initialSkin = skinObsidian
+	}
+	initSpec := lookupSkin(initialSkin)
+	initTheme := initSpec.theme
+	initLayout := computeLayout(initialSkin, defaultWindowW, defaultWindowH, true)
+
+	c := chart.New(cx, chart.Options{
+		Height: core.Points(initLayout.chart.h),
+		TestID: "work-chart",
+		Theme:  &initTheme,
+	})
 	if o.style != "" {
 		_ = c.SetPriceStyle(o.style)
 	}
-	status := core.NewSignal(cx, "Ready")
-	dark := true
+
+	status := core.NewSignal(cx, "就绪")
+	hoverHint := core.NewSignal(cx, "")
+	skinSig := core.NewSignal(cx, initialSkin)
+	inspectorOpen := core.NewSignal(cx, true)
+	maVisible := core.NewSignal(cx, c.DefaultAveragesVisible())
+	extraInd := core.NewSignal(cx, o.indicator)
+	replaying := core.NewSignal(cx, false)
+	activeTool := core.NewSignal(cx, chart.DrawingKind(""))
+	timeframeSig := core.NewSignal(cx, meta.Interval)
+	armedCount := 0
+	latestQuote := core.NewSignal(cx, quoteSnap{})
+	winSize := core.NewSignal(cx, core.Size{Width: defaultWindowW, Height: defaultWindowH})
+	lastSize := core.Size{Width: defaultWindowW, Height: defaultWindowH}
+
 	notify := func(message string, err error) {
 		if err != nil {
-			status.Set("Error: " + err.Error())
+			status.Set("错误: " + err.Error())
 			return
 		}
 		status.Set(message)
@@ -105,11 +169,12 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 			panic(err)
 		}
 	}
+
 	setup(c.AddPane(chart.PaneOptions{ID: "macd", Label: "MACD 12 / 26 / 9"}))
 	setup(c.AddIndicator("macd-default", "MACD", "macd"))
-	setup(c.AddPane(chart.PaneOptions{ID: "trend", Label: "Host indicator · 7-period range midpoint", Weight: .8}))
+	setup(c.AddPane(chart.PaneOptions{ID: "trend", Label: "自定义指标 · 7周期高低中轨", Weight: .8}))
 	setup(c.RegisterIndicator("MID7", chart.IndicatorDefinition{
-		Name: "7-period range midpoint", Lookback: 7,
+		Name: "7周期高低中轨", Lookback: 7,
 		Plots: []chart.IndicatorPlot{{Name: "MID7", Kind: chart.PlotLine, Color: core.RGBA(0xe5a451, 1)}},
 		Calculate: func(in chart.IndicatorInput, values, _ []float64) {
 			if in.Len() < 7 {
@@ -125,31 +190,71 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 		},
 	}))
 	setup(c.AddIndicator("midpoint-host", "MID7", "trend"))
-	head, end := len(bars)/4, max(1, len(bars)*4/5)
-	end = min(end, len(bars))
+
+	curBars := bars
+	head, end := len(curBars)/4, max(1, len(curBars)*4/5)
+	end = min(end, len(curBars))
 	if o.indicator != "" {
-		setup(c.AddPane(chart.PaneOptions{ID: "extra", Label: "Selected indicator"}))
+		setup(c.AddPane(chart.PaneOptions{ID: "extra", Label: "附图指标"}))
 		setup(c.AddIndicator("extra", o.indicator, "extra"))
 	}
 	if o.feed != nil {
-		head, end = 0, len(bars)
+		head, end = 0, len(curBars)
 	}
-	epoch, err := c.SetSeries(meta, bars[head:end])
+	initialSlice := curBars[head:end]
+	epoch, err := c.SetSeries(meta, initialSlice)
 	if err != nil {
-		return core.Text{Content: "Cannot load data: " + err.Error()}
+		return core.Text{Content: "无法加载行情数据: " + err.Error()}
 	}
+	syncLatestFromSlice := func(sl []chart.Bar) {
+		if len(sl) == 0 {
+			latestQuote.Set(quoteSnap{})
+			return
+		}
+		q := quoteSnap{bar: sl[len(sl)-1], valid: true}
+		if len(sl) > 1 {
+			q.prevClose = sl[len(sl)-2].Close
+			q.hasPrev = true
+		}
+		latestQuote.Set(q)
+	}
+	syncLatestFromSlice(initialSlice)
+	loadedCount := core.NewSignal(cx, len(initialSlice))
+	totalCount := core.NewSignal(cx, len(curBars))
+
+	pushQuote := func(b chart.Bar) {
+		cur := latestQuote.Get()
+		if !cur.valid {
+			latestQuote.Set(quoteSnap{bar: b, valid: true})
+			return
+		}
+		if b.Timestamp == cur.bar.Timestamp {
+			cur.bar = b
+			latestQuote.Set(cur)
+			return
+		}
+		latestQuote.Set(quoteSnap{bar: b, prevClose: cur.bar.Close, hasPrev: true, valid: true})
+	}
+
 	if o.feed != nil {
-		// Capture the mounting scope once. Only the UI goroutine mutates the chart;
-		// a producer cannot enqueue a second bar until the first has been accepted.
 		ctx := cx.Context()
-		go streamBars(ctx, o.feed, cx.Post, func(b chart.Bar) error { return c.UpdateSeries(epoch, b) }, func(n int, last int64, err error) {
+		go streamBars(ctx, o.feed, cx.Post, func(b chart.Bar) error {
+			if err := c.UpdateSeries(epoch, b); err != nil {
+				return err
+			}
+			pushQuote(b)
+			return nil
+		}, func(n int, last int64, err error) {
 			if err != nil {
 				notify("", err)
 				return
 			}
-			status.Set(fmt.Sprintf("Stream accepted %d · Last %d", n, last))
+			loadedCount.Set(len(curBars) + n)
+			totalCount.Set(len(curBars) + n)
+			status.Set(fmt.Sprintf("已接收实时流 %d 条 · 最新时间戳 %d", n, last))
 		})
 	}
+
 	var saved chart.DrawingDocument
 	var savedOK bool
 	if drawingPath != "" {
@@ -163,37 +268,51 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 			notify("", err)
 		}
 	}
+
+	var stopReplay func() bool
+	stopActiveReplay := func() {
+		if stopReplay != nil {
+			stopReplay()
+			stopReplay = nil
+			replaying.Set(false)
+		}
+	}
+
 	load := func() {
 		if head == 0 {
-			status.Set("No older bars")
+			status.Set("没有更早的历史数据")
 			return
 		}
 		next := max(0, head-48)
-		if err := c.PrependSeries(epoch, bars[next:head]); err != nil {
+		if err := c.PrependSeries(epoch, curBars[next:head]); err != nil {
 			notify("", err)
 			return
 		}
 		head = next
-		status.Set("History loaded")
+		loadedCount.Set(end - head)
+		status.Set("已加载历史数据")
 	}
 	update := func() {
-		if end >= len(bars) {
-			status.Set("Feed complete")
+		if end >= len(curBars) {
+			status.Set("回放已完成")
 			return
 		}
-		if err := c.UpdateSeries(epoch, bars[end]); err != nil {
+		nextBar := curBars[end]
+		if err := c.UpdateSeries(epoch, nextBar); err != nil {
 			notify("", err)
 			return
 		}
+		pushQuote(nextBar)
 		end++
-		status.Set("Live bar accepted")
+		loadedCount.Set(end - head)
+		status.Set("已接收新 K 线")
 	}
-	var stopReplay func() bool
 	var replay func()
 	replay = func() {
-		if end >= len(bars) {
+		if end >= len(curBars) {
 			stopReplay = nil
-			status.Set("Feed complete")
+			replaying.Set(false)
+			status.Set("回放已完成")
 			return
 		}
 		update()
@@ -201,20 +320,61 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 	}
 	toggleReplay := func() {
 		if stopReplay != nil {
-			stopReplay()
-			stopReplay = nil
-			status.Set("Replay paused")
+			stopActiveReplay()
+			status.Set("回放已暂停")
 			return
 		}
+		replaying.Set(true)
 		stopReplay = cx.AfterFunc(100*time.Millisecond, replay)
 	}
-	cycleIndicator := func() {
-		idx := max(0, slices.Index(extraIndicators[:], o.indicator))
-		next := extraIndicators[(idx+1)%len(extraIndicators)]
-		if o.indicator != "" {
+	zoomBy := func(ratio float64) {
+		r := c.VisibleRange()
+		span := max(10, r.To-r.From)
+		nextSpan := max(10, min(500, int(math.Round(float64(span)*ratio))))
+		if nextSpan == span {
+			if ratio < 1 {
+				nextSpan = max(10, span-4)
+			} else {
+				nextSpan = min(500, span+4)
+			}
+		}
+		c.ZoomAt(nextSpan, 1)
+	}
+	switchTimeframe := func(tf string) {
+		if o.externalData || o.feed != nil || timeframeSig.Get() == tf {
+			return
+		}
+		stopActiveReplay()
+		nextBars := demoBarsFor(tf)
+		nextHead, nextEnd := len(nextBars)/4, max(1, len(nextBars)*4/5)
+		nextEnd = min(nextEnd, len(nextBars))
+		nextMeta := chart.Series{Symbol: meta.Symbol, Interval: tf}
+		newEpoch, err := c.SetSeries(nextMeta, nextBars[nextHead:nextEnd])
+		if err != nil {
+			notify("", err)
+			return
+		}
+		cx.Batch(func() {
+			curBars = nextBars
+			head, end = nextHead, nextEnd
+			epoch = newEpoch
+			meta = nextMeta
+			activeTool.Set("")
+			timeframeSig.Set(tf)
+			syncLatestFromSlice(curBars[head:end])
+			loadedCount.Set(end - head)
+			totalCount.Set(len(curBars))
+			status.Set("周期: " + intervalLabel(tf))
+		})
+	}
+	setExtraIndicator := func(next string) {
+		cur := extraInd.Get()
+		if cur == next {
+			return
+		}
+		if cur != "" {
 			c.RemoveIndicator("extra")
 		}
-		// A pane with saved drawings must never be removed implicitly.
 		if next != "" {
 			present := false
 			for _, p := range c.Panes() {
@@ -223,7 +383,7 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 				}
 			}
 			if !present {
-				if e := c.AddPane(chart.PaneOptions{ID: "extra", Label: "Selected indicator"}); e != nil {
+				if e := c.AddPane(chart.PaneOptions{ID: "extra", Label: "附图指标"}); e != nil {
 					notify("", e)
 					return
 				}
@@ -235,107 +395,962 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 		} else {
 			_ = c.RemovePane("extra")
 		}
-		o.indicator = next
+		extraInd.Set(next)
 		if next == "" {
-			status.Set("Extra indicator off")
+			status.Set("已关闭附图指标")
 		} else {
-			status.Set("Extra indicator: " + next)
+			status.Set("附图指标: " + next)
 		}
 	}
-	button := func(id, name string, click func()) core.Node {
-		return ui.Button{Text: name, TestID: id, OnPress: click, Disabled: func() bool { return o.feed != nil && (id == "replay" || id == "live" || id == "history") }}
+	cycleIndicator := func() {
+		cur := extraInd.Get()
+		idx := max(0, slices.Index(extraIndicators[:], cur))
+		next := extraIndicators[(idx+1)%len(extraIndicators)]
+		setExtraIndicator(next)
 	}
-	muted := core.RGBA(0xa5b3c8, 1)
-	return core.Scroll{Style: core.Style{Width: core.Pct(100), Height: core.Pct(100), Background: core.RGBA(0x0b111a, 1)},
-		Children: []core.Node{core.View{Style: core.Style{Width: core.Pct(100), Padding: core.All(14), Gap: 8}, Children: []core.Node{
-			core.Text{Content: "KLineChart · Native NSGo Workstation", Style: core.Style{FontSize: 21, FontWeight: 600, Color: core.RGBA(0xe8effc, 1)}},
-			core.Text{Content: "Drag candles to browse; wheel zooms at the pointer. Draw on any pane. Click a line to select it.", Style: core.Style{Color: muted}},
-			core.View{Style: core.Style{Direction: core.Row, Gap: 7, Wrap: core.Wrap}, Children: []core.Node{
-				button("older", "Older", func() { c.PanBars(-36) }),
-				button("history", "Load history", load),
-				button("live", "Next bar", update),
-				button("replay", "Replay", toggleReplay),
-				button("latest", "Latest", c.ScrollToLatest),
-				button("horizontal", "Horizontal", func() { notify("Click a bar to draw a level", c.BeginDrawing(chart.HorizontalLine)) }),
-				button("trend", "Trend line", func() { notify("Click two points on one pane", c.BeginDrawing(chart.TrendLine)) }),
-				button("delete", "Delete", func() {
-					if c.DeleteSelectedDrawing() {
-						status.Set("Drawing removed")
+	styleNameZH := func(s chart.PriceStyle) string {
+		switch s {
+		case chart.PriceHollow:
+			return "空心"
+		case chart.PriceOHLC:
+			return "OHLC"
+		case chart.PriceLine:
+			return "折线"
+		default:
+			return "实体"
+		}
+	}
+	setPriceStyle := func(next chart.PriceStyle) {
+		notify("主图形态: "+styleNameZH(next), c.SetPriceStyle(next))
+	}
+	cyclePriceStyle := func() {
+		m := map[chart.PriceStyle]chart.PriceStyle{
+			chart.PriceCandles: chart.PriceHollow,
+			chart.PriceHollow:  chart.PriceOHLC,
+			chart.PriceOHLC:    chart.PriceLine,
+			chart.PriceLine:    chart.PriceCandles,
+		}
+		setPriceStyle(m[c.PriceStyle()])
+	}
+	toggleMA := func() {
+		next := !c.DefaultAveragesVisible()
+		cx.Batch(func() {
+			c.SetDefaultAveragesVisible(next)
+			maVisible.Set(next)
+			if next {
+				status.Set("已显示均线")
+			} else {
+				status.Set("已隐藏均线")
+			}
+		})
+	}
+	isToolActive := func(kind chart.DrawingKind) bool {
+		if activeTool.Get() != kind {
+			return false
+		}
+		return len(c.SnapshotDrawings().Drawings) == armedCount && c.SelectedDrawing() == ""
+	}
+	armDrawing := func(kind chart.DrawingKind, msg string) {
+		if isToolActive(kind) {
+			c.CancelDrawing()
+			activeTool.Set("")
+			status.Set("已取消画线")
+			return
+		}
+		if err := c.BeginDrawing(kind); err != nil {
+			notify("", err)
+			return
+		}
+		armedCount = len(c.SnapshotDrawings().Drawings)
+		activeTool.Set(kind)
+		status.Set(msg)
+	}
+	deleteDrawing := func() {
+		activeTool.Set("")
+		if c.DeleteSelectedDrawing() {
+			status.Set("已删除画线")
+		}
+	}
+	clearAllDrawings := func() {
+		activeTool.Set("")
+		doc := c.SnapshotDrawings()
+		if len(doc.Drawings) == 0 {
+			return
+		}
+		doc.Drawings = nil
+		if err := c.RestoreDrawings(doc); err != nil {
+			notify("", err)
+			return
+		}
+		status.Set("已清空全部画线")
+	}
+	saveDrawings := func() {
+		doc := c.SnapshotDrawings()
+		if drawingPath != "" {
+			if err := writeDrawings(drawingPath, doc); err != nil {
+				notify("", err)
+				return
+			}
+		}
+		saved, savedOK = doc, true
+		notify("画线已保存", nil)
+	}
+	restoreDrawings := func() {
+		if !savedOK {
+			status.Set("暂无已保存画线")
+			return
+		}
+		activeTool.Set("")
+		notify("画线已恢复", c.RestoreDrawings(saved))
+	}
+	syncChartHeight := func(id skinID, sz core.Size, open bool) {
+		f := computeLayout(id, float64(sz.Width), float64(sz.Height), open)
+		c.SetHeight(f.chart.h)
+	}
+	applySkin := func(next skinID) {
+		s := lookupSkin(next)
+		cx.Batch(func() {
+			skinSig.Set(next)
+			c.SetTheme(s.theme)
+			syncChartHeight(next, winSize.Get(), inspectorOpen.Get())
+			status.Set("皮肤: " + s.name)
+		})
+	}
+	toggleInspector := func() {
+		next := !inspectorOpen.Get()
+		cx.Batch(func() {
+			inspectorOpen.Set(next)
+			syncChartHeight(skinSig.Get(), winSize.Get(), next)
+		})
+	}
+
+	feedDisabled := func(id string) func() bool {
+		if o.feed != nil && (id == "replay" || id == "live" || id == "history") {
+			return func() bool { return true }
+		}
+		return nil
+	}
+
+	actionBtn := func(sc *core.Scope, s skinSpec, v btnVariant, id, label string, w float64, click func()) core.Node {
+		return flatButton(sc, btnOpts{
+			id: id, label: label, w: w, h: 26, variant: v,
+			disabled: feedDisabled(id), onClick: click, skin: s,
+		})
+	}
+
+	const skinTrackW = 196.0
+	skinSwitcher := func(sc *core.Scope, s skinSpec, active skinID) core.Node {
+		items := make([]core.Node, 0, len(skinOrder)+1)
+		for _, id := range skinOrder {
+			spec := lookupSkin(id)
+			target := id
+			items = append(items, flatButton(sc, btnOpts{
+				id: "skin-" + string(id), label: spec.shortName, w: 40, h: 24,
+				variant: btnSegment, active: func() bool { return target == active },
+				onClick: func() { applySkin(target) }, skin: s,
+			}))
+		}
+		items = append(items, flatButton(sc, btnOpts{
+			id: "theme", label: "↻", w: 24, h: 24, variant: btnSegment,
+			onClick: func() { applySkin(nextSkin(skinSig.Get())) }, skin: s,
+		}))
+		return segmentedTrack(s, skinTrackW, 28, items)
+	}
+
+	timeframeBar := func(sc *core.Scope, s skinSpec, compact bool) core.Node {
+		if o.externalData || o.feed != nil {
+			return nil
+		}
+		list := allTimeframes[:]
+		totalW := 172.0
+		if compact {
+			list = compactTimeframes[:]
+			totalW = 142.0
+		}
+		items := make([]core.Node, 0, len(list))
+		for _, tf := range list {
+			tSpec := tf
+			items = append(items, flatButton(sc, btnOpts{
+				id: "tf-" + tSpec.id, label: tSpec.label, w: tSpec.w, h: 24,
+				variant: btnSegment,
+				active:  func() bool { return timeframeSig.Get() == tSpec.id },
+				onClick: func() { switchTimeframe(tSpec.id) },
+				skin:    s,
+			}))
+		}
+		return segmentedTrack(s, totalW, 28, items)
+	}
+
+	navGroup := func(sc *core.Scope, s skinSpec, v btnVariant) []core.Node {
+		return []core.Node{
+			actionBtn(sc, s, v, "older", "左移", 36, func() { c.PanBars(-36) }),
+			actionBtn(sc, s, v, "history", "前插", 36, load),
+			actionBtn(sc, s, v, "live", "新K", 34, update),
+			flatButton(sc, btnOpts{
+				id: "replay", w: 42, h: 26, variant: v, skin: s,
+				disabled: feedDisabled("replay"),
+				active:   func() bool { return replaying.Get() },
+				labelFunc: func() string {
+					if replaying.Get() {
+						return "暂停"
 					}
-				}),
-				button("save", "Save drawings", func() {
-					doc := c.SnapshotDrawings()
-					if drawingPath != "" {
-						if err := writeDrawings(drawingPath, doc); err != nil {
-							notify("", err)
-							return
+					return "回放"
+				},
+				onClick: toggleReplay,
+			}),
+			actionBtn(sc, s, v, "latest", "最新", 36, c.ScrollToLatest),
+			actionBtn(sc, s, v, "zoom-out", "−", 24, func() { zoomBy(1.33) }),
+			actionBtn(sc, s, v, "zoom-in", "+", 24, func() { zoomBy(0.75) }),
+		}
+	}
+
+	viewGroup := func(sc *core.Scope, s skinSpec, v btnVariant) []core.Node {
+		return []core.Node{
+			flatButton(sc, btnOpts{
+				id: "indicator-select", w: 54, h: 26, variant: v, skin: s,
+				active: func() bool { return extraInd.Get() != "" },
+				labelFunc: func() string {
+					if cur := extraInd.Get(); cur != "" {
+						if cur == "RSI-WILDER" {
+							return "RSI-W"
+						}
+						return cur
+					}
+					return "附图"
+				},
+				onClick: cycleIndicator,
+			}),
+			flatButton(sc, btnOpts{
+				id: "style", w: 40, h: 26, variant: v, skin: s,
+				labelFunc: func() string { return styleNameZH(c.PriceStyle()) },
+				onClick:   cyclePriceStyle,
+			}),
+			flatButton(sc, btnOpts{
+				id: "ma-toggle", label: "均线", w: 36, h: 26, variant: v, skin: s,
+				active:  func() bool { return maVisible.Get() },
+				onClick: toggleMA,
+			}),
+		}
+	}
+
+	persistGroup := func(sc *core.Scope, s skinSpec, v btnVariant) []core.Node {
+		return []core.Node{
+			actionBtn(sc, s, v, "save", "保存", 36, saveDrawings),
+			actionBtn(sc, s, v, "restore", "恢复", 36, restoreDrawings),
+		}
+	}
+
+	type toolDef struct {
+		id, name, term, hint string
+		kind                 chart.DrawingKind
+		msg                  string
+		w                    float64
+	}
+	tools := []toolDef{
+		{"horizontal", "水平线", "[H]水平", "水平线 [H] · 点击一点画价位线", chart.HorizontalLine, "点击 K 线绘制水平线", 56},
+		{"trend", "趋势线", "[T]趋势", "趋势线 [T] · 同窗格点击两点", chart.TrendLine, "在同窗格点击两点绘制趋势线", 56},
+		{"vertical", "垂直线", "[V]垂直", "垂直线 [V] · 点击一点标时间", chart.VerticalLine, "点击 K 线标记垂直时间线", 56},
+		{"rect", "矩形", "[R]矩形", "矩形 [R] · 点击对角两点", chart.Rectangle, "点击对角两点绘制矩形区域", 56},
+		{"fib", "斐波那契", "[F]斐波", "斐波那契 [F] · 点击高低两点", chart.FibonacciRetracement, "点击高低两点绘制斐波那契回撤", 56},
+		{"ray", "射线", "[A]射线", "射线 [A] · 点击起点与方向", chart.RayLine, "点击起点与方向绘制射线", 56},
+		{"straight", "直线", "[L]直线", "无限直线 [L] · 点击两点", chart.StraightLine, "点击两点绘制无限延伸直线", 56},
+	}
+
+	drawingKindZH := func(k chart.DrawingKind) string {
+		switch k {
+		case chart.HorizontalLine:
+			return "水平线"
+		case chart.TrendLine:
+			return "趋势线"
+		case chart.VerticalLine:
+			return "垂直线"
+		case chart.Rectangle:
+			return "矩形"
+		case chart.FibonacciRetracement:
+			return "斐波那契"
+		case chart.RayLine:
+			return "射线"
+		case chart.StraightLine:
+			return "无限直线"
+		default:
+			return string(k)
+		}
+	}
+
+	iconDrawGroup := func(sc *core.Scope, s skinSpec, size float64, rail bool) []core.Node {
+		nodes := make([]core.Node, 0, len(tools)+1)
+		for _, td := range tools {
+			tdef := td
+			nodes = append(nodes, flatButton(sc, btnOpts{
+				id: tdef.id, icon: tdef.id, w: size, h: size, variant: btnGhost,
+				railAccent: rail,
+				active:     func() bool { return isToolActive(tdef.kind) },
+				onHover: func(on bool) {
+					if on {
+						hoverHint.Set(tdef.hint)
+					} else if hoverHint.Get() == tdef.hint {
+						hoverHint.Set("")
+					}
+				},
+				onClick: func() { armDrawing(tdef.kind, tdef.msg) },
+				skin:    s,
+			}))
+		}
+		const delHint = "删除选中画线 [Del]"
+		nodes = append(nodes, flatButton(sc, btnOpts{
+			id: "delete", icon: "delete", w: size, h: size, variant: btnGhost,
+			onHover: func(on bool) {
+				if on {
+					hoverHint.Set(delHint)
+				} else if hoverHint.Get() == delHint {
+					hoverHint.Set("")
+				}
+			},
+			onClick: deleteDrawing, skin: s,
+		}))
+		return nodes
+	}
+
+	termDrawGroup := func(sc *core.Scope, s skinSpec) []core.Node {
+		nodes := make([]core.Node, 0, len(tools)+1)
+		for _, td := range tools {
+			tdef := td
+			nodes = append(nodes, flatButton(sc, btnOpts{
+				id: tdef.id, label: tdef.term, w: tdef.w, h: 24, variant: btnCard,
+				active:  func() bool { return isToolActive(tdef.kind) },
+				onClick: func() { armDrawing(tdef.kind, tdef.msg) },
+				skin:    s,
+			}))
+		}
+		nodes = append(nodes, flatButton(sc, btnOpts{
+			id: "delete", label: "[Del]", w: 42, h: 24, variant: btnCard,
+			onClick: deleteDrawing, skin: s,
+		}))
+		return nodes
+	}
+
+	stateText := func(s skinSpec) core.Node {
+		return core.Text{
+			TestID: "work-state",
+			ContentFunc: func() string {
+				r := c.VisibleRange()
+				mode := "历史"
+				if c.FollowingLatest() {
+					mode = "最新"
+				}
+				return fmt.Sprintf("%s · 可见 [%d,%d) · %s", mode, r.From, r.To, status.Get())
+			},
+			Style: core.Style{FontSize: 11, Color: s.muted},
+		}
+	}
+
+	selectionText := func(s skinSpec) core.Node {
+		return core.Text{
+			TestID: "work-selection",
+			ContentFunc: func() string {
+				return fmt.Sprintf("画线 %d · 已选 %s", len(c.SnapshotDrawings().Drawings), c.SelectedDrawing())
+			},
+			Style: core.Style{FontSize: 11, Color: s.muted},
+		}
+	}
+
+	hintText := func(s skinSpec) core.Node {
+		return core.Text{
+			ContentFunc: func() string {
+				if h := hoverHint.Get(); h != "" {
+					return "· " + h
+				}
+				return ""
+			},
+			Style: core.Style{FontSize: 11, Color: s.accent},
+		}
+	}
+
+	return core.View{
+		StyleFunc: func() core.Style {
+			s := lookupSkin(skinSig.Get())
+			return core.Style{
+				Width:      core.Pct(100),
+				Height:     core.Pct(100),
+				Background: s.appBG,
+				Overflow:   core.Hidden,
+			}
+		},
+		OnKeyDown: func(e core.KeyEvent) bool {
+			switch e.Key {
+			case "h", "H":
+				armDrawing(chart.HorizontalLine, "点击 K 线绘制水平线")
+				return true
+			case "t", "T":
+				armDrawing(chart.TrendLine, "在同窗格点击两点绘制趋势线")
+				return true
+			case "v", "V":
+				armDrawing(chart.VerticalLine, "点击 K 线标记垂直时间线")
+				return true
+			case "r", "R":
+				armDrawing(chart.Rectangle, "点击对角两点绘制矩形区域")
+				return true
+			case "f", "F":
+				armDrawing(chart.FibonacciRetracement, "点击高低两点绘制斐波那契回撤")
+				return true
+			case "a", "A":
+				armDrawing(chart.RayLine, "点击起点与方向绘制射线")
+				return true
+			case "l", "L":
+				armDrawing(chart.StraightLine, "点击两点绘制无限延伸直线")
+				return true
+			case " ", "Space":
+				if o.feed == nil {
+					toggleReplay()
+					return true
+				}
+			case "1":
+				applySkin(skinObsidian)
+				return true
+			case "2":
+				applySkin(skinPaper)
+				return true
+			case "3":
+				applySkin(skinStudio)
+				return true
+			case "4":
+				applySkin(skinTerminal)
+				return true
+			case "+", "=":
+				zoomBy(0.75)
+				return true
+			case "-", "_":
+				zoomBy(1.33)
+				return true
+			}
+			return false
+		},
+		OnLayout: func(b core.Bounds) {
+			if b.Size.Width <= 0 || b.Size.Height <= 0 || b.Size == lastSize {
+				return
+			}
+			lastSize = b.Size
+			cx.Batch(func() {
+				winSize.Set(b.Size)
+				syncChartHeight(skinSig.Get(), b.Size, inspectorOpen.Get())
+			})
+		},
+		Children: []core.Node{
+			// Main chart slot stays mounted across all skin switches.
+			core.View{
+				StyleFunc: func() core.Style {
+					id := skinSig.Get()
+					sz := winSize.Get()
+					s := lookupSkin(id)
+					f := computeLayout(id, float64(sz.Width), float64(sz.Height), inspectorOpen.Get())
+					return rectStyle(f.chart, s.theme.Background)
+				},
+				Children: []core.Node{c.View()},
+			},
+
+			// Top bar zone.
+			core.View{
+				StyleFunc: func() core.Style {
+					id := skinSig.Get()
+					sz := winSize.Get()
+					s := lookupSkin(id)
+					f := computeLayout(id, float64(sz.Width), float64(sz.Height), inspectorOpen.Get())
+					return rectStyle(f.top, s.chromeBG)
+				},
+				Children: []core.Node{core.Dynamic(func(sc *core.Scope) core.Node {
+					id := skinSig.Get()
+					sz := winSize.Get()
+					s := lookupSkin(id)
+					f := computeLayout(id, float64(sz.Width), float64(sz.Height), inspectorOpen.Get())
+					w := f.top.w
+
+					var children []core.Node
+					switch id {
+					case skinPaper:
+						tf := timeframeBar(sc, s, false)
+						if f.narrow {
+							row2 := []core.Node{}
+							if tf != nil {
+								row2 = append(row2, tf, toolbarSep(28, s.border))
+							}
+							row2 = append(row2, ohlcvCanvas(c, s, latestQuote, max(200, w-220), 28, false))
+							children = append(children,
+								core.View{
+									Style:    core.Style{Position: core.Absolute, Left: core.Pt(16), Top: core.Pt(8)},
+									Children: []core.Node{symbolHeader(c, s, latestQuote, 224, 28)},
+								},
+								core.View{
+									Style:    core.Style{Position: core.Absolute, Left: core.Pt(core.Points(max(16, w-skinTrackW-16))), Top: core.Pt(8)},
+									Children: []core.Node{skinSwitcher(sc, s, id)},
+								},
+								core.View{
+									Style:    core.Style{Position: core.Absolute, Left: core.Pt(16), Top: core.Pt(44), Direction: core.Row, Gap: 4},
+									Children: row2,
+								},
+							)
+						} else {
+							left := []core.Node{symbolHeader(c, s, latestQuote, 224, 28)}
+							if tf != nil {
+								left = append(left, toolbarSep(28, s.border), tf)
+							}
+							left = append(left, toolbarSep(28, s.border), ohlcvCanvas(c, s, latestQuote, 360, 28, false))
+							children = append(children,
+								core.View{
+									Style:    core.Style{Position: core.Absolute, Left: core.Pt(16), Top: core.Pt(10), Direction: core.Row, Gap: 4},
+									Children: left,
+								},
+								core.View{
+									Style:    core.Style{Position: core.Absolute, Left: core.Pt(core.Points(max(16, w-skinTrackW-16))), Top: core.Pt(10)},
+									Children: []core.Node{skinSwitcher(sc, s, id)},
+								},
+							)
+						}
+					case skinStudio:
+						panelBtn := flatButton(sc, btnOpts{
+							id: "inspector-toggle", w: 50, h: 28, variant: btnCard, skin: s,
+							active: func() bool { return inspectorOpen.Get() },
+							labelFunc: func() string {
+								if inspectorOpen.Get() {
+									return "收起"
+								}
+								return "面板"
+							},
+							onClick: toggleInspector,
+						})
+						rightW := skinTrackW + 6 + 50
+						tf := timeframeBar(sc, s, false)
+						if f.narrow {
+							row2 := []core.Node{}
+							if tf != nil {
+								row2 = append(row2, tf, toolbarSep(28, s.border))
+							}
+							row2 = append(row2, ohlcvCanvas(c, s, latestQuote, max(200, w-220), 28, false))
+							children = append(children,
+								core.View{
+									Style:    core.Style{Position: core.Absolute, Left: core.Pt(12), Top: core.Pt(8)},
+									Children: []core.Node{symbolHeader(c, s, latestQuote, 220, 28)},
+								},
+								core.View{
+									Style:    core.Style{Position: core.Absolute, Left: core.Pt(core.Points(max(12, w-rightW-12))), Top: core.Pt(8), Direction: core.Row, Gap: 6},
+									Children: []core.Node{skinSwitcher(sc, s, id), panelBtn},
+								},
+								core.View{
+									Style:    core.Style{Position: core.Absolute, Left: core.Pt(12), Top: core.Pt(42), Direction: core.Row, Gap: 4},
+									Children: row2,
+								},
+							)
+						} else {
+							left := []core.Node{symbolHeader(c, s, latestQuote, 220, 28)}
+							if tf != nil {
+								left = append(left, toolbarSep(28, s.border), tf)
+							}
+							left = append(left, toolbarSep(28, s.border), ohlcvCanvas(c, s, latestQuote, 350, 28, false))
+							children = append(children,
+								core.View{
+									Style:    core.Style{Position: core.Absolute, Left: core.Pt(12), Top: core.Pt(8), Direction: core.Row, Gap: 4},
+									Children: left,
+								},
+								core.View{
+									Style:    core.Style{Position: core.Absolute, Left: core.Pt(core.Points(max(12, w-rightW-12))), Top: core.Pt(8), Direction: core.Row, Gap: 6},
+									Children: []core.Node{skinSwitcher(sc, s, id), panelBtn},
+								},
+							)
+						}
+					case skinTerminal:
+						tf := timeframeBar(sc, s, false)
+						row1Left := []core.Node{symbolHeader(c, s, latestQuote, 220, 28)}
+						if tf != nil {
+							row1Left = append(row1Left, toolbarSep(28, s.border), tf)
+						}
+						if !f.narrow {
+							row1Left = append(row1Left, toolbarSep(28, s.border), ohlcvCanvas(c, s, latestQuote, 350, 28, false))
+						}
+						row2 := make([]core.Node, 0, 26)
+						row2 = append(row2, navGroup(sc, s, btnCard)...)
+						row2 = append(row2, toolbarSep(26, s.border))
+						row2 = append(row2, termDrawGroup(sc, s)...)
+						row2 = append(row2, toolbarSep(26, s.border))
+						row2 = append(row2, viewGroup(sc, s, btnCard)...)
+						row2 = append(row2, toolbarSep(26, s.border))
+						row2 = append(row2, persistGroup(sc, s, btnCard)...)
+						children = append(children,
+							core.View{
+								Style:    core.Style{Position: core.Absolute, Left: core.Pt(10), Top: core.Pt(4), Direction: core.Row, Gap: 4},
+								Children: row1Left,
+							},
+							core.View{
+								Style:    core.Style{Position: core.Absolute, Left: core.Pt(core.Points(max(10, w-skinTrackW-10))), Top: core.Pt(4)},
+								Children: []core.Node{skinSwitcher(sc, s, id)},
+							},
+							dividerH(s.subtleBorder, 35, w),
+							core.View{
+								Style:    core.Style{Position: core.Absolute, Left: core.Pt(10), Top: core.Pt(41), Width: core.Pt(core.Points(w - 20)), Direction: core.Row, Gap: 3, Wrap: core.Wrap},
+								Children: row2,
+							},
+						)
+					default: // skinObsidian
+						tf := timeframeBar(sc, s, true)
+						actions := make([]core.Node, 0, 20)
+						if tf != nil {
+							actions = append(actions, tf, toolbarSep(26, s.border))
+						}
+						actions = append(actions, navGroup(sc, s, btnGhost)...)
+						actions = append(actions, toolbarSep(26, s.border))
+						actions = append(actions, viewGroup(sc, s, btnGhost)...)
+						actions = append(actions, toolbarSep(26, s.border))
+						actions = append(actions, persistGroup(sc, s, btnGhost)...)
+						if f.narrow {
+							children = append(children,
+								core.View{
+									Style:    core.Style{Position: core.Absolute, Left: core.Pt(10), Top: core.Pt(8)},
+									Children: []core.Node{symbolHeader(c, s, latestQuote, 224, 28)},
+								},
+								core.View{
+									Style:    core.Style{Position: core.Absolute, Left: core.Pt(core.Points(max(10, w-skinTrackW-10))), Top: core.Pt(8)},
+									Children: []core.Node{skinSwitcher(sc, s, id)},
+								},
+								core.View{
+									Style:    core.Style{Position: core.Absolute, Left: core.Pt(10), Top: core.Pt(44), Width: core.Pt(core.Points(w - 20)), Direction: core.Row, Gap: 3, Wrap: core.Wrap},
+									Children: actions,
+								},
+							)
+						} else {
+							left := append([]core.Node{
+								symbolHeader(c, s, latestQuote, 212, 28),
+								toolbarSep(28, s.border),
+							}, actions...)
+							children = append(children,
+								core.View{
+									Style:    core.Style{Position: core.Absolute, Left: core.Pt(10), Top: core.Pt(8), Direction: core.Row, Gap: 3},
+									Children: left,
+								},
+								core.View{
+									Style:    core.Style{Position: core.Absolute, Left: core.Pt(core.Points(max(10, w-skinTrackW-10))), Top: core.Pt(8)},
+									Children: []core.Node{skinSwitcher(sc, s, id)},
+								},
+							)
 						}
 					}
-					saved, savedOK = doc, true
-					notify("Drawings saved", nil)
-				}),
-				button("restore", "Restore", func() {
-					if !savedOK {
-						status.Set("No saved drawings")
-						return
+
+					children = append(children, dividerH(s.border, f.top.h-1, w))
+					return core.View{
+						Style:    core.Style{Width: core.Pct(100), Height: core.Pct(100)},
+						Children: children,
 					}
-					notify("Drawings restored", c.RestoreDrawings(saved))
-				}),
-				button("theme", "Theme", func() {
-					dark = !dark
-					if dark {
-						c.SetTheme(chart.DarkTheme())
-					} else {
-						c.SetTheme(chart.LightTheme())
+				})},
+			},
+
+			// Left vertical ghost icon drawing rail (Obsidian & Studio).
+			core.View{
+				StyleFunc: func() core.Style {
+					id := skinSig.Get()
+					sz := winSize.Get()
+					s := lookupSkin(id)
+					f := computeLayout(id, float64(sz.Width), float64(sz.Height), inspectorOpen.Get())
+					return rectStyle(f.left, s.chromeBG)
+				},
+				Children: []core.Node{core.Dynamic(func(sc *core.Scope) core.Node {
+					id := skinSig.Get()
+					sz := winSize.Get()
+					f := computeLayout(id, float64(sz.Width), float64(sz.Height), inspectorOpen.Get())
+					if f.left.w <= 0 {
+						return nil
 					}
-				}),
-			}},
-			c.View(),
-			core.Text{TestID: "work-state", ContentFunc: func() string {
-				r := c.VisibleRange()
-				mode := "History"
-				if c.FollowingLatest() {
-					mode = "Latest"
-				}
-				return fmt.Sprintf("%s · Visible [%d,%d) · %s", mode, r.From, r.To, status.Get())
-			}, Style: core.Style{Color: muted}},
-			core.Text{TestID: "work-selection", ContentFunc: func() string {
-				return fmt.Sprintf("Drawings %d · Selected %s", len(c.SnapshotDrawings().Drawings), c.SelectedDrawing())
-			}, Style: core.Style{Color: muted}},
-			core.View{Style: core.Style{Direction: core.Row, Gap: 6, Wrap: core.Wrap}, Children: []core.Node{
-				button("fib", "Fibonacci", func() { notify("Pick two Fibonacci anchors", c.BeginDrawing(chart.FibonacciRetracement)) }),
-				button("rect", "Rectangle", func() { notify("Pick opposite corners", c.BeginDrawing(chart.Rectangle)) }),
-				button("vertical", "Vertical", func() { notify("Pick a timestamp", c.BeginDrawing(chart.VerticalLine)) }),
-				button("ray", "Ray", func() { notify("Pick a start and direction", c.BeginDrawing(chart.RayLine)) }),
-				button("straight", "Straight", func() { notify("Pick two points", c.BeginDrawing(chart.StraightLine)) }),
-				button("indicator-select", "Indicator", cycleIndicator),
-				button("style", "Price style", func() {
-					m := map[chart.PriceStyle]chart.PriceStyle{chart.PriceCandles: chart.PriceHollow, chart.PriceHollow: chart.PriceOHLC, chart.PriceOHLC: chart.PriceLine, chart.PriceLine: chart.PriceCandles}
-					next := m[c.PriceStyle()]
-					notify("Price: "+string(next), c.SetPriceStyle(next))
-				}),
-			}},
-		}}},
+					s := lookupSkin(id)
+					items := iconDrawGroup(sc, s, 32, true)
+					return core.View{
+						Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)},
+						Children: []core.Node{
+							core.Scroll{
+								Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)},
+								Children: []core.Node{
+									core.View{Style: core.Style{Width: core.Pct(100), Padding: core.All(7), Gap: 4}, Children: items},
+								},
+							},
+							dividerV(s.border, f.left.w-1, f.left.h),
+						},
+					}
+				})},
+			},
+
+			// Right collapsible inspector panel (Studio).
+			core.View{
+				StyleFunc: func() core.Style {
+					id := skinSig.Get()
+					sz := winSize.Get()
+					s := lookupSkin(id)
+					f := computeLayout(id, float64(sz.Width), float64(sz.Height), inspectorOpen.Get())
+					return rectStyle(f.right, s.chromeBG)
+				},
+				Children: []core.Node{core.Dynamic(func(sc *core.Scope) core.Node {
+					id := skinSig.Get()
+					sz := winSize.Get()
+					f := computeLayout(id, float64(sz.Width), float64(sz.Height), inspectorOpen.Get())
+					if !f.showInspector {
+						return nil
+					}
+					s := lookupSkin(id)
+
+					// Card 1: Playback & progress
+					summary := quoteSummaryCard(s, latestQuote, func() (int, int) {
+						return loadedCount.Get(), totalCount.Get()
+					})
+					playbackRow := core.View{Style: core.Style{Direction: core.Row, Gap: 4, Wrap: core.Wrap}, Children: navGroup(sc, s, btnCard)}
+
+					// Card 2: Direct price styles + indicators
+					styleChoices := []struct {
+						id, label string
+						style     chart.PriceStyle
+					}{
+						{"style-candle", "实体", chart.PriceCandles},
+						{"style-hollow", "空心", chart.PriceHollow},
+						{"style-ohlc", "OHLC", chart.PriceOHLC},
+						{"style-line", "折线", chart.PriceLine},
+					}
+					styleBtns := make([]core.Node, 0, len(styleChoices))
+					for _, scItem := range styleChoices {
+						item := scItem
+						styleBtns = append(styleBtns, flatButton(sc, btnOpts{
+							id: item.id, label: item.label, w: 54, h: 24, variant: btnSegment, skin: s,
+							active:  func() bool { return c.PriceStyle() == item.style },
+							onClick: func() { setPriceStyle(item.style) },
+						}))
+					}
+					styleBar := segmentedTrack(s, 232, 28, styleBtns)
+
+					indGrid := make([]core.Node, 0, len(extraIndicators))
+					for _, indID := range extraIndicators {
+						tid := indID
+						lbl := tid
+						btnID := "ind-" + tid
+						if tid == "" {
+							lbl = "无附图"
+							btnID = "ind-none"
+						} else if tid == "RSI-WILDER" {
+							lbl = "RSI-W"
+						}
+						indGrid = append(indGrid, flatButton(sc, btnOpts{
+							id: btnID, label: lbl, w: 72, h: 24, variant: btnCard, skin: s,
+							active:  func() bool { return extraInd.Get() == tid },
+							onClick: func() { setExtraIndicator(tid) },
+						}))
+					}
+					quickViewRow := core.View{
+						Style:    core.Style{Direction: core.Row, Gap: 4, Wrap: core.Wrap},
+						Children: viewGroup(sc, s, btnCard),
+					}
+					indRow := core.View{
+						Style:    core.Style{Direction: core.Row, Gap: 4, Wrap: core.Wrap},
+						Children: indGrid,
+					}
+
+					// Card 3: Drawings management
+					persistRow := core.View{
+						Style: core.Style{Direction: core.Row, Gap: 4, Wrap: core.Wrap},
+						Children: append(persistGroup(sc, s, btnCard),
+							actionBtn(sc, s, btnCard, "clear-drawings", "清空", 44, clearAllDrawings),
+						),
+					}
+					drawingList := core.Dynamic(func(dsc *core.Scope) core.Node {
+						doc := c.SnapshotDrawings()
+						sel := c.SelectedDrawing()
+						if len(doc.Drawings) == 0 {
+							return core.Text{Content: "暂无画线，请在左侧选择工具绘制", Style: core.Style{FontSize: 11, Color: s.muted}}
+						}
+						rows := make([]core.Node, 0, len(doc.Drawings))
+						for _, d := range doc.Drawings {
+							did := d.ID
+							label := fmt.Sprintf("%s · %.2f", drawingKindZH(d.Kind), d.Start.Value)
+							col := s.text
+							if did == sel {
+								col = s.btnActiveText
+							}
+							rows = append(rows, core.View{
+								Style: core.Style{Direction: core.Row, Gap: 6},
+								Children: []core.Node{
+									inlineLabel(198, 22, core.Font{Size: 11, Weight: 400}, col, core.TextAlignStart, func() string {
+										if did == sel {
+											return "● " + label
+										}
+										return label
+									}),
+									flatButton(dsc, btnOpts{
+										id: "rm-" + did, label: "×", w: 22, h: 22, variant: btnGhost, skin: s,
+										onClick: func() {
+											if c.RemoveDrawing(did) {
+												status.Set("已删除画线")
+											}
+										},
+									}),
+								},
+							})
+						}
+						return core.View{Style: core.Style{Width: core.Pct(100), Gap: 4}, Children: rows}
+					})
+
+					return core.View{
+						Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)},
+						Children: []core.Node{
+							core.Scroll{
+								Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)},
+								Children: []core.Node{
+									core.View{
+										Style: core.Style{Width: core.Pct(100), Padding: core.All(10), Gap: 10},
+										Children: []core.Node{
+											cardBox(s, "行情与回放", []core.Node{summary, playbackRow}),
+											cardBox(s, "视图与指标", []core.Node{styleBar, quickViewRow, indRow}),
+											cardBox(s, "画线管理", []core.Node{persistRow, drawingList}),
+										},
+									},
+								},
+							},
+							dividerV(s.border, 0, f.right.h),
+						},
+					}
+				})},
+			},
+
+			// Bottom floating dock / status bar.
+			core.View{
+				StyleFunc: func() core.Style {
+					id := skinSig.Get()
+					sz := winSize.Get()
+					s := lookupSkin(id)
+					f := computeLayout(id, float64(sz.Width), float64(sz.Height), inspectorOpen.Get())
+					bg := s.chromeBG
+					if f.showBottomDock {
+						bg = s.appBG
+					}
+					return rectStyle(f.bottom, bg)
+				},
+				Children: []core.Node{core.Dynamic(func(sc *core.Scope) core.Node {
+					id := skinSig.Get()
+					sz := winSize.Get()
+					s := lookupSkin(id)
+					f := computeLayout(id, float64(sz.Width), float64(sz.Height), inspectorOpen.Get())
+					w := f.bottom.w
+
+					var children []core.Node
+					statusY := 7.0
+
+					if f.showBottomDock {
+						controls := make([]core.Node, 0, 26)
+						controls = append(controls, navGroup(sc, s, btnGhost)...)
+						controls = append(controls, toolbarSep(26, s.border))
+						if id == skinPaper {
+							controls = append(controls, iconDrawGroup(sc, s, 26, false)...)
+							controls = append(controls, toolbarSep(26, s.border))
+						}
+						controls = append(controls, viewGroup(sc, s, btnGhost)...)
+						controls = append(controls, toolbarSep(26, s.border))
+						controls = append(controls, persistGroup(sc, s, btnGhost)...)
+
+						dockW := min(w-24, 796.0)
+						if id == skinStudio {
+							dockW = min(w-24, 540.0)
+						}
+						dockH := 38.0
+						if f.narrow {
+							dockW = w - 20
+							dockH = 70.0
+						}
+						dockX := max(10, (w-dockW)/2)
+						children = append(children, core.View{
+							Style:    core.Style{Position: core.Absolute, Left: core.Pt(core.Points(dockX)), Top: core.Pt(6)},
+							Children: []core.Node{floatingDock(s, dockW, dockH, controls)},
+						})
+						statusY = dockH + 14
+					}
+
+					// Left status text + hover tool hint.
+					children = append(children, core.View{
+						Style:    core.Style{Position: core.Absolute, Left: core.Pt(12), Top: core.Pt(core.Points(statusY)), Direction: core.Row, Gap: 12},
+						Children: []core.Node{stateText(s), selectionText(s), hintText(s)},
+					})
+
+					// Right-aligned live info in status strip.
+					if !f.narrow {
+						switch id {
+						case skinObsidian:
+							children = append(children, core.View{
+								Style:    core.Style{Position: core.Absolute, Left: core.Pt(core.Points(max(12, w-390-12))), Top: core.Pt(0)},
+								Children: []core.Node{ohlcvCanvas(c, s, latestQuote, 390, f.bottom.h, true)},
+							})
+						case skinTerminal:
+							children = append(children, core.View{
+								Style:    core.Style{Position: core.Absolute, Left: core.Pt(core.Points(max(12, w-340-12))), Top: core.Pt(0)},
+								Children: []core.Node{inlineLabel(340, f.bottom.h, core.Font{Size: 10, Weight: 400}, s.muted, core.TextAlignEnd, func() string { return "[1-4] 换肤  [Space] 回放  [ESC] 取消  [DEL] 删除  [HOME] 最新" })},
+							})
+						case skinPaper:
+							children = append(children, core.View{
+								Style:    core.Style{Position: core.Absolute, Left: core.Pt(core.Points(max(12, w-240-12))), Top: core.Pt(core.Points(statusY - 4))},
+								Children: []core.Node{inlineLabel(240, 22, core.Font{Size: 10, Weight: 400}, s.muted, core.TextAlignEnd, func() string { return "纸墨工作台 · 拖拽浏览 · 滚轮缩放" })},
+							})
+						}
+					}
+
+					children = append(children, dividerH(s.border, 0, w))
+					return core.View{
+						Style:    core.Style{Width: core.Pct(100), Height: core.Pct(100)},
+						Children: children,
+					}
+				})},
+			},
+		},
 	}
 }
 
 func demoBars() []chart.Bar {
-	out := make([]chart.Bar, 320)
-	start := time.Date(2026, time.January, 5, 0, 0, 0, 0, time.UTC)
+	return demoBarsFor("1d")
+}
+
+func demoBarsFor(interval string) []chart.Bar {
+	const count = 320
+	out := make([]chart.Bar, count)
+	start := time.Date(2026, time.January, 5, 9, 30, 0, 0, time.UTC)
+	if interval == "1d" || interval == "1w" {
+		start = time.Date(2026, time.January, 5, 0, 0, 0, 0, time.UTC)
+	}
+	var step time.Duration
+	scale, volScale, phase := 1.0, 1.0, 0.0
+	switch interval {
+	case "15m":
+		step, scale, volScale, phase = 15*time.Minute, 0.35, 0.22, 1.2
+	case "1h":
+		step, scale, volScale, phase = time.Hour, 0.55, 0.45, 2.4
+	case "4h":
+		step, scale, volScale, phase = 4*time.Hour, 0.80, 0.72, 3.6
+	case "1w":
+		step, scale, volScale, phase = 7*24*time.Hour, 1.95, 4.2, 0.7
+	default: // "1d"
+		step, scale, volScale, phase = 0, 1.0, 1.0, 0.0
+	}
+
 	close := 104.0
 	for i := range out {
-		f := float64(i)
-		open := close + math.Sin(f*2.23)*1.4
-		close = open + math.Sin(f*.285)*2.7 + math.Cos(f*1.7)*1.9 + .20
+		f := float64(i) + phase
+		open := close + math.Sin(f*2.23)*1.4*scale
+		close = open + (math.Sin(f*.285)*2.7+math.Cos(f*1.7)*1.9+.20)*scale
 		if i > 0 {
-			for {
-				start = start.AddDate(0, 0, 1)
-				if start.Weekday() != time.Saturday && start.Weekday() != time.Sunday {
-					break
+			if step == 0 {
+				for {
+					start = start.AddDate(0, 0, 1)
+					if start.Weekday() != time.Saturday && start.Weekday() != time.Sunday {
+						break
+					}
 				}
+			} else {
+				start = start.Add(step)
 			}
 		}
-		out[i] = chart.Bar{Timestamp: start.UnixMilli(), Open: open, High: max(open, close) + .8 + math.Abs(math.Sin(f*1.3)), Low: min(open, close) - .8 - math.Abs(math.Cos(f*.9)), Close: close, Volume: 85000 + 28000*math.Abs(close-open) + 50000*math.Abs(math.Sin(f*.81))}
+		out[i] = chart.Bar{
+			Timestamp: start.UnixMilli(),
+			Open:      open,
+			High:      max(open, close) + (.8+math.Abs(math.Sin(f*1.3)))*scale,
+			Low:       min(open, close) - (.8+math.Abs(math.Cos(f*.9)))*scale,
+			Close:     close,
+			Volume:    (85000 + 28000*math.Abs(close-open)/max(0.2, scale) + 50000*math.Abs(math.Sin(f*.81))) * volScale,
+		}
 	}
 	return out
 }

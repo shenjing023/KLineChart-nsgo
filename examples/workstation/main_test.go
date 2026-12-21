@@ -34,23 +34,23 @@ func TestPublicHostWorkflowAndFileReload(t *testing.T) {
 	app.Find("id:work-chart-plot")
 	app.Press("id:horizontal")
 	app.PressAt("id:work-chart", core.Point{X: 350, Y: 175})
-	app.Find("text:Drawings 1 · Selected drawing-1")
+	app.Find("text:画线 1 · 已选 drawing-1")
 	app.Press("id:save")
 	stored, err := readDrawings(target)
 	if err != nil || stored.Version != 1 || len(stored.Drawings) != 1 || stored.Drawings[0].Kind != chart.HorizontalLine {
 		t.Fatalf("persistence: %#v %v", stored, err)
 	}
 	app.Press("id:delete")
-	app.Find("text:Drawings 0 · Selected ")
+	app.Find("text:画线 0 · 已选 ")
 	app.Press("id:restore")
-	app.Find("text:Drawings 1 · Selected ")
+	app.Find("text:画线 1 · 已选 ")
 	app.Press("id:older")
 	app.Press("id:history")
 	app.Press("id:live")
 	app.Press("id:latest")
 	app.Press("id:theme")
 	other := nsgotest.Start(t, root, nsgotest.Size(1190, 760))
-	other.Find("text:Drawings 1 · Selected ")
+	other.Find("text:画线 1 · 已选 ")
 	tooLong := filepath.Join(t.TempDir(), "oversized.json")
 	if err := os.WriteFile(tooLong, make([]byte, 512*1024+1), 0600); err != nil {
 		t.Fatal(err)
@@ -67,13 +67,13 @@ func TestHostReplayAdvancesWithinEngineScope(t *testing.T) {
 	app.Press("id:replay")
 	app.Advance(350 * time.Millisecond)
 	after := state()
-	if after == before || !strings.Contains(after, "Live bar accepted") {
+	if after == before || !strings.Contains(after, "已接收新 K 线") {
 		t.Fatalf("replay: %q -> %q", before, after)
 	}
 	app.Press("id:replay")
 	app.Advance(500 * time.Millisecond)
 	final := state()
-	if !strings.Contains(final, "Replay paused") || strings.SplitN(final, " · ", 3)[1] != strings.SplitN(after, " · ", 3)[1] {
+	if !strings.Contains(final, "回放已暂停") || strings.SplitN(final, " · ", 3)[1] != strings.SplitN(after, " · ", 3)[1] {
 		t.Fatalf("replay pause: %q -> %q", after, final)
 	}
 }
@@ -90,9 +90,9 @@ func TestIndicatorSelectorMatchesLaunchOptionsIncludingWilder(t *testing.T) {
 			}
 			for _, id := range want {
 				app.Press("id:indicator-select")
-				label := "Extra indicator: " + id
+				label := "附图指标: " + id
 				if id == "" {
-					label = "Extra indicator off"
+					label = "已关闭附图指标"
 				}
 				if state := app.Find("id:work-state").Text; !strings.HasSuffix(state, label) {
 					t.Fatalf("expected %q, got %q", label, state)
