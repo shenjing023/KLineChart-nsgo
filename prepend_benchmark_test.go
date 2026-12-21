@@ -9,27 +9,30 @@ import (
 func BenchmarkPrepend100K(b *testing.B) {
 	const page = 100
 	bars := historyBars(100_000 + page)
-	def := macdDefinition()
-	for _, name := range []string{"store", "MACD"} {
+	for _, name := range []string{"store", "BOLL", "MACD"} {
 		b.Run(name, func(b *testing.B) {
 			b.ReportAllocs()
+			def := bollDefinition()
+			if name == "MACD" {
+				def = macdDefinition()
+			}
 			for b.Loop() {
 				b.StopTimer()
 				var store chartcore.Store
 				if err := store.Replace(bars[page:]); err != nil {
 					b.Fatal(err)
 				}
-				var macd *chartcore.IndicatorSeries
-				if name == "MACD" {
-					macd = chartcore.NewIndicatorSeries(len(def.Plots), def.StateSize, def.Lookback, def.Calculate)
-					macd.Reset(&store)
+				var indicator *chartcore.IndicatorSeries
+				if name != "store" {
+					indicator = chartcore.NewIndicatorSeries(len(def.Plots), def.StateSize, def.Lookback, def.Calculate)
+					indicator.Reset(&store)
 				}
 				b.StartTimer()
 				if err := store.Prepend(bars[:page]); err != nil {
 					b.Fatal(err)
 				}
-				if macd != nil {
-					macd.Prepend(&store, page)
+				if indicator != nil {
+					indicator.Prepend(&store, page)
 				}
 			}
 		})
