@@ -71,3 +71,13 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1 -Quick
 # 正式 3 轮压测（默认 100,000 根 / 30 秒拖动+十字线 / 300 次 10 Hz 更新）
 powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1
 ```
+
+## v0.2 实机复测契约
+
+`scripts/run_winbench.ps1` 默认跑对照和 v0.2 功能场景，各 3 轮。`-Profile baseline`
+不启用新增图层；`-Profile features` 同时启用 8 根留白、双轴浮标、最新价、动态图例和 MACD。
+在 1280×720 逻辑点、150% DPI、60Hz、100,000 根、300 次更新条件下，
+程序核验三个阶段开始时的 250 根真实 K 线；平移中的边缘部分柱不代表额外槽位。
+尾部探针根据真实末根量柱的 X 和本次量柱高度变化定位，新增标签不能代替这个变化。
+结果记分为首帧、拖动、悬停/合并及 10 Hz 更新，并保留漏样和回收后的 Go 堆。
+`-Quick`、非规范配置或单独运行一个场景不是完整发布验收；旧的 `1fb7056` 成绩不替代 v0.2。

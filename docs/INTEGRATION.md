@@ -102,3 +102,21 @@ Series、绘图 ID、形状和时间戳/值/窗格 ID。不持久化像素、数
 没有前一根或前收不为正时显示 `—`，不以开盘价替代。指标值单独显示
 在当前悬停窗格的读数框内，逐行排列，空间不足时标记省略项；
 这些读数不会使蜡烛层重绘。
+
+## v0.2 看盘显示与历史分页
+
+- `SetRightOffsetBars(8)` 预留 8 根柱的 X 空间，默认 0；未来空白不是数据。
+  `ZoomAt` 的跨度始终按槽位计算，若需要 250 根真实 K 线且跟随/留白 8，通常使用 `ZoomAt(258, 1)`，
+  随后确认 `VisibleRange`。历史区没有留白时仍使用 250。
+- `SetCursorAxisBadgesVisible(true)`、`SetLastPriceLineVisible(true)`、`SetPaneLegendsVisible(true)`
+  可独立开启。图例开启才会替换旧浮动指标框，OHLCV 提示始终保留。最新价签超出量程或与光标价签
+  冲突时隐藏，不改变历史视窗。默认嵌入样式不变，工作台开启这些选项。
+- `SetHistoryHandler(30, provider)` 配置触边回调；阈值 0 时仅 `RequestHistory()` 主动发起。
+  短促反复拖动不会堆叠请求，布局/缩放本身不会请求。宿主回调在 NSGo 线程排队派发，请立即返回，
+  使用宿主自己的 goroutine 及上下文做 I/O，再用 `Scope.Post` 交回结果。
+  成功在 NSGo 线程调用 `ApplyHistoryPage(req.RequestID, page, hasMore)`，不要先调用
+  `PrependSeries` 再检查令牌。请求只接受严格早于 `EarliestTime` 的升序数据。
+  可以提交最后一页数据并置 `hasMore=false`，或提交空终页。失败调用
+  `FailHistory(req.RequestID)`，直到下一次用户操作或显式请求才重试。
+  过期的令牌返回 `ErrHistoryRequest`，不会写数据。更换序列、设置新处理器或独立
+  `PrependSeries` 成功都会使旧令牌失效，宿主可同时取消自己的后台取数。

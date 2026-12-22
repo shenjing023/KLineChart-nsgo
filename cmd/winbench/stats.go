@@ -18,6 +18,7 @@ const (
 type metricSummary struct {
 	TargetSamples  int     `json:"target_samples"`
 	MatchedSamples int     `json:"matched_samples"`
+	MissedSamples  int     `json:"missed_samples"`
 	MinMs          float64 `json:"min_ms"`
 	P50Ms          float64 `json:"p50_ms"`
 	P95Ms          float64 `json:"p95_ms"`
@@ -26,6 +27,13 @@ type metricSummary struct {
 }
 
 type runReport struct {
+	Profile          string        `json:"profile"`
+	OfficialFixture  bool          `json:"official_fixture"`
+	RightOffsetBars  int           `json:"right_offset_bars"`
+	DragStartBars    int           `json:"drag_start_bars"`
+	LiveStartBars    int           `json:"live_start_bars"`
+	TailProbeX       float64       `json:"tail_probe_x"`
+	PassFixture      bool          `json:"pass_fixture"`
 	RunIndex         int           `json:"run_index"`
 	Timestamp        string        `json:"timestamp"`
 	BarCount         int           `json:"bar_count"`
@@ -46,6 +54,8 @@ type runReport struct {
 	WorkingSetMB     float64       `json:"working_set_mb"`
 	PeakWorkingSetMB float64       `json:"peak_working_set_mb"`
 	GoHeapAllocMB    float64       `json:"go_heap_alloc_mb"`
+	GoHeapRetainedMB float64       `json:"go_heap_retained_mb"`
+	PassHeap         bool          `json:"pass_heap"`
 	PassFirstFrame   bool          `json:"pass_first_frame"`
 	PassDragAndHover bool          `json:"pass_drag_and_hover"`
 	PassLive10Hz     bool          `json:"pass_live_10hz"`
@@ -102,6 +112,7 @@ func summarize(samples []float64, target int) metricSummary {
 	out := metricSummary{
 		TargetSamples:  target,
 		MatchedSamples: len(samples),
+		MissedSamples:  max(0, target-len(samples)),
 	}
 	if len(samples) == 0 {
 		return out
@@ -139,4 +150,61 @@ func percentile(sorted []float64, p float64) float64 {
 
 func round2(v float64) float64 {
 	return math.Round(v*100) / 100
+}
+
+// drag starts away from the right edge, where the whole slot span is data.
+// When following, include the explicit blank columns in the requested span.
+func visibleSpan(following bool, rightOffset int) int {
+	if following {
+		return benchVisibleBars + rightOffset
+	}
+	return benchVisibleBars
+}
+
+func metricPass(m metricSummary, minMatch float64) bool {
+	return m.TargetSamples > 0 && m.MatchedSamples > 0 &&
+		float64(m.MatchedSamples)/float64(m.TargetSamples) >= minMatch && m.P95Ms > 0 && m.P95Ms <= 33.3
+}
+
+func (r *runReport) score() {
+	r.PassFixture = r.VisibleBars == benchVisibleBars && r.DragStartBars == benchVisibleBars && r.LiveStartBars == benchVisibleBars
+	r.PassFirstFrame = r.FirstFrameMs > 0 && r.FirstFrameMs <= 2000
+	r.PassDragAndHover = metricPass(r.DragAndHover, .90) && metricPass(r.Drag, .90) && metricPass(r.Hover, .90)
+	r.PassLive10Hz = metricPass(r.Live10Hz, .95)
+	r.PassHeap = r.GoHeapRetainedMB > 0 && r.GoHeapRetainedMB <= 35
+	r.PassAll = r.PassFixture && r.PassFirstFrame && r.PassDragAndHover && r.PassLive10Hz && r.PassHeap
+}
+
+// Count actual spans of changed rows, not a single thin overlay across the
+// window. In the first-frame/drag ROI, candle glyphs change many pixels in
+// many rows; a horizontal latest-price line is not proof of a candle frame.
+func changedRows(a, b []byte, width int, minPixels int) int {
+	if width <= 0 {
+		return 0
+	}
+	count, step := 0, width*4
+	for i := 0; i+step <= min(len(a), len(b)); i += step {
+		if changedPixels(a[i:i+step], b[i:i+step], 1) >= minPixels {
+			count++
+		}
+	}
+	return count
+}
+
+func changedPixels(a, b []byte, stridePixels int) int {
+	step := max(1, stridePixels) * 4
+	count := 0
+	for i := 0; i+2 < len(a) && i+2 < len(b); i += step {
+		db := absDiff(a[i], b[i])
+		dg := absDiff(a[i+1], b[i+1])
+		dr := absDiff(a[i+2], b[i+2])
+		if db+dg+dr > 9 {
+			count++
+		}
+	}
+	return count
+}
+
+func absDiff(a, b byte) int {
+	return max(int(a)-int(b), int(b)-int(a))
 }

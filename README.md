@@ -28,7 +28,7 @@ go test ./...
 在应用的 NSGo 根函数中创建图表并把 `chart.View()` 放进布局：
 
 ```go
-import klinechart "[github.com/shenjing023/KLineChart-nsgo](https://github.com/shenjing023/KLineChart-nsgo)"
+import klinechart "github.com/shenjing023/KLineChart-nsgo"
 
 chart := klinechart.New(cx, klinechart.Options{Height: 420})
 if err := chart.SetData([]klinechart.Bar{
@@ -111,3 +111,14 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1
 ```
 
 默认输出 `winbench-report.md` 报告，历史实测结果见[绘制性能复验](docs/PERFORMANCE.md)。
+
+## v0.2 工作台与分层验收
+
+默认工作台开启右侧 8 根空白、双轴光标浮标、最新价线/价签和各窗格按光标读取的数值图例。
+内置行情拖到历史最早端会自动前插；「前插」键与自动请求共用同一入口。
+CSV 历史仍可手动前插，实时标准输入模式已经装入完整 CSV 历史。图表内核不自行联网。
+
+用 Windows 11 100% / 150% DPI 功能核验后，在 150%、60 Hz 的实机上运行
+`./scripts/run_winbench.ps1`（默认 baseline/features 各三轮；`-Quick` 仅作自检）。
+托管 CI 的 Windows 构建不代表实机交互或性能。见 [实施与验收合同](docs/V0.2-IMPLEMENTATION.md)
+及 [Go 宿主集成](docs/INTEGRATION.md)。

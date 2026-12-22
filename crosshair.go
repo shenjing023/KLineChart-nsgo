@@ -54,6 +54,8 @@ type cursorContent struct {
 }
 
 type cursorFrame struct {
+	index                                    int
+	pane                                     PaneID
 	shown                                    bool
 	x, y, plotWidth, top, bottom, tipX, tipY float64
 	content                                  cursorContent
@@ -99,7 +101,7 @@ func (c *Chart) makeCursorFrame() cursorFrame {
 	// and leave the OHLC box and time ruler untouched.
 	readoutY := tipY + boxH + 4
 	var readout indicatorReadout
-	if axis, found := g.Bounds(pane); found {
+	if axis, found := g.Bounds(pane); found && !c.paneLegendsVisible() {
 		firstY := max(readoutY, axis.Top)
 		room := min(maxReadoutRows, int((axis.Bottom-firstY-readoutMargin)/readoutRowHeight))
 		readout = c.cursorIndicators(PaneID(pane), i, room, boxW)
@@ -108,7 +110,7 @@ func (c *Chart) makeCursorFrame() cursorFrame {
 		}
 	}
 	return cursorFrame{
-		shown: true, x: x, y: cur.y, plotWidth: g.Width, top: g.PriceTop, bottom: g.Bottom(),
+		shown: true, pane: PaneID(pane), index: i, x: x, y: cur.y, plotWidth: g.Width, top: g.PriceTop, bottom: g.Bottom(),
 		tipX: tx, tipY: tipY,
 		content: cursorContent{true, bar, change, hasChange, boxW, boxH},
 		readout: readout, readoutY: readoutY,

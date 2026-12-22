@@ -55,34 +55,43 @@ type cursor struct {
 // Call its methods on the NSGo engine thread (Scope.Post for background feeds).
 // A host that changes symbol or period must stop or discard the old feed.
 type Chart struct {
-	scope               *core.Scope
-	options             Options
-	priceStyle          PriceStyle
-	theme               Theme
-	precision           int
-	hideDefaultAverages bool
-	data                chartcore.Store
-	window              chartcore.Viewport
-	revision            *core.Signal[uint64]
-	plotRevision        *core.Signal[uint64]
-	tailRevision        *core.Signal[uint64]
-	cursor              *core.Signal[cursor]
-	cursorFrame         *core.Memo[cursorFrame]
-	cursorDetails       *core.Memo[cursorContent]
-	cursorReadout       *core.Memo[indicatorReadout]
-	cursorInk           *core.Signal[core.Color]
-	appearance          *core.Signal[uint64]
-	slide               *core.Signal[*panSlab]
-	env                 *core.Env
-	bounds              core.Size
-	layoutRevision      *core.Signal[uint64]
-	dataRevision        *core.Signal[uint64]
-	registry            map[string]IndicatorDefinition
-	indicators          []indicatorInstance
-	panes               []PaneOptions
-	drawing             drawingState
-	series              Series
-	generation          uint64
+	history                           historyState
+	legendsEnabled                    *core.Signal[bool]
+	legendIndex                       *core.Memo[int]
+	lastPriceEnabled                  *core.Signal[bool]
+	lastPrice                         *core.Memo[lastPriceFrame]
+	lastPriceBadge                    *core.Memo[displayBadge]
+	baseDisplay                       *core.Memo[coordinateFrame]
+	cursorBadges                      *core.Signal[bool]
+	cursorValueBadge, cursorTimeBadge *core.Memo[displayBadge]
+	scope                             *core.Scope
+	options                           Options
+	priceStyle                        PriceStyle
+	theme                             Theme
+	precision                         int
+	hideDefaultAverages               bool
+	data                              chartcore.Store
+	window                            chartcore.Viewport
+	revision                          *core.Signal[uint64]
+	plotRevision                      *core.Signal[uint64]
+	tailRevision                      *core.Signal[uint64]
+	cursor                            *core.Signal[cursor]
+	cursorFrame                       *core.Memo[cursorFrame]
+	cursorDetails                     *core.Memo[cursorContent]
+	cursorReadout                     *core.Memo[indicatorReadout]
+	cursorInk                         *core.Signal[core.Color]
+	appearance                        *core.Signal[uint64]
+	slide                             *core.Signal[*panSlab]
+	env                               *core.Env
+	bounds                            core.Size
+	layoutRevision                    *core.Signal[uint64]
+	dataRevision                      *core.Signal[uint64]
+	registry                          map[string]IndicatorDefinition
+	indicators                        []indicatorInstance
+	panes                             []PaneOptions
+	drawing                           drawingState
+	series                            Series
+	generation                        uint64
 }
 
 // New creates a chart tied to the supplied NSGo scope.
@@ -117,7 +126,26 @@ func New(cx *core.Scope, options Options) *Chart {
 	c.env = cx.Env()
 	c.cursorInk = core.NewSignal(cx, c.theme.Cursor)
 	c.appearance = core.NewSignal(cx, uint64(0))
+	c.baseDisplay = core.NewMemoFunc(cx, func() coordinateFrame {
+		c.plotRevision.Get()
+		return c.normalDisplayFrame(c.bounds)
+	}, nil)
 	c.cursorFrame = core.NewMemo(cx, c.makeCursorFrame)
+	c.cursorBadges = core.NewSignal(cx, false)
+	c.cursorValueBadge = core.NewMemo(cx, c.makeCursorValueBadge)
+	c.cursorTimeBadge = core.NewMemo(cx, c.makeCursorTimeBadge)
+	c.lastPriceEnabled = core.NewSignal(cx, false)
+	c.lastPrice = core.NewMemo(cx, c.makeLastPrice)
+	c.lastPriceBadge = core.NewMemo(cx, c.makeLastPriceBadge)
+	c.legendsEnabled = core.NewSignal(cx, false)
+	c.legendIndex = core.NewMemo(cx, func() int {
+		f := c.cursorFrame.Get()
+		if f.shown {
+			return f.index
+		}
+		c.dataRevision.Get()
+		return c.data.Len() - 1
+	})
 	c.cursorDetails = core.NewMemo(cx, func() cursorContent { return c.cursorFrame.Get().content })
 	c.cursorReadout = core.NewMemo(cx, func() indicatorReadout { return c.cursorFrame.Get().readout })
 	c.registry = make(map[string]IndicatorDefinition)
@@ -155,6 +183,7 @@ func (c *Chart) replaceData(meta Series, bars []Bar) error {
 		c.series = meta
 		c.window.Reset(c.data.Len())
 		c.generation++
+		c.resetHistory()
 		if changedSeries {
 			c.drawing.replace(nil)
 		} else {
@@ -181,6 +210,7 @@ func (c *Chart) PrependHistory(bars []Bar) error {
 			in.series.Prepend(&c.data, len(bars))
 		}
 		c.window.Prepend(len(bars))
+		c.resetHistory()
 		c.dataChanged()
 		c.invalidate()
 	})
@@ -271,6 +301,18 @@ func (c *Chart) zoom(space, x float64) {
 	}
 }
 
+// RightOffsetBars returns the requested trailing space in bar slots.
+func (c *Chart) RightOffsetBars() float64 { c.revision.Get(); return c.window.RightOffset() }
+
+// SetRightOffsetBars changes trailing space in bar slots. Finite values are
+// clamped to [0,200]; the effective gap is smaller if the viewport is narrow.
+// It does not create data or make a historical view start following.
+func (c *Chart) SetRightOffsetBars(bars float64) {
+	if c.window.SetRightOffset(bars) {
+		c.invalidate()
+	}
+}
+
 // ScrollToLatest returns the viewport to the latest bar and resumes following.
 func (c *Chart) ScrollToLatest() {
 	if c.window.Latest() {
@@ -295,7 +337,8 @@ func (c *Chart) View() core.Node {
 	point := func(p core.Point) { c.cursor.Set(cursor{float64(p.X), float64(p.Y), true}) }
 	hide := func() { c.cursor.Set(cursor{}) }
 	var panLast, pinchSpace float64
-	var suppressPanPress bool
+	var suppressPanPress, requestedDuringPan, requestedDuringWheel bool
+	var lastWheel time.Time
 	absolute := core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Width: core.Pct(100), Height: core.Pct(100)}
 	canvasSize := core.Style{Width: core.Pct(100), Height: core.Pct(100)}
 	return core.View{
@@ -353,6 +396,7 @@ func (c *Chart) View() core.Node {
 		OnPan: func(e core.PanEvent) {
 			if e.Phase == core.GestureBegan {
 				panLast = 0
+				requestedDuringPan = false
 				// GTK can report drag-end before the click recognizer
 				// sees the same release. Only a new down re-arms press.
 				suppressPanPress = true
@@ -371,12 +415,17 @@ func (c *Chart) View() core.Node {
 			if e.Phase == core.GestureEnded {
 				if c.window.Pan(delta) {
 					c.invalidate()
-					return
+				} else {
+					c.finishPan()
 				}
-				c.finishPan()
-				return
+			} else {
+				c.pointerPan(delta)
 			}
-			c.pointerPan(delta)
+			// Check deliberate older motion even when the range is already
+			// clamped at the first bar and its numerical delta is zero.
+			if delta < 0 && !requestedDuringPan {
+				requestedDuringPan = c.requestHistory(true)
+			}
 		},
 		OnPinch: func(e core.GestureEvent) {
 			if e.Phase == core.GestureBegan || pinchSpace == 0 {
@@ -394,7 +443,18 @@ func (c *Chart) View() core.Node {
 				return
 			}
 			if e.Touchpad {
-				c.pan(float64(e.Delta.X) / g.Time.Space())
+				delta := float64(e.Delta.X) / g.Time.Space()
+				c.pan(delta)
+				if delta != 0 {
+					now := time.Now()
+					if now.Sub(lastWheel) > 200*time.Millisecond {
+						requestedDuringWheel = false
+					}
+					lastWheel = now
+					if delta < 0 && !requestedDuringWheel {
+						requestedDuringWheel = c.requestHistory(true)
+					}
+				}
 				return
 			}
 			if e.Delta.Y == 0 {
@@ -420,6 +480,9 @@ func (c *Chart) View() core.Node {
 				core.Canvas{Style: canvasSize, TestID: id + "-tail", Draw: c.drawTail},
 			}},
 			c.panLayer(id + "-pan"),
+			c.lastPriceLayer(id + "-last-price"),
+			c.badgeLayer(id+"-last-price-value", c.lastPriceBadge),
+			c.legendLayer(id + "-legends"),
 			core.View{PointerEvents: core.PointerEventsNone, Style: absolute, Children: []core.Node{
 				core.Canvas{Style: canvasSize, TestID: id + "-drawings", Draw: c.drawOverlays},
 			}},
@@ -427,6 +490,8 @@ func (c *Chart) View() core.Node {
 			c.cursorLayer(id+"-crosshair-y", cursorHorizontal),
 			c.cursorLayer(id+"-cursor", cursorTooltip),
 			c.cursorLayer(id+"-cursor-indicators", cursorIndicatorReadout),
+			c.badgeLayer(id+"-cursor-price", c.cursorValueBadge),
+			c.badgeLayer(id+"-cursor-time", c.cursorTimeBadge),
 		},
 	}
 }

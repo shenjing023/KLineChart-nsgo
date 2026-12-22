@@ -139,6 +139,10 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 		TestID: "work-chart",
 		Theme:  &initTheme,
 	})
+	c.SetRightOffsetBars(8)
+	c.SetCursorAxisBadgesVisible(true)
+	c.SetLastPriceLineVisible(true)
+	c.SetPaneLegendsVisible(true)
 	if o.style != "" {
 		_ = c.SetPriceStyle(o.style)
 	}
@@ -278,19 +282,41 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 		}
 	}
 
-	load := func() {
+	historyProvider := func(req chart.HistoryRequest) {
+		if req.Generation != epoch || head >= end || curBars[head].Timestamp != req.EarliestTime {
+			c.FailHistory(req.RequestID)
+			return
+		}
 		if head == 0 {
-			status.Set("没有更早的历史数据")
+			if err := c.ApplyHistoryPage(req.RequestID, nil, false); err != nil {
+				notify("", err)
+			} else {
+				status.Set("没有更早的历史数据")
+			}
 			return
 		}
 		next := max(0, head-48)
-		if err := c.PrependSeries(epoch, curBars[next:head]); err != nil {
+		if err := c.ApplyHistoryPage(req.RequestID, curBars[next:head], next > 0); err != nil {
 			notify("", err)
 			return
 		}
 		head = next
 		loadedCount.Set(end - head)
 		status.Set("已加载历史数据")
+	}
+	if o.feed == nil {
+		trigger := 30
+		if o.externalData {
+			trigger = 0
+		} // CSV browsing stays manual.
+		c.SetHistoryHandler(trigger, historyProvider)
+	}
+	load := func() {
+		if head == 0 {
+			status.Set("没有更早的历史数据")
+			return
+		}
+		c.RequestHistory()
 	}
 	update := func() {
 		if end >= len(curBars) {
@@ -337,6 +363,10 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 			} else {
 				nextSpan = min(500, span+4)
 			}
+		}
+		if c.FollowingLatest() {
+			// The toolbar expresses zoom in real bars; ZoomAt uses slots.
+			nextSpan += int(math.Ceil(c.RightOffsetBars()))
 		}
 		c.ZoomAt(nextSpan, 1)
 	}
