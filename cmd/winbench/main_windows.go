@@ -217,29 +217,6 @@ func (p *screenProbe) Capture(screenX, screenY int, dst []byte) error {
 	return nil
 }
 
-func changedPixels(a, b []byte, stridePixels int) int {
-	step := max(1, stridePixels) * 4
-	count := 0
-	for i := 0; i+2 < len(a) && i+2 < len(b); i += step {
-		db := int(a[i]) - int(b[i])
-		dg := int(a[i+1]) - int(b[i+1])
-		dr := int(a[i+2]) - int(b[i+2])
-		if db < 0 {
-			db = -db
-		}
-		if dg < 0 {
-			dg = -dg
-		}
-		if dr < 0 {
-			dr = -dr
-		}
-		if db+dg+dr > 9 {
-			count++
-		}
-	}
-	return count
-}
-
 func getSystemMetrics(index int) int {
 	v, _, _ := procGetSystemMetrics.Call(uintptr(index))
 	return int(int32(v))
@@ -363,11 +340,25 @@ func readProcessMemoryMB() (workingSetMB, peakWorkingSetMB, heapAllocMB float64)
 
 func main() {
 	runIndex := flag.Int("run", 1, "Run index (1..3)")
+	profile := flag.String("profile", "baseline", "Benchmark profile: baseline or features")
 	barsCount := flag.Int("bars", benchBarCount, "Number of in-memory historical bars")
 	dragSec := flag.Int("drag-seconds", 30, "Duration in seconds for drag & crosshair benchmark")
 	liveTicks := flag.Int("live-ticks", 300, "Number of 10 Hz last-bar updates (300 = 30s)")
 	outFile := flag.String("out", "", "Optional JSON output path")
 	flag.Parse()
+	if *profile != "baseline" && *profile != "features" {
+		fmt.Fprintln(os.Stderr, "-profile must be baseline or features")
+		os.Exit(2)
+	}
+	if *profile == "features" {
+		fmt.Fprintln(os.Stderr, "features profile cannot run before the v0.2 display features are wired")
+		os.Exit(2)
+	}
+	const rightOffset = 0
+	if *barsCount < benchVisibleBars || *dragSec <= 0 || *liveTicks <= 0 {
+		fmt.Fprintln(os.Stderr, "fixture needs at least 250 bars, positive drag duration and live tick count")
+		os.Exit(2)
+	}
 
 	// Improve Windows sleep precision from ~15.6ms to ~1ms during measurement.
 	_, _, _ = procTimeBeginPeriod.Call(1)
@@ -401,7 +392,7 @@ func main() {
 				// Always release left button and unpin topmost before exiting.
 				sendMouse(100, 100, mouseEventLeftUp)
 			}()
-			rep, err := executeBenchmark(cx, c, bars, lastBase, layoutReady, *runIndex, *dragSec, *liveTicks)
+			rep, err := executeBenchmark(cx, c, bars, lastBase, layoutReady, *runIndex, *dragSec, *liveTicks, *profile, rightOffset)
 			report, benchErr = rep, err
 			if hwnd, ferr := findProcessWindow(500 * time.Millisecond); ferr == nil {
 				_, _, _ = procSetWindowPos.Call(hwnd, hwndNoTopMost, 0, 0, 0, 0, swpNoSize)
@@ -475,14 +466,16 @@ func executeBenchmark(
 	bars []klinechart.Bar,
 	lastBase klinechart.Bar,
 	layoutReady <-chan struct{},
-	runIndex, dragSec, liveTicks int,
+	runIndex, dragSec, liveTicks int, profile string, rightOffset int,
 ) (runReport, error) {
 	rep := runReport{
-		RunIndex:       runIndex,
-		Timestamp:      time.Now().Format(time.RFC3339),
-		BarCount:       len(bars),
-		WindowLogicalW: benchWindowWidth,
-		WindowLogicalH: benchWindowHeight,
+		Profile:         profile,
+		RightOffsetBars: rightOffset,
+		RunIndex:        runIndex,
+		Timestamp:       time.Now().Format(time.RFC3339),
+		BarCount:        len(bars),
+		WindowLogicalW:  benchWindowWidth,
+		WindowLogicalH:  benchWindowHeight,
 	}
 
 	select {
@@ -507,6 +500,8 @@ func executeBenchmark(
 	rep.ClientPhysicalH = ch
 	rep.DPI = dpi
 	rep.ScalePercent = int(math.Round(scale * 100))
+	rep.OfficialFixture = dpi == 144 && cw == benchWindowWidth*3/2 && ch == benchWindowHeight*3/2 &&
+		len(bars) == benchBarCount && dragSec == 30 && liveTicks == 300
 
 	// Wait briefly for empty "No data" frame to settle cleanly.
 	time.Sleep(350 * time.Millisecond)
@@ -548,7 +543,7 @@ func executeBenchmark(
 	cx.Post(func() {
 		err := c.SetData(bars)
 		if err == nil {
-			c.ZoomAt(benchVisibleBars, 1)
+			c.ZoomAt(visibleSpan(true, rightOffset), 1)
 		}
 		setDone <- err
 	})
@@ -559,7 +554,7 @@ func executeBenchmark(
 		if err := mainProbe.Capture(mainX, mainY, afterMain); err != nil {
 			return rep, err
 		}
-		if changedPixels(beforeMain, afterMain, 2) >= 200 {
+		if changedRows(beforeMain, afterMain, mainW, 15) >= 16 {
 			firstFrameDur = time.Since(t0)
 			break
 		}
@@ -587,12 +582,14 @@ func executeBenchmark(
 	// Phase 2: 30s Drag & Crosshair Hover (alternating cycles)
 	// -------------------------------------------------------------------------
 	// Pan slightly into history so drags in either direction never clamp on edges.
-	panReady := make(chan struct{})
+	panReady := make(chan int, 1)
 	cx.Post(func() {
 		c.PanBars(-2000)
-		close(panReady)
+		c.ZoomAt(visibleSpan(false, rightOffset), .5)
+		r := c.VisibleRange()
+		panReady <- r.To - r.From
 	})
-	<-panReady
+	rep.DragStartBars = <-panReady
 	time.Sleep(250 * time.Millisecond)
 
 	dragStart := time.Now()
@@ -629,7 +626,9 @@ func executeBenchmark(
 			dragTargets++
 			tStep := time.Now()
 			sendMouse(curX, midY, mouseEventMove)
-			lat, ok, perr := waitForPixelChange(mainProbe, mainX, mainY, beforeMain, afterMain, 2, 25, 140*time.Millisecond)
+			lat, ok, perr := waitForPixels(mainProbe, mainX, mainY, afterMain, tStep, 140*time.Millisecond, func(b []byte) bool {
+				return changedRows(beforeMain, b, mainW, 12) >= 10
+			})
 			if perr != nil {
 				sendMouse(curX, midY, mouseEventMove|mouseEventLeftUp)
 				return rep, perr
@@ -663,7 +662,9 @@ func executeBenchmark(
 			hoverTargets++
 			tStep := time.Now()
 			sendMouse(hx, hy, mouseEventMove)
-			lat, ok, perr := waitForPixelChange(mainProbe, mainX, mainY, beforeMain, afterMain, 2, 12, 120*time.Millisecond)
+			lat, ok, perr := waitForPixels(mainProbe, mainX, mainY, afterMain, tStep, 120*time.Millisecond, func(b []byte) bool {
+				return changedPixels(beforeMain, b, 2) >= 12
+			})
 			if perr != nil {
 				return rep, perr
 			}
@@ -688,30 +689,48 @@ func executeBenchmark(
 	// -------------------------------------------------------------------------
 	// Move cursor out of plot area and snap back to latest ~250 bars.
 	sendMouse(int(origin.X)+cw-8, int(origin.Y)+8, mouseEventMove)
-	tailReset := make(chan struct{})
+
+	type volumePosition struct {
+		count int
+		x     float64
+		ys    [9]float64 // index 0 is the initial volume; 1..8 are fixture tick levels
+		ok    bool
+	}
+	tailReset := make(chan volumePosition, 1)
 	cx.Post(func() {
 		c.ScrollToLatest()
-		c.ZoomAt(benchVisibleBars, 1)
-		close(tailReset)
+		c.ZoomAt(visibleSpan(true, rightOffset), 1)
+		r := c.VisibleRange()
+		pos := volumePosition{count: r.To - r.From, ok: true}
+		for i := range pos.ys {
+			volume := lastBase.Volume
+			if i > 0 {
+				volume = tailTickBar(lastBase, i-1).Volume
+			}
+			p, ok := c.DataToScreen(klinechart.DataPoint{Pane: klinechart.VolumePane, Timestamp: lastBase.Timestamp, Value: volume})
+			pos.x, pos.ys[i], pos.ok = p.X, p.Y, pos.ok && ok
+		}
+		tailReset <- pos
 	})
-	<-tailReset
+	pos := <-tailReset
+	rep.LiveStartBars, rep.TailProbeX = pos.count, pos.x
+	if !pos.ok || pos.x < 0 || int(math.Round(pos.x*scale)) >= plotW {
+		return rep, errors.New("cannot resolve the actual last volume bar")
+	}
 	time.Sleep(350 * time.Millisecond)
 
-	// Narrow ROI over the rightmost candle & volume bar (just left of price gutter).
-	tailW := max(40, int(math.Round(52*scale)))
-	tailX := int(origin.X) + max(0, plotW-tailW)
-	tailY := int(origin.Y) + int(float64(ch)*0.68)
-	tailH := max(60, ch-int(float64(ch)*0.68)-int(math.Round(24*scale)))
-
+	// Probe only inside the actual last volume column. For each update,
+	// sample where that specific height transition must add/remove pixels.
+	// Latest-price/legend/indicator pixels cannot satisfy this probe.
+	const tailW, tailH = 1, 3
+	tailX := int(origin.X) + int(math.Round(pos.x*scale))
 	tailProbe, err := newScreenProbe(tailW, tailH)
 	if err != nil {
 		return rep, err
 	}
 	defer tailProbe.Close()
-
 	beforeTail := make([]byte, tailW*tailH*4)
 	afterTail := make([]byte, tailW*tailH*4)
-
 	var liveSamples []float64
 	liveStart := time.Now()
 	for k := range liveTicks {
@@ -719,14 +738,33 @@ func executeBenchmark(
 		if wait := time.Until(scheduled); wait > 0 {
 			time.Sleep(wait)
 		}
+		current, previous := k%8+1, 0
+		if k > 0 {
+			previous = (k-1)%8 + 1
+		}
+		y0, y1 := pos.ys[previous]*scale, pos.ys[current]*scale
+		if math.Abs(y0-y1) < tailH+2 {
+			return rep, errors.New("last volume height transition is too small for a pixel probe")
+		}
+		tailY := int(origin.Y) + int(math.Round((y0+y1)/2)) - tailH/2
 		if err := tailProbe.Capture(tailX, tailY, beforeTail); err != nil {
 			return rep, err
 		}
 		tickBar := tailTickBar(lastBase, k)
-		cx.Post(func() {
-			_ = c.UpdateBar(tickBar)
+		tickDone := make(chan error, 1)
+		tInput := time.Now()
+		cx.Post(func() { tickDone <- c.UpdateBar(tickBar) })
+		lat, ok, perr := waitForPixels(tailProbe, tailX, tailY, afterTail, tInput, 90*time.Millisecond, func(b []byte) bool {
+			return changedPixels(beforeTail, b, 1) >= 2
 		})
-		lat, ok, perr := waitForPixelChange(tailProbe, tailX, tailY, beforeTail, afterTail, 1, 6, 90*time.Millisecond)
+		select {
+		case err := <-tickDone:
+			if err != nil {
+				return rep, err
+			}
+		case <-time.After(2 * time.Second):
+			return rep, errors.New("last-bar update was not handled")
+		}
 		if perr != nil {
 			return rep, perr
 		}
@@ -737,31 +775,24 @@ func executeBenchmark(
 	rep.Live10Hz = summarize(liveSamples, liveTicks)
 
 	rep.WorkingSetMB, rep.PeakWorkingSetMB, rep.GoHeapAllocMB = readProcessMemoryMB()
-	rep.PassFirstFrame = rep.FirstFrameMs > 0 && rep.FirstFrameMs <= 2000.0
-	rep.PassDragAndHover = rep.DragAndHover.MatchedSamples > 0 &&
-		float64(rep.DragAndHover.MatchedSamples)/float64(max(1, rep.DragAndHover.TargetSamples)) >= 0.90 &&
-		rep.DragAndHover.P95Ms <= 33.3
-	rep.PassLive10Hz = rep.Live10Hz.MatchedSamples > 0 &&
-		float64(rep.Live10Hz.MatchedSamples)/float64(max(1, rep.Live10Hz.TargetSamples)) >= 0.95 &&
-		rep.Live10Hz.P95Ms <= 33.3
-	rep.PassAll = rep.PassFirstFrame && rep.PassDragAndHover && rep.PassLive10Hz
+	rep.score()
 	return rep, nil
 }
 
-func waitForPixelChange(
+func waitForPixels(
 	probe *screenProbe,
 	x, y int,
-	before, after []byte,
-	stridePixels, minChanged int,
+	after []byte,
+	t0 time.Time,
 	timeout time.Duration,
+	match func([]byte) bool,
 ) (time.Duration, bool, error) {
-	t0 := time.Now()
 	deadline := t0.Add(timeout)
 	for time.Now().Before(deadline) {
 		if err := probe.Capture(x, y, after); err != nil {
 			return 0, false, err
 		}
-		if changedPixels(before, after, stridePixels) >= minChanged {
+		if match(after) {
 			return time.Since(t0), true, nil
 		}
 		time.Sleep(1 * time.Millisecond)
