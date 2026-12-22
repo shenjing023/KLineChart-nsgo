@@ -141,6 +141,7 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 	})
 	c.SetRightOffsetBars(8)
 	c.SetCursorAxisBadgesVisible(true)
+	c.SetLastPriceLineVisible(true)
 	if o.style != "" {
 		_ = c.SetPriceStyle(o.style)
 	}

@@ -55,6 +55,9 @@ type cursor struct {
 // Call its methods on the NSGo engine thread (Scope.Post for background feeds).
 // A host that changes symbol or period must stop or discard the old feed.
 type Chart struct {
+	lastPriceEnabled                  *core.Signal[bool]
+	lastPrice                         *core.Memo[lastPriceFrame]
+	lastPriceBadge                    *core.Memo[displayBadge]
 	baseDisplay                       *core.Memo[coordinateFrame]
 	cursorBadges                      *core.Signal[bool]
 	cursorValueBadge, cursorTimeBadge *core.Memo[displayBadge]
@@ -128,6 +131,9 @@ func New(cx *core.Scope, options Options) *Chart {
 	c.cursorBadges = core.NewSignal(cx, false)
 	c.cursorValueBadge = core.NewMemo(cx, c.makeCursorValueBadge)
 	c.cursorTimeBadge = core.NewMemo(cx, c.makeCursorTimeBadge)
+	c.lastPriceEnabled = core.NewSignal(cx, false)
+	c.lastPrice = core.NewMemo(cx, c.makeLastPrice)
+	c.lastPriceBadge = core.NewMemo(cx, c.makeLastPriceBadge)
 	c.cursorDetails = core.NewMemo(cx, func() cursorContent { return c.cursorFrame.Get().content })
 	c.cursorReadout = core.NewMemo(cx, func() indicatorReadout { return c.cursorFrame.Get().readout })
 	c.registry = make(map[string]IndicatorDefinition)
@@ -442,6 +448,8 @@ func (c *Chart) View() core.Node {
 				core.Canvas{Style: canvasSize, TestID: id + "-tail", Draw: c.drawTail},
 			}},
 			c.panLayer(id + "-pan"),
+			c.lastPriceLayer(id + "-last-price"),
+			c.badgeLayer(id+"-last-price-value", c.lastPriceBadge),
 			core.View{PointerEvents: core.PointerEventsNone, Style: absolute, Children: []core.Node{
 				core.Canvas{Style: canvasSize, TestID: id + "-drawings", Draw: c.drawOverlays},
 			}},
