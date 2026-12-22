@@ -152,14 +152,16 @@ func (c *Chart) recordExport(d *core.Drawing, w, h int, opts ExportOptions) {
 				y := scale.Y(bar.Close, axis.Top, axis.Bottom)
 				if chartcore.Finite(y) && y >= axis.Top && y <= axis.Bottom {
 					ink := c.theme.Unchanged
-					switch paintFor(bar) {
-					case rising:
-						ink = c.theme.Rising
-					case falling:
-						ink = c.theme.Falling
+					if n > 1 {
+						prior := c.data.Bar(n - 2).Close
+						if bar.Close > prior {
+							ink = c.theme.Rising
+						} else if bar.Close < prior {
+							ink = c.theme.Falling
+						}
 					}
 					d.Save()
-					d.SetLineWidth(1).SetStrokeColor(ink).SetLineDash(3, 3)
+					d.SetLineWidth(1).SetStrokeColor(ink).SetLineDash(4, 3)
 					line(d, 0, y, g.Width, y)
 					d.Restore()
 					bw := float64(w) - g.Width - 2

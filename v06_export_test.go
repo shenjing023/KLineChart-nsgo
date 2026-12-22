@@ -142,3 +142,103 @@ func TestV06ExportValidationAndUnmountedEmptyChart(t *testing.T) {
 		t.Fatalf("PixelRatio > 3.0 = %v, want ErrExport", errRatio)
 	}
 }
+
+func TestV06ExportTextAlignmentAndBaseline(t *testing.T) {
+	fonts := newExportFontEngine(nil)
+	d := core.NewDrawing(fonts)
+	bg := core.RGB(0x0b0f17)
+	fg := core.RGB(0xffffff)
+	d.SetFillColor(bg).FillRect(0, 0, 240, 120)
+	d.SetFillColor(fg).SetTextAlign(core.TextAlignCenter).SetTextBaseline(core.BaselineMiddle).
+		FillText("123.45", 120, 40, core.Font{Size: 12})
+	d.SetFillColor(fg).SetTextAlign(core.TextAlignEnd).SetTextBaseline(core.BaselineMiddle).
+		FillText("99.80", 220, 90, core.Font{Size: 12})
+
+	img := rasterizeDrawing(d, 240, 120, 1.0, fonts)
+
+	// Measure bounding box of centered text in top half (y in [10, 70]).
+	br, bgc, bb := uint8(bg>>24&0xff), uint8(bg>>16&0xff), uint8(bg>>8&0xff)
+	bgRGBA := color.RGBA{R: br, G: bgc, B: bb, A: 255}
+	minX, maxX, minY, maxY := 999, -1, 999, -1
+	for y := 10; y < 70; y++ {
+		for x := 0; x < 240; x++ {
+			if img.RGBAAt(x, y) != bgRGBA {
+				minX = min(minX, x)
+				maxX = max(maxX, x)
+				minY = min(minY, y)
+				maxY = max(maxY, y)
+			}
+		}
+	}
+	if maxX < 0 {
+		t.Fatal("centered text produced no visible pixels")
+	}
+	cx := float64(minX+maxX) / 2.0
+	cy := float64(minY+maxY) / 2.0
+	if cx < 114 || cx > 126 {
+		t.Fatalf("centered text horizontal center = %.1f (bbox %d..%d), want ~120", cx, minX, maxX)
+	}
+	if cy < 34 || cy > 46 {
+		t.Fatalf("middle-baseline text vertical center = %.1f (bbox %d..%d), want ~40", cy, minY, maxY)
+	}
+
+	// Measure right-aligned text in bottom half (y in [70, 115]): must sit to the left of x=220.
+	rMinX, rMaxX := 999, -1
+	for y := 70; y < 115; y++ {
+		for x := 0; x < 240; x++ {
+			if img.RGBAAt(x, y) != bgRGBA {
+				rMinX = min(rMinX, x)
+				rMaxX = max(rMaxX, x)
+			}
+		}
+	}
+	if rMaxX < 0 {
+		t.Fatal("right-aligned text produced no visible pixels")
+	}
+	if rMaxX > 224 || rMinX >= 210 {
+		t.Fatalf("right-aligned text bbox X = %d..%d, expected ending near x=220", rMinX, rMaxX)
+	}
+}
+
+func TestV06ExportLastPriceColorMatchesPrevClose(t *testing.T) {
+	bars := historyBars(40)
+	// Make last bar a "fake bearish, true bullish" bar: prevClose=100, Open=104, Close=102 (Close < Open, Close > prevClose).
+	bars[len(bars)-2].Open = 99
+	bars[len(bars)-2].High = 101
+	bars[len(bars)-2].Low = 98
+	bars[len(bars)-2].Close = 100
+	bars[len(bars)-1].Open = 104
+	bars[len(bars)-1].High = 105
+	bars[len(bars)-1].Low = 101
+	bars[len(bars)-1].Close = 102
+
+	app, c := withChart(t, bars)
+	var img *image.RGBA
+	var err error
+	var risingCol core.Color
+	app.Post(func() {
+		c.SetRightOffsetBars(12)
+		c.SetLastPriceLineVisible(true)
+		risingCol = c.theme.Rising
+		img, err = c.ExportImage(ExportOptions{Width: 600, Height: 360, PixelRatio: 1.0})
+	})
+	app.Settle()
+	if err != nil {
+		t.Fatalf("ExportImage failed: %v", err)
+	}
+
+	rr, rg, rb := uint8(risingCol>>24&0xff), uint8(risingCol>>16&0xff), uint8(risingCol>>8&0xff)
+	// Check right-axis badge region (rightmost 48 px of image) for Rising color pixels.
+	foundRising := 0
+	for y := 0; y < 300; y++ {
+		for x := 555; x < 598; x++ {
+			px := img.RGBAAt(x, y)
+			if px.R == rr && px.G == rg && px.B == rb {
+				foundRising++
+			}
+		}
+	}
+	if foundRising < 20 {
+		t.Fatalf("expected last-price badge to use Rising color (Close > prevClose), found only %d matching pixels", foundRising)
+	}
+}

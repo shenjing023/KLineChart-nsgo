@@ -235,6 +235,7 @@ func (c *Chart) replaceData(meta Series, bars []Bar) error {
 			c.drawing.cancel()
 		}
 		c.cursor.Set(cursor{})
+		c.broadcastCursor()
 		c.dataChanged()
 		c.invalidate()
 	})
@@ -587,6 +588,10 @@ func (c *Chart) View() core.Node {
 				if e.Phase == core.GestureEnded {
 					if c.window.Pan(delta) {
 						c.invalidate()
+						if c.syncGroup != nil && c.syncGroup.opts.TimeRange {
+							c.panSyncAccum = 0
+							c.broadcastTimeRange()
+						}
 					} else {
 						c.finishPan()
 					}

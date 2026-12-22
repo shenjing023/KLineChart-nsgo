@@ -93,7 +93,7 @@ func TestV06SyncSameTimeframeLayerMatrixAndZeroBaseRepaint(t *testing.T) {
 func TestV06SyncCrossTimeframeAndTimeRange(t *testing.T) {
 	baseDay := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
 	var daily, hourly []Bar
-	for d := 0; d < 40; d++ {
+	for d := 0; d < 120; d++ {
 		day := baseDay.AddDate(0, 0, d)
 		p := 100.0 + float64(d)
 		daily = append(daily, Bar{Timestamp: day.UnixMilli(), Open: p, High: p + 3, Low: p - 1, Close: p + 2, Volume: 1000})
@@ -121,8 +121,8 @@ func TestV06SyncCrossTimeframeAndTimeRange(t *testing.T) {
 	}, nsgotest.Size(1000, 600))
 	app.Settle()
 
-	// Hover daily bar at index 30 (00:00): should align to hourly bar at 09:30 of the SAME day, not previous day.
-	dayIdx := 30
+	// Hover daily bar at index 95 (00:00): should align to hourly bar at 09:30 of the SAME day, not previous day.
+	dayIdx := 95
 	targetDay := time.UnixMilli(daily[dayIdx].Timestamp).UTC().Format("2006-01-02")
 	var x core.Points
 	app.Post(func() { x = core.Points(cDaily.geometry(cDaily.bounds).Time.Center(dayIdx)) })
@@ -215,4 +215,68 @@ func TestV06SyncLifecycleAndAutoCleanup(t *testing.T) {
 	// Broadcasting after child removal must not panic.
 	app.Post(func() { cMain.PanBars(-5) })
 	app.Settle()
+}
+
+func TestV06SyncReviewRegressions(t *testing.T) {
+	// 1. Cross-timeframe following mode must NOT crush finer 15m chart spacing to 2 pt when daily shows 250 bars.
+	base := time.Date(2025, time.January, 2, 0, 0, 0, 0, time.UTC)
+	daily := make([]Bar, 260)
+	for i := range daily {
+		ts := base.AddDate(0, 0, i).UnixMilli()
+		daily[i] = Bar{Timestamp: ts, Open: 100, High: 104, Low: 97, Close: 102, Volume: 1000}
+	}
+	// 4000 bars of 15m covering the tail of the daily range (~41 days).
+	min15 := make([]Bar, 4000)
+	mStart := base.AddDate(0, 0, 210)
+	for i := range min15 {
+		ts := mStart.Add(time.Duration(i) * 15 * time.Minute).UnixMilli()
+		min15[i] = Bar{Timestamp: ts, Open: 100, High: 102, Low: 99, Close: 101, Volume: 200}
+	}
+
+	var cDaily, c15m *Chart
+	group := NewSyncGroup(SyncOptions{Crosshair: true, TimeRange: true})
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		cDaily = New(cx, Options{Height: 280, TestID: "reg-daily"})
+		c15m = New(cx, Options{Height: 280, TestID: "reg-15m"})
+		_ = cDaily.SetData(daily)
+		_ = c15m.SetData(min15)
+		_ = group.Add(cDaily)
+		_ = group.Add(c15m)
+		return core.View{
+			Style:    core.Style{Width: core.Pt(1000), Height: core.Pt(600)},
+			Children: []core.Node{cDaily.View(), c15m.View()},
+		}
+	}, nsgotest.Size(1000, 600))
+	app.Settle()
+
+	var beforeSpace float64
+	app.Post(func() {
+		beforeSpace = c15m.window.Space()
+		cDaily.ZoomAt(250, 1)
+	})
+	app.Settle()
+	if !c15m.FollowingLatest() {
+		t.Fatal("expected 15m chart to stay in FollowingLatest mode")
+	}
+	if got := c15m.window.Space(); got <= 2.5 {
+		t.Fatalf("15m bar spacing was crushed to %.2f pt (before %.2f pt)", got, beforeSpace)
+	}
+
+	// 2. replaceData (SetData / SetSeries) clears peer remote cursor.
+	app.HoverAt("id:reg-daily", core.Point{X: 300, Y: 100})
+	if _, ok := c15m.SyncedTimestamp(); !ok {
+		t.Fatal("expected 15m chart to have active SyncedTimestamp before SetData")
+	}
+	app.Post(func() { _ = cDaily.SetData(daily) })
+	app.Settle()
+	if _, ok := c15m.SyncedTimestamp(); ok {
+		t.Fatal("expected replaceData on source to clear peer SyncedTimestamp")
+	}
+
+	// 3. Short pan drag ending on GestureEnded still flushes TimeRange sync to peer.
+	app.Drag("id:reg-daily", core.Point{X: 400, Y: 120}, core.Point{X: 425, Y: 120})
+	app.Settle()
+	if c15m.FollowingLatest() {
+		t.Fatal("expected short pan GestureEnded on source to sync TimeRange and exit following on peer")
+	}
 }

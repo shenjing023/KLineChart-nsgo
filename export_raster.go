@@ -162,14 +162,16 @@ func (exportNopLayout) Release() {}
 type rasterPt struct{ x, y float64 }
 
 type rasterState struct {
-	tx, ty      float64
-	sx, sy      float64
-	clip        image.Rectangle
-	fillColor   core.Color
-	strokeColor core.Color
-	lineWidth   float64
-	alpha       float64
-	dash        []float32
+	tx, ty       float64
+	sx, sy       float64
+	clip         image.Rectangle
+	fillColor    core.Color
+	strokeColor  core.Color
+	lineWidth    float64
+	alpha        float64
+	dash         []float32
+	textAlign    core.TextAlign
+	textBaseline core.TextBaseline
 }
 
 func (s rasterState) clone() rasterState {
@@ -437,7 +439,7 @@ func rasterStrokePaths(dst *image.RGBA, clip image.Rectangle, paths []rasterSubp
 	}
 }
 
-func rasterDrawTextClipped(dst *image.RGBA, clip image.Rectangle, x, y float64, txt string, fontSize float64, col color.NRGBA, fonts *exportFontEngine) {
+func rasterDrawTextClipped(dst *image.RGBA, clip image.Rectangle, x, y float64, txt string, fontSize float64, align core.TextAlign, baseline core.TextBaseline, col color.NRGBA, fonts *exportFontEngine) {
 	if col.A == 0 || txt == "" || clip.Empty() {
 		return
 	}
@@ -446,10 +448,13 @@ func rasterDrawTextClipped(dst *image.RGBA, clip image.Rectangle, x, y float64, 
 		txt = normalizeExportBasicText(txt)
 	}
 	m := face.Metrics()
-	ascent := m.Ascent.Ceil()
-	descent := m.Descent.Ceil()
-	adv := font.MeasureString(face, txt).Ceil() + 4
-	th := ascent + descent + 2
+	ascentPx := m.Ascent.Ceil()
+	descentPx := m.Descent.Ceil()
+	ascent := float64(m.Ascent) / 64.0
+	descent := float64(m.Descent) / 64.0
+	textW := float64(font.MeasureString(face, txt)) / 64.0
+	adv := int(math.Ceil(textW)) + 4
+	th := ascentPx + descentPx + 2
 	if adv <= 0 || th <= 0 {
 		return
 	}
@@ -458,12 +463,32 @@ func rasterDrawTextClipped(dst *image.RGBA, clip image.Rectangle, x, y float64, 
 		Dst:  mask,
 		Src:  image.Opaque,
 		Face: face,
-		Dot:  fixed.P(0, ascent),
+		Dot:  fixed.P(0, ascentPx),
 	}
 	dr.DrawString(txt)
 
-	ox := int(math.Round(x))
-	oy := int(math.Round(y)) - ascent
+	var ox int
+	switch align {
+	case core.TextAlignCenter:
+		ox = int(math.Round(x - textW/2))
+	case core.TextAlignEnd, core.TextAlignRight:
+		ox = int(math.Round(x - textW))
+	default:
+		ox = int(math.Round(x))
+	}
+	var oy int
+	switch baseline {
+	case core.BaselineTop:
+		oy = int(math.Round(y))
+	case core.BaselineHanging:
+		oy = int(math.Round(y - ascent*0.2))
+	case core.BaselineMiddle:
+		oy = int(math.Round(y - (ascent+descent)/2))
+	case core.BaselineBottom, core.BaselineIdeographic:
+		oy = int(math.Round(y - (ascent + descent)))
+	default:
+		oy = int(math.Round(y)) - ascentPx
+	}
 	for my := 0; my < th; my++ {
 		dy := oy + my
 		if dy < clip.Min.Y || dy >= clip.Max.Y {
@@ -537,6 +562,10 @@ func rasterizeDrawing(d *core.Drawing, width, height int, pixelRatio float64, fo
 			} else {
 				state.dash = append([]float32(nil), (*op.Dash)...)
 			}
+		case core.DrawTextAlign:
+			state.textAlign = op.TextAlign
+		case core.DrawTextBaseline:
+			state.textBaseline = op.TextBaseline
 		case core.DrawBeginPath:
 			paths = paths[:0]
 		case core.DrawMoveTo:
@@ -606,12 +635,20 @@ func rasterizeDrawing(d *core.Drawing, width, height int, pixelRatio float64, fo
 		case core.DrawStroke:
 			rasterStrokePaths(dst, state.clip, paths, state.lineWidth, state.dash, (state.sx+state.sy)/2.0, rasterColorNRGBA(state.strokeColor, state.alpha))
 		case core.DrawFillText:
-			pos := state.mapPt(op.X+op.X1, op.Y+op.Y1)
+			pos := state.mapPt(op.X, op.Y)
 			fSize := float64(op.Font.Size)
 			if fSize <= 0 {
 				fSize = 11
 			}
-			rasterDrawTextClipped(dst, state.clip, pos.x, pos.y, op.Text, fSize*state.sy, rasterColorNRGBA(state.fillColor, state.alpha), fonts)
+			align := op.TextAlign
+			if align == 0 {
+				align = state.textAlign
+			}
+			baseline := op.TextBaseline
+			if baseline == 0 {
+				baseline = state.textBaseline
+			}
+			rasterDrawTextClipped(dst, state.clip, pos.x, pos.y, op.Text, fSize*state.sy, align, baseline, rasterColorNRGBA(state.fillColor, state.alpha), fonts)
 		case core.DrawClear:
 			p0 := state.mapPt(op.X, op.Y)
 			p1 := state.mapPt(op.X+op.W, op.Y+op.H)

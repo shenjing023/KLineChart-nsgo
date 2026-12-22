@@ -272,7 +272,7 @@ func (c *Chart) applySyncedTimeRange(tr syncedTimeRange) {
 		}
 		if spanBars >= 2 {
 			targetSpace := w / spanBars
-			if c.window.Zoom(targetSpace, w) {
+			if targetSpace >= 2.0 && targetSpace <= 36.0 && c.window.Zoom(targetSpace, w) {
 				changed = true
 			}
 		}
