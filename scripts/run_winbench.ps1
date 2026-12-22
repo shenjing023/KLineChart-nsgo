@@ -4,7 +4,7 @@
     [int]$DragSeconds = 30,
     [int]$LiveTicks = 300,
     [switch]$Quick,
-    [ValidateSet("baseline", "features", "both")] [string]$Profile = "baseline",
+    [ValidateSet("baseline", "features", "both")] [string]$Profile = "both",
     [string]$ReportPath = "winbench-report.md"
 )
 
@@ -55,23 +55,23 @@ Start-Sleep -Seconds 2
 $results = @()
 $profiles = if ($Profile -eq "both") { @("baseline","features") } else { @($Profile) }
 foreach ($kind in $profiles) {
-for ($i = 1; $i -le $Runs; $i++) {
-    Write-Host "`n--- $kind 第 $i / $Runs 轮 ---" -ForegroundColor Green
-    $jsonOut = Join-Path $repoRoot "winbench-$kind-run-$i.json"
-    if (Test-Path $jsonOut) { Remove-Item $jsonOut -Force }
+    for ($i = 1; $i -le $Runs; $i++) {
+        Write-Host "`n--- $kind 第 $i / $Runs 轮 ---" -ForegroundColor Green
+        $jsonOut = Join-Path $repoRoot "winbench-$kind-run-$i.json"
+        if (Test-Path $jsonOut) { Remove-Item $jsonOut -Force }
 
-    & $exePath -profile $kind -run $i -bars $Bars -drag-seconds $DragSeconds -live-ticks $LiveTicks -out $jsonOut
-    if ($LASTEXITCODE -ne 0) {
-        throw "第 $i 轮压测失败（退出码 $LASTEXITCODE）。"
+        & $exePath -profile $kind -run $i -bars $Bars -drag-seconds $DragSeconds -live-ticks $LiveTicks -out $jsonOut
+        if ($LASTEXITCODE -ne 0) {
+            throw "第 $i 轮压测失败（退出码 $LASTEXITCODE）。"
+        }
+        $row = Get-Content $jsonOut -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($row.profile -ne $kind) { throw "压测模式与报告不一致。" }
+        $results += $row
+        if ($i -lt $Runs) {
+            Write-Host "冷却 2 秒后进入下一轮..."
+            Start-Sleep -Seconds 2
+        }
     }
-    $row = Get-Content $jsonOut -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($row.profile -ne $kind) { throw "压测模式与报告不一致。" }
-    $results += $row
-    if ($i -lt $Runs) {
-        Write-Host "冷却 2 秒后进入下一轮..."
-        Start-Sleep -Seconds 2
-    }
-}
 }
 
 Write-Host "`n=== 4/4 生成验收报告 ===" -ForegroundColor Cyan
@@ -104,10 +104,10 @@ foreach ($r in $results) {
 [void]$sb.AppendLine()
 [void]$sb.AppendLine("## 分项拆分（拖动 vs 悬停）")
 [void]$sb.AppendLine()
-[void]$sb.AppendLine("| 轮次 | 拖动 P50 / P95 (ms) | 拖动匹配（漏样） | 悬停 P50 / P95 (ms) | 悬停匹配（漏样） | Go 堆内存 (MB) |")
+[void]$sb.AppendLine("| 模式 / 轮次 | 拖动 P50 / P95 (ms) | 拖动匹配（漏样） | 悬停 P50 / P95 (ms) | 悬停匹配（漏样） | Go 堆运行末采样 / 回收后保留 (MB) |")
 [void]$sb.AppendLine("| --- | ---: | ---: | ---: | ---: | ---: |")
 foreach ($r in $results) {
-    $line = "| $($r.profile) #$($r.run_index) | $($r.drag.p50_ms) / $($r.drag.p95_ms) | $($r.drag.matched_samples)/$($r.drag.target_samples) ($($r.drag.missed_samples)) | $($r.hover.p50_ms) / $($r.hover.p95_ms) | $($r.hover.matched_samples)/$($r.hover.target_samples) ($($r.hover.missed_samples)) | $($r.go_heap_alloc_mb) |"
+    $line = "| $($r.profile) #$($r.run_index) | $($r.drag.p50_ms) / $($r.drag.p95_ms) | $($r.drag.matched_samples)/$($r.drag.target_samples) ($($r.drag.missed_samples)) | $($r.hover.p50_ms) / $($r.hover.p95_ms) | $($r.hover.matched_samples)/$($r.hover.target_samples) ($($r.hover.missed_samples)) | $($r.go_heap_alloc_mb) / $($r.go_heap_retained_mb) |"
     [void]$sb.AppendLine($line)
 }
 

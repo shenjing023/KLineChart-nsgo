@@ -54,6 +54,8 @@ type runReport struct {
 	WorkingSetMB     float64       `json:"working_set_mb"`
 	PeakWorkingSetMB float64       `json:"peak_working_set_mb"`
 	GoHeapAllocMB    float64       `json:"go_heap_alloc_mb"`
+	GoHeapRetainedMB float64       `json:"go_heap_retained_mb"`
+	PassHeap         bool          `json:"pass_heap"`
 	PassFirstFrame   bool          `json:"pass_first_frame"`
 	PassDragAndHover bool          `json:"pass_drag_and_hover"`
 	PassLive10Hz     bool          `json:"pass_live_10hz"`
@@ -169,7 +171,8 @@ func (r *runReport) score() {
 	r.PassFirstFrame = r.FirstFrameMs > 0 && r.FirstFrameMs <= 2000
 	r.PassDragAndHover = metricPass(r.DragAndHover, .90) && metricPass(r.Drag, .90) && metricPass(r.Hover, .90)
 	r.PassLive10Hz = metricPass(r.Live10Hz, .95)
-	r.PassAll = r.PassFixture && r.PassFirstFrame && r.PassDragAndHover && r.PassLive10Hz
+	r.PassHeap = r.GoHeapRetainedMB > 0 && r.GoHeapRetainedMB <= 35
+	r.PassAll = r.PassFixture && r.PassFirstFrame && r.PassDragAndHover && r.PassLive10Hz && r.PassHeap
 }
 
 // Count actual spans of changed rows, not a single thin overlay across the

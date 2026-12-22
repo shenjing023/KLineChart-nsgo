@@ -46,7 +46,7 @@ func TestSummarizePercentiles(t *testing.T) {
 func TestRunScoresFixtureAndInteractionIndividually(t *testing.T) {
 	pass := summarize([]float64{18, 19}, 2)
 	r := runReport{VisibleBars: 250, DragStartBars: 250, LiveStartBars: 250,
-		FirstFrameMs: 35, DragAndHover: pass, Drag: pass, Hover: pass, Live10Hz: pass}
+		FirstFrameMs: 35, GoHeapRetainedMB: 25, DragAndHover: pass, Drag: pass, Hover: pass, Live10Hz: pass}
 	r.score()
 	if !r.PassAll || visibleSpan(true, 8) != 258 || visibleSpan(false, 8) != 250 {
 		t.Fatal("valid fixture did not pass", r)

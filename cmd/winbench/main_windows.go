@@ -350,11 +350,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "-profile must be baseline or features")
 		os.Exit(2)
 	}
-	if *profile == "features" {
-		fmt.Fprintln(os.Stderr, "features profile cannot run before the v0.2 display features are wired")
-		os.Exit(2)
+	features := *profile == "features"
+	rightOffset := 0
+	if features {
+		rightOffset = 8
 	}
-	const rightOffset = 0
+
 	if *barsCount < benchVisibleBars || *dragSec <= 0 || *liveTicks <= 0 {
 		fmt.Fprintln(os.Stderr, "fixture needs at least 250 bars, positive drag duration and live tick count")
 		os.Exit(2)
@@ -377,6 +378,18 @@ func main() {
 			Height: benchWindowHeight,
 			TestID: "bench-chart",
 		})
+		if features {
+			c.SetRightOffsetBars(float64(rightOffset))
+			c.SetCursorAxisBadgesVisible(true)
+			c.SetLastPriceLineVisible(true)
+			c.SetPaneLegendsVisible(true)
+			if err := c.AddPane(klinechart.PaneOptions{ID: "macd", Label: "MACD (12,26,9)"}); err != nil {
+				panic(err)
+			}
+			if err := c.AddIndicator("bench-macd", "MACD", "macd"); err != nil {
+				panic(err)
+			}
+		}
 
 		started := false
 		layoutReady := make(chan struct{})
@@ -448,8 +461,8 @@ func finishAndExit(report runReport, err error, outFile string) {
 	fmt.Printf("  10 Hz Live   : P50 %6.2f ms | P95 %6.2f ms (%d/%d matched) [%s]\n",
 		report.Live10Hz.P50Ms, report.Live10Hz.P95Ms,
 		report.Live10Hz.MatchedSamples, report.Live10Hz.TargetSamples, passTag(report.PassLive10Hz))
-	fmt.Printf("  Memory       : WorkingSet %.1f MB | Peak %.1f MB | GoHeap %.1f MB\n",
-		report.WorkingSetMB, report.PeakWorkingSetMB, report.GoHeapAllocMB)
+	fmt.Printf("  Memory       : WorkingSet %.1f MB | Peak %.1f MB | GoHeap %.1f MB | Retained %.1f MB\n",
+		report.WorkingSetMB, report.PeakWorkingSetMB, report.GoHeapAllocMB, report.GoHeapRetainedMB)
 	os.Exit(0)
 }
 
@@ -775,6 +788,11 @@ func executeBenchmark(
 	rep.Live10Hz = summarize(liveSamples, liveTicks)
 
 	rep.WorkingSetMB, rep.PeakWorkingSetMB, rep.GoHeapAllocMB = readProcessMemoryMB()
+	// Record true retained chart heap separately from transient allocations.
+	// Collection is after the final event, not inside any latency sample.
+	runtime.GC()
+	_, _, rep.GoHeapRetainedMB = readProcessMemoryMB()
+	runtime.KeepAlive(c)
 	rep.score()
 	return rep, nil
 }
