@@ -55,6 +55,7 @@ func main() {
 	styles := flag.String("style", "candle", "主图形态: candle, hollow, ohlc, line 或 area")
 	extra := flag.String("indicator", "", "可选附图指标: "+strings.Join(extraIndicators[1:], ", "))
 	skinFlag := flag.String("skin", string(skinObsidian), "界面皮肤: obsidian, paper, studio 或 terminal")
+	exportDir := flag.String("export-dir", "", "可选 PNG 快照导出目录（默认当前目录）")
 	flag.Parse()
 
 	sty := chart.PriceStyle(strings.ToLower(*styles))
@@ -104,7 +105,7 @@ func main() {
 	applyWindowBranding(appWindowTitle)
 	nsgo.Run(func(cx *core.Scope) core.Node {
 		return makeWorkstation(cx, bars, data, *drawingFile, hostOptions{
-			feed: feed, style: sty, indicator: ind, skin: sk, externalData: external,
+			feed: feed, style: sty, indicator: ind, skin: sk, externalData: external, exportDir: *exportDir,
 		})
 	}, nsgo.WindowSize(defaultWindowW, defaultWindowH))
 }
@@ -123,6 +124,8 @@ type hostOptions struct {
 	indicator    string
 	skin         skinID
 	externalData bool
+	exportDir    string
+	syncGroup    *chart.SyncGroup
 }
 
 func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawingPath string, o hostOptions) core.Node {
@@ -165,6 +168,17 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 	latestQuote := core.NewSignal(cx, quoteSnap{})
 	winSize := core.NewSignal(cx, core.Size{Width: defaultWindowW, Height: defaultWindowH})
 	lastSize := core.Size{Width: defaultWindowW, Height: defaultWindowH}
+	splitEnabled := core.NewSignal(cx, false)
+	syncTimeRange := core.NewSignal(cx, false)
+	syncGroup := o.syncGroup
+	if syncGroup == nil {
+		syncGroup = chart.NewSyncGroup(chart.SyncOptions{Crosshair: true, TimeRange: false})
+	}
+	_ = syncGroup.Add(c)
+	var subChart *chart.Chart
+	splitVisible := core.NewMemo(cx, func() bool {
+		return !o.externalData && o.feed == nil && splitEnabled.Get() && float64(winSize.Get().Width) >= 760
+	})
 
 	notify := func(message string, err error) {
 		if err != nil {
@@ -830,15 +844,142 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 	syncChartHeight := func(id skinID, sz core.Size, open bool) {
 		f := computeLayout(id, float64(sz.Width), float64(sz.Height), open)
 		c.SetHeight(f.chart.h)
+		if subChart != nil {
+			subChart.SetHeight(f.chart.h)
+		}
 	}
 	applySkin := func(next skinID) {
 		s := lookupSkin(next)
 		cx.Batch(func() {
 			skinSig.Set(next)
 			c.SetTheme(s.theme)
+			if subChart != nil {
+				subChart.SetTheme(s.theme)
+			}
 			syncChartHeight(next, winSize.Get(), inspectorOpen.Get())
 			status.Set("皮肤: " + s.name)
 		})
+	}
+	tooltipModeLabelZH := func(m chart.TooltipMode) string {
+		switch m {
+		case chart.TooltipFixed:
+			return "提示:顶栏"
+		case chart.TooltipHidden:
+			return "提示:隐藏"
+		default:
+			return "提示:悬浮"
+		}
+	}
+	tooltipModeNameZH := func(m chart.TooltipMode) string {
+		switch m {
+		case chart.TooltipFixed:
+			return "顶栏"
+		case chart.TooltipHidden:
+			return "隐藏"
+		default:
+			return "悬浮"
+		}
+	}
+	cycleTooltipMode := func() {
+		var next chart.TooltipMode
+		switch c.TooltipMode() {
+		case chart.TooltipFloating:
+			next = chart.TooltipFixed
+		case chart.TooltipFixed:
+			next = chart.TooltipHidden
+		default:
+			next = chart.TooltipFloating
+		}
+		if err := c.SetTooltipMode(next); err != nil {
+			notify("", err)
+			return
+		}
+		if subChart != nil {
+			_ = subChart.SetTooltipMode(next)
+		}
+		status.Set("信息框: " + tooltipModeNameZH(next))
+	}
+	toggleSplit := func() {
+		if o.externalData || o.feed != nil {
+			return
+		}
+		next := !splitEnabled.Get()
+		splitEnabled.Set(next)
+		if next {
+			if float64(winSize.Get().Width) < 760 {
+				status.Set("窗口宽度不足 760pt，已自动隐藏副图")
+			} else {
+				status.Set("已开启分屏联动 (主图 + 1时副图)")
+			}
+		} else {
+			status.Set("已关闭分屏联动")
+		}
+	}
+	toggleSyncTime := func() {
+		next := !syncTimeRange.Get()
+		syncTimeRange.Set(next)
+		syncGroup.SetSyncTimeRange(next)
+		if next {
+			status.Set("已开启多图时间联动")
+		} else {
+			status.Set("已关闭多图时间联动")
+		}
+	}
+	exportPNG := func() {
+		dir := strings.TrimSpace(o.exportDir)
+		if dir == "" {
+			dir = "."
+		}
+		clean := func(raw string) string {
+			var b strings.Builder
+			for _, r := range raw {
+				if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+					b.WriteRune(r)
+				} else {
+					b.WriteByte('_')
+				}
+			}
+			if b.Len() == 0 {
+				return "chart"
+			}
+			return b.String()
+		}
+		sym := meta.Symbol
+		if sym == "" {
+			sym = demoDataID.Symbol
+		}
+		iv := timeframeSig.Get()
+		if iv == "" {
+			iv = meta.Interval
+		}
+		if iv == "" {
+			iv = "1d"
+		}
+		if dir != "." {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				notify("", err)
+				return
+			}
+		}
+		name := fmt.Sprintf("%s-%s-%s.png", clean(sym), clean(iv), time.Now().Format("20060102-150405"))
+		outPath := filepath.Join(dir, name)
+		f, err := os.Create(outPath)
+		if err != nil {
+			notify("", err)
+			return
+		}
+		err = c.ExportPNG(f, chart.ExportOptions{PixelRatio: 1.5})
+		closeErr := f.Close()
+		if err != nil {
+			_ = os.Remove(outPath)
+			notify("", err)
+			return
+		}
+		if closeErr != nil {
+			notify("", closeErr)
+			return
+		}
+		status.Set("已导出: " + name)
 	}
 	toggleInspector := func() {
 		next := !inspectorOpen.Get()
@@ -1041,6 +1182,32 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 		}
 	}
 
+	v06Group := func(sc *core.Scope, s skinSpec, v btnVariant) []core.Node {
+		nodes := []core.Node{
+			flatButton(sc, btnOpts{
+				id: "tooltip-mode", w: 66, h: 26, variant: v, skin: s,
+				active:    func() bool { return c.TooltipMode() != chart.TooltipFloating },
+				labelFunc: func() string { return tooltipModeLabelZH(c.TooltipMode()) },
+				onClick:   cycleTooltipMode,
+			}),
+		}
+		if !o.externalData && o.feed == nil {
+			nodes = append(nodes,
+				flatButton(sc, btnOpts{
+					id: "split-toggle", label: "分屏", w: 42, h: 26, variant: v, skin: s,
+					active:  func() bool { return splitEnabled.Get() },
+					onClick: toggleSplit,
+				}),
+				flatButton(sc, btnOpts{
+					id: "sync-time", label: "时间联动", w: 60, h: 26, variant: v, skin: s,
+					active:  func() bool { return syncTimeRange.Get() },
+					onClick: toggleSyncTime,
+				}),
+			)
+		}
+		return nodes
+	}
+
 	persistGroup := func(sc *core.Scope, s skinSpec, v btnVariant) []core.Node {
 		return []core.Node{
 			actionBtn(sc, s, v, "save", "保存", 36, saveDrawings),
@@ -1203,6 +1370,8 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 	}
 
 	return core.View{
+		TestID:    "work-root",
+		Focusable: func() bool { return true },
 		StyleFunc: func() core.Style {
 			s := lookupSkin(skinSig.Get())
 			return core.Style{
@@ -1253,6 +1422,9 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 			case "g", "G":
 				cycleMagnet()
 				return true
+			case "i", "I":
+				cycleTooltipMode()
+				return true
 			case " ", "Space":
 				if o.feed == nil {
 					toggleReplay()
@@ -1283,10 +1455,14 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 			if b.Size.Width <= 0 || b.Size.Height <= 0 || b.Size == lastSize {
 				return
 			}
+			prevW := lastSize.Width
 			lastSize = b.Size
 			cx.Batch(func() {
 				winSize.Set(b.Size)
 				syncChartHeight(skinSig.Get(), b.Size, inspectorOpen.Get())
+				if splitEnabled.Get() && float64(b.Size.Width) < 760 && float64(prevW) >= 760 {
+					status.Set("窗口宽度不足 760pt，已自动隐藏副图")
+				}
 			})
 		},
 		Children: []core.Node{
@@ -1297,9 +1473,68 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 					sz := winSize.Get()
 					s := lookupSkin(id)
 					f := computeLayout(id, float64(sz.Width), float64(sz.Height), inspectorOpen.Get())
-					return rectStyle(f.chart, s.theme.Background)
+					mainR, _, _ := splitRects(f.chart, splitVisible.Get())
+					return rectStyle(mainR, s.theme.Background)
 				},
 				Children: []core.Node{c.View()},
+			},
+			// Vertical divider between split charts.
+			core.View{
+				PointerEvents: core.PointerEventsNone,
+				StyleFunc: func() core.Style {
+					id := skinSig.Get()
+					sz := winSize.Get()
+					s := lookupSkin(id)
+					f := computeLayout(id, float64(sz.Width), float64(sz.Height), inspectorOpen.Get())
+					_, _, divR := splitRects(f.chart, splitVisible.Get())
+					return rectStyle(divR, s.border)
+				},
+			},
+			// Secondary 1h chart mounted in an isolated Dynamic sub-scope for SyncGroup auto-detach.
+			core.View{
+				StyleFunc: func() core.Style {
+					id := skinSig.Get()
+					sz := winSize.Get()
+					s := lookupSkin(id)
+					f := computeLayout(id, float64(sz.Width), float64(sz.Height), inspectorOpen.Get())
+					_, subR, _ := splitRects(f.chart, splitVisible.Get())
+					return rectStyle(subR, s.theme.Background)
+				},
+				Children: []core.Node{core.Dynamic(func(sc *core.Scope) core.Node {
+					if !splitVisible.Get() {
+						return nil
+					}
+					return core.Untracked(sc, func() core.Node {
+						skinNow := skinSig.GetUntracked()
+						s := lookupSkin(skinNow)
+						th := s.theme
+						sz := winSize.GetUntracked()
+						f := computeLayout(skinNow, float64(sz.Width), float64(sz.Height), inspectorOpen.GetUntracked())
+						sub := chart.New(sc, chart.Options{
+							Height: core.Points(f.chart.h),
+							TestID: "work-sub-chart",
+							Theme:  &th,
+						})
+						sub.SetRightOffsetBars(8)
+						sub.SetCursorAxisBadgesVisible(true)
+						sub.SetLastPriceLineVisible(true)
+						sub.SetPaneLegendsVisible(true)
+						_ = sub.SetTooltipMode(c.TooltipMode())
+						subSym := meta.Symbol
+						if subSym == "" {
+							subSym = demoDataID.Symbol
+						}
+						_, _ = sub.SetSeries(chart.Series{Symbol: subSym, Interval: "1h"}, demoBarsFor("1h"))
+						_ = syncGroup.Add(sub)
+						subChart = sub
+						sc.Cleanup(func() {
+							if subChart == sub {
+								subChart = nil
+							}
+						})
+						return sub.View()
+					})
+				})},
 			},
 
 			// Top bar zone.
@@ -1430,7 +1665,10 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 						row2 = append(row2, toolbarSep(26, s.border))
 						row2 = append(row2, v04Group(sc, s, btnCard)...)
 						row2 = append(row2, toolbarSep(26, s.border))
+						row2 = append(row2, v06Group(sc, s, btnCard)...)
+						row2 = append(row2, toolbarSep(26, s.border))
 						row2 = append(row2, persistGroup(sc, s, btnCard)...)
+						row2 = append(row2, actionBtn(sc, s, btnCard, "export-png", "截图", 38, exportPNG))
 						children = append(children,
 							core.View{
 								Style:    core.Style{Position: core.Absolute, Left: core.Pt(10), Top: core.Pt(4), Direction: core.Row, Gap: 4},
@@ -1621,6 +1859,10 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 						Style:    core.Style{Direction: core.Row, Gap: 4, Wrap: core.Wrap},
 						Children: v04Group(sc, s, btnCard),
 					}
+					v06Row := core.View{
+						Style:    core.Style{Direction: core.Row, Gap: 4, Wrap: core.Wrap},
+						Children: v06Group(sc, s, btnCard),
+					}
 					indRow := core.View{
 						Style:    core.Style{Direction: core.Row, Gap: 4, Wrap: core.Wrap},
 						Children: indGrid,
@@ -1635,6 +1877,7 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 						Style: core.Style{Direction: core.Row, Gap: 4, Wrap: core.Wrap},
 						Children: append(persistGroup(sc, s, btnCard),
 							actionBtn(sc, s, btnCard, "clear-drawings", "清空", 44, clearAllDrawings),
+							actionBtn(sc, s, btnCard, "export-png", "截图", 44, exportPNG),
 						),
 					}
 					drawingList := core.Dynamic(func(dsc *core.Scope) core.Node {
@@ -1728,7 +1971,7 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 										Style: core.Style{Width: core.Pct(100), Padding: core.All(10), Gap: 10},
 										Children: []core.Node{
 											cardBox(s, "行情与回放", []core.Node{summary, playbackRow}),
-											cardBox(s, "视图与指标", []core.Node{styleBar, scaleBar, quickViewRow, v04Row, indRow}),
+											cardBox(s, "视图与指标", []core.Node{styleBar, scaleBar, quickViewRow, v04Row, v06Row, indRow}),
 											cardBox(s, "画线管理", []core.Node{v05Row, persistRow, drawingList}),
 										},
 									},
@@ -1810,8 +2053,10 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 							})
 						case skinTerminal:
 							children = append(children, core.View{
-								Style:    core.Style{Position: core.Absolute, Left: core.Pt(core.Points(max(12, w-340-12))), Top: core.Pt(0)},
-								Children: []core.Node{inlineLabel(340, f.bottom.h, core.Font{Size: 10, Weight: 400}, s.muted, core.TextAlignEnd, func() string { return "[1-4] 换肤  [Space] 回放  [ESC] 取消  [DEL] 删除  [HOME] 最新" })},
+								Style: core.Style{Position: core.Absolute, Left: core.Pt(core.Points(max(12, w-380-12))), Top: core.Pt(0)},
+								Children: []core.Node{inlineLabel(380, f.bottom.h, core.Font{Size: 10, Weight: 400}, s.muted, core.TextAlignEnd, func() string {
+									return "[1-4] 换肤  [I] 信息框  [Space] 回放  [ESC] 取消  [DEL] 删除  [HOME] 最新"
+								})},
 							})
 						case skinPaper:
 							children = append(children, core.View{

@@ -1,12 +1,63 @@
 package klinechart
 
 import (
+	"errors"
 	"fmt"
 	"math"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
 )
+
+// TooltipMode controls how the chart displays the OHLCV readout.
+type TooltipMode string
+
+const (
+	TooltipFloating TooltipMode = "floating"
+	TooltipFixed    TooltipMode = "fixed"
+	TooltipHidden   TooltipMode = "hidden"
+)
+
+// ErrTooltipMode is returned when an unsupported TooltipMode is passed to SetTooltipMode.
+var ErrTooltipMode = errors.New("invalid tooltip mode")
+
+const (
+	fixedTooltipY      = 4.0
+	fixedTooltipHeight = 16.0
+)
+
+// Valid reports whether m is a supported TooltipMode.
+func (m TooltipMode) Valid() bool {
+	return m == TooltipFloating || m == TooltipFixed || m == TooltipHidden
+}
+
+func (c *Chart) tooltipModeValue() TooltipMode {
+	if c.tooltipMode == nil {
+		return TooltipFloating
+	}
+	return c.tooltipMode.Get()
+}
+
+// TooltipMode returns the current OHLCV tooltip display mode.
+func (c *Chart) TooltipMode() TooltipMode { return c.tooltipModeValue() }
+
+// SetTooltipMode switches between floating tooltip, fixed top bar, and hidden tooltip.
+func (c *Chart) SetTooltipMode(mode TooltipMode) error {
+	if !mode.Valid() {
+		return ErrTooltipMode
+	}
+	prev := c.tooltipModeValue()
+	if prev == mode {
+		return nil
+	}
+	c.scope.Batch(func() {
+		c.tooltipMode.Set(mode)
+		if prev == TooltipFixed || mode == TooltipFixed {
+			c.invalidate()
+		}
+	})
+	return nil
+}
 
 // CrosshairState provides the current hovered bar independently of tooltip text.
 type CrosshairState struct {
@@ -55,8 +106,10 @@ type cursorContent struct {
 
 type cursorFrame struct {
 	index                                    int
+	barTS                                    int64
 	pane                                     PaneID
 	shown                                    bool
+	remote                                   bool
 	x, y, plotWidth, top, bottom, tipX, tipY float64
 	content                                  cursorContent
 	readout                                  indicatorReadout
@@ -66,7 +119,30 @@ type cursorFrame struct {
 func (c *Chart) makeCursorFrame() cursorFrame {
 	cur := c.cursor.Get()
 	if !cur.shown {
-		return cursorFrame{}
+		if c.syncedCursor == nil {
+			return cursorFrame{}
+		}
+		sc := c.syncedCursor.Get()
+		if !sc.shown {
+			return cursorFrame{}
+		}
+		c.revision.Get()
+		g := c.geometry(c.bounds)
+		i, ok := c.resolveSyncedIndex(sc)
+		if !ok {
+			return cursorFrame{}
+		}
+		x := g.Time.Center(i)
+		if x < 0 || x > g.Width {
+			return cursorFrame{}
+		}
+		if i == c.data.Len()-1 {
+			c.tailRevision.Get()
+		}
+		return cursorFrame{
+			shown: true, remote: true, index: i, barTS: c.data.Bar(i).Timestamp,
+			x: x, plotWidth: g.Width, top: g.Top(), bottom: g.Bottom(),
+		}
 	}
 	c.revision.Get()
 	g := c.geometry(c.bounds)
@@ -98,9 +174,19 @@ func (c *Chart) makeCursorFrame() cursorFrame {
 			}
 		}
 	}
+	mode := c.tooltipModeValue()
+	var content cursorContent
+	readoutY := tipY + boxH + 4
+	switch mode {
+	case TooltipFloating:
+		content = cursorContent{true, bar, change, hasChange, boxW, boxH}
+	case TooltipFixed:
+		readoutY = max(tipY, fixedTooltipY+fixedTooltipHeight+2)
+	case TooltipHidden:
+		readoutY = tipY
+	}
 	// Prefer the hovered pane. Fit actual reserved rows in that pane
 	// and leave the OHLC box and time ruler untouched.
-	readoutY := tipY + boxH + 4
 	var readout indicatorReadout
 	if axis, found := g.Bounds(pane); found && !c.paneLegendsVisible() {
 		firstY := max(readoutY, axis.Top)
@@ -111,9 +197,9 @@ func (c *Chart) makeCursorFrame() cursorFrame {
 		}
 	}
 	return cursorFrame{
-		shown: true, pane: PaneID(pane), index: i, x: x, y: cur.y, plotWidth: g.Width, top: top, bottom: g.Bottom(),
+		shown: true, pane: PaneID(pane), index: i, barTS: bar.Timestamp, x: x, y: cur.y, plotWidth: g.Width, top: top, bottom: g.Bottom(),
 		tipX: tx, tipY: tipY,
-		content: cursorContent{true, bar, change, hasChange, boxW, boxH},
+		content: content,
 		readout: readout, readoutY: readoutY,
 	}
 }
@@ -139,10 +225,28 @@ func (c *Chart) cursorLayer(id string, part cursorPart) core.Node {
 			case cursorVertical:
 				x, y, w, h = f.x-thickness/2, f.top, thickness, f.bottom-f.top
 			case cursorHorizontal:
+				if f.remote {
+					s.Opacity = core.Alpha(0)
+					s.Width = core.Pt(0)
+					s.Height = core.Pt(0)
+					return s
+				}
 				x, y, w, h = 0, f.y-thickness/2, f.plotWidth, thickness
 			case cursorTooltip:
+				if f.remote || !f.content.shown || f.content.width <= 0 || f.content.height <= 0 {
+					s.Opacity = core.Alpha(0)
+					s.Width = core.Pt(0)
+					s.Height = core.Pt(0)
+					return s
+				}
 				x, y, w, h = f.tipX, f.tipY, f.content.width, f.content.height
 			case cursorIndicatorReadout:
+				if f.remote || f.readout.count == 0 {
+					s.Opacity = core.Alpha(0)
+					s.Width = core.Pt(0)
+					s.Height = core.Pt(0)
+					return s
+				}
 				x, y, w, h = f.tipX, f.readoutY, f.readout.width, f.readout.height
 			}
 			s.Width, s.Height = core.Pt(core.Points(w)), core.Pt(core.Points(h))
@@ -241,6 +345,183 @@ func (c *Chart) drawCursorReadout(d *core.Drawing) {
 	if r.omitted > 0 && r.height >= 24 {
 		d.SetTextAlign(core.TextAlignStart)
 		text(d, fmt.Sprintf("+%d more", r.omitted), 8, 11+readoutRowHeight*float64(r.count))
+	}
+	d.Restore()
+}
+
+type fixedTooltipGeom struct {
+	width, height float64
+}
+
+type fixedTooltipPaint struct {
+	width, height  float64
+	bar            Bar
+	priorChange    float64
+	hasPriorChange bool
+	changeDir      int8
+	bg             core.Color
+	text           core.Color
+	rising         core.Color
+	falling        core.Color
+	unchanged      core.Color
+}
+
+func (c *Chart) makeFixedTooltip(g chartcore.Geometry) fixedTooltipPaint {
+	if g.Width < 26 {
+		return fixedTooltipPaint{}
+	}
+	c.appearance.Get()
+	c.plotRevision.Get()
+	i := c.legendIndex.Get()
+	n := c.data.Len()
+	if i < 0 || i >= n {
+		return fixedTooltipPaint{}
+	}
+	if i == n-1 {
+		c.dataRevision.Get()
+	}
+	bar := c.data.Bar(i)
+	change, hasChange := 0.0, false
+	var dir int8
+	if i > 0 {
+		prior := c.data.Bar(i - 1).Close
+		if bar.Close > prior {
+			dir = 1
+		} else if bar.Close < prior {
+			dir = -1
+		}
+		if prior > 0 {
+			if percent := 100 * ((bar.Close - prior) / prior); chartcore.Finite(percent) {
+				change, hasChange = percent, true
+			}
+		}
+	}
+	t := c.theme
+	return fixedTooltipPaint{
+		width:          g.Width,
+		height:         fixedTooltipHeight,
+		bar:            bar,
+		priorChange:    change,
+		hasPriorChange: hasChange,
+		changeDir:      dir,
+		bg:             t.Background,
+		text:           t.Text,
+		rising:         t.Rising,
+		falling:        t.Falling,
+		unchanged:      t.Unchanged,
+	}
+}
+
+func (c *Chart) fixedTooltipLayer(id string) core.Node {
+	return core.Dynamic(func(sc *core.Scope) core.Node {
+		if c.tooltipModeValue() != TooltipFixed {
+			return nil
+		}
+		geom := core.NewMemo(sc, func() fixedTooltipGeom {
+			c.plotRevision.Get()
+			g := c.geometry(c.bounds)
+			if g.Width < 26 || c.data.Len() == 0 {
+				return fixedTooltipGeom{}
+			}
+			return fixedTooltipGeom{width: g.Width, height: fixedTooltipHeight}
+		})
+		paint := core.NewMemo(sc, func() fixedTooltipPaint {
+			c.plotRevision.Get()
+			return c.makeFixedTooltip(c.geometry(c.bounds))
+		})
+		return core.Canvas{
+			TestID: id,
+			StyleFunc: func() core.Style {
+				g := geom.Get()
+				s := core.Style{
+					PointerEvents: core.PointerEventsNone,
+					Position:      core.Absolute,
+					Top:           core.Pt(0),
+					Left:          core.Pt(0),
+				}
+				if g.width <= 0 || g.height <= 0 {
+					s.Opacity = core.Alpha(0)
+					s.Width = core.Pt(0)
+					s.Height = core.Pt(0)
+					return s
+				}
+				s.Width = core.Pt(core.Points(g.width))
+				s.Height = core.Pt(core.Points(g.height))
+				s.Transform = core.Transform{TranslateY: core.Points(fixedTooltipY)}
+				return s
+			},
+			Draw: func(d *core.Drawing, _ core.Size) {
+				c.drawFixedTooltip(d, paint.Get())
+			},
+		}
+	})
+}
+
+func (c *Chart) drawFixedTooltip(d *core.Drawing, p fixedTooltipPaint) {
+	if p.width <= 0 || p.height <= 0 {
+		return
+	}
+	changeInk := p.unchanged
+	if p.changeDir > 0 {
+		changeInk = p.rising
+	} else if p.changeDir < 0 {
+		changeInk = p.falling
+	}
+	changeText := "—"
+	if p.hasPriorChange {
+		if math.Abs(p.priorChange) < 10_000 {
+			changeText = fmt.Sprintf("%+.2f%%", p.priorChange)
+		} else {
+			changeText = shortNumber(p.priorChange) + "%"
+		}
+	}
+	var tokens [7]legendToken
+	tokens[0] = legendToken{c.date(p.bar.Timestamp, "2006-01-02 15:04"), p.text}
+	tokens[1] = legendToken{"O " + c.price(p.bar.Open), p.text}
+	tokens[2] = legendToken{"H " + c.price(p.bar.High), p.text}
+	tokens[3] = legendToken{"L " + c.price(p.bar.Low), p.text}
+	tokens[4] = legendToken{"C " + c.price(p.bar.Close), changeInk}
+	tokens[5] = legendToken{"VOL " + briefVolume(p.bar.Volume), p.text}
+	tokens[6] = legendToken{changeText, changeInk}
+
+	clip(d, 0, 0, p.width, p.height)
+	d.SetTextAlign(core.TextAlignStart).SetTextBaseline(core.BaselineMiddle)
+	var xs [len(tokens)]float64
+	drawn := 0
+	ellipsis := false
+	x := 7.0
+	endX := x
+	for i, seg := range tokens {
+		w := float64(d.MeasureText(seg.text, smallFont))
+		if x+w+6 > p.width {
+			if i == 0 && p.width > 28 {
+				xs[0] = x
+				drawn = 1
+				endX = p.width
+			} else if x+13 <= p.width {
+				ellipsis = true
+				endX = x + 12
+			}
+			break
+		}
+		xs[i] = x
+		drawn = i + 1
+		endX = x + w + 5
+		x += w + 10
+	}
+	if drawn > 0 || ellipsis {
+		d.Save().SetFillColor(p.bg).SetAlpha(.85)
+		fill(d, 4, 0, min(p.width-4, endX-4), p.height)
+		d.Restore()
+		midY := p.height / 2
+		for i := 0; i < drawn; i++ {
+			d.SetFillColor(tokens[i].ink)
+			text(d, tokens[i].text, xs[i], midY)
+		}
+		if ellipsis {
+			d.SetFillColor(p.text)
+			text(d, "…", x, midY)
+		}
 	}
 	d.Restore()
 }

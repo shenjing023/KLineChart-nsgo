@@ -51,7 +51,7 @@ func (c *Chart) makeCursorValueBadge() displayBadge {
 		return displayBadge{}
 	}
 	f := c.cursorFrame.Get()
-	if !f.shown {
+	if !f.shown || f.remote {
 		return displayBadge{}
 	}
 	axis, scale, ok := c.displayFrame().axis(f.pane)
@@ -114,7 +114,7 @@ func (c *Chart) makeCursorTimeBadge() displayBadge {
 		return displayBadge{}
 	}
 	return displayBadge{min(f.plotWidth-w, max(0, f.x-w/2)), y,
-		badgePaint{c.date(f.content.bar.Timestamp, format), w, h, c.theme.Text, c.theme.Tooltip}}
+		badgePaint{c.date(f.barTS, format), w, h, c.theme.Text, c.theme.Tooltip}}
 }
 
 // Each badge separates geometry from paint: a position-only change is a native
@@ -134,16 +134,19 @@ func (c *Chart) badgeLayer(id string, b *core.Memo[displayBadge]) core.Node {
 				Transform: core.Transform{TranslateX: core.Points(v.x), TranslateY: core.Points(v.y)}}
 		},
 		Draw: func(d *core.Drawing, _ core.Size) {
-			v := paint.Get()
-			if v.label == "" || v.width <= 0 || v.height <= 0 {
-				return
-			}
-			d.SetFillColor(v.bg)
-			fill(d, 0, 0, v.width, v.height)
-			clip(d, 1, 0, v.width-2, v.height)
-			d.SetFillColor(v.fg).SetTextBaseline(core.BaselineMiddle).SetTextAlign(core.TextAlignCenter)
-			text(d, v.label, v.width/2, v.height/2)
-			d.Restore()
+			drawBadge(d, paint.Get())
 		},
 	}
+}
+
+func drawBadge(d *core.Drawing, v badgePaint) {
+	if v.label == "" || v.width <= 0 || v.height <= 0 {
+		return
+	}
+	d.SetFillColor(v.bg)
+	fill(d, 0, 0, v.width, v.height)
+	clip(d, 1, 0, v.width-2, v.height)
+	d.SetFillColor(v.fg).SetTextBaseline(core.BaselineMiddle).SetTextAlign(core.TextAlignCenter)
+	text(d, v.label, v.width/2, v.height/2)
+	d.Restore()
 }

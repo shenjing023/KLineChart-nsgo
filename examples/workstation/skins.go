@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"slices"
 	"strings"
 
@@ -200,6 +201,19 @@ func computeLayout(id skinID, w, h float64, inspectorOpen bool) layoutRects {
 	out.chart = rect{leftW, topH, chartW, chartH}
 	out.bottom = rect{0, topH + chartH, w, bottomH}
 	return out
+}
+
+func splitRects(total rect, split bool) (mainR, subR, divR rect) {
+	if !split {
+		return total, rect{}, rect{}
+	}
+	const gap = 1.0
+	mainW := math.Floor((total.w - gap) * 0.55)
+	subW := max(0, total.w-mainW-gap)
+	mainR = rect{total.x, total.y, mainW, total.h}
+	divR = rect{total.x + mainW, total.y, gap, total.h}
+	subR = rect{total.x + mainW + gap, total.y, subW, total.h}
+	return mainR, subR, divR
 }
 
 func rectStyle(r rect, bg core.Color) core.Style {

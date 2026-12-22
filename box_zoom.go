@@ -97,6 +97,7 @@ func (c *Chart) dragBoxZoom(e core.PanEvent) bool {
 			to := min(c.data.Len()-1, int(math.Floor(g.Time.U(rightX))))
 			if to-from+1 >= 2 && c.window.FocusRange(from, to) {
 				c.invalidate()
+				c.broadcastTimeRange()
 			}
 		}
 		return true

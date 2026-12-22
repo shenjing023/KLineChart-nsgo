@@ -176,5 +176,22 @@ func (s *Store) Index(ts int64) (int, bool) {
 	})
 }
 
+// FloorIndex returns the largest index whose timestamp is <= ts.
+// It returns (0, false) when the store is empty or ts precedes the first bar.
+func (s *Store) FloorIndex(ts int64) (int, bool) {
+	n := s.Len()
+	if n == 0 {
+		return 0, false
+	}
+	i, found := s.Index(ts)
+	if found {
+		return i, true
+	}
+	if i == 0 {
+		return 0, false
+	}
+	return i - 1, true
+}
+
 // Validate checks a history batch without taking ownership.
 func Validate(bars []Bar) error { return validateBatch(bars) }

@@ -31,6 +31,11 @@ jobs:
       - run: go test ./...
       - run: go test -race ./...
       - run: go vet ./...
+      - name: External host module regression
+        working-directory: examples/external-host
+        run: |
+          go test -race ./...
+          go vet ./...
 
   windows:
     name: Windows x64 example builds
@@ -46,6 +51,12 @@ jobs:
       - run: |
           go build -o klinechart-demo.exe ./examples/basic
           go build -o klinechart-workstation.exe ./examples/workstation
+        env:
+          GOARCH: amd64
+          CGO_ENABLED: 0
+      - name: External host module Windows build
+        working-directory: examples/external-host
+        run: go build -o klinechart-external-host.exe .
         env:
           GOARCH: amd64
           CGO_ENABLED: 0

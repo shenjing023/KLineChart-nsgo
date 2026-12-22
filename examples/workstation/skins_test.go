@@ -1,11 +1,15 @@
 package main
 
 import (
+	"image/png"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+	chart "github.com/shenjing023/KLineChart-nsgo"
 )
 
 func TestParseSkinID(t *testing.T) {
@@ -229,5 +233,121 @@ func TestV05WorkstationSkinsAndControls(t *testing.T) {
 				app.Find("id:" + id)
 			}
 		}
+	}
+}
+
+func TestV06WorkstationTooltipSplitAndExport(t *testing.T) {
+	exportDir := t.TempDir()
+	sg := chart.NewSyncGroup(chart.SyncOptions{Crosshair: true, TimeRange: false})
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return makeWorkstation(cx, demoBars(), demoDataID, "", hostOptions{
+			skin:      skinStudio,
+			exportDir: exportDir,
+			syncGroup: sg,
+		})
+	}, nsgotest.Size(1190, 760), nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}))
+
+	// 1. Tooltip mode cycling via Studio inspector button & global 'I' hotkey.
+	app.Press("id:tooltip-mode")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "信息框: 顶栏") {
+		t.Fatalf("expected TooltipFixed status, got %q", st)
+	}
+	app.Find("id:work-chart-tooltip-fixed")
+
+	app.Press("id:tooltip-mode")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "信息框: 隐藏") {
+		t.Fatalf("expected TooltipHidden status, got %q", st)
+	}
+	if len(app.Query("id:work-chart-tooltip-fixed")) != 0 {
+		t.Fatal("fixed tooltip canvas should unmount when switching to hidden")
+	}
+
+	app.Focus("id:work-root")
+	app.Key("i")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "信息框: 悬浮") {
+		t.Fatalf("expected TooltipFloating after 'i' hotkey, got %q", st)
+	}
+
+	// 2. Horizontal split-screen + SyncGroup mount & auto-detach on close.
+	if got := len(sg.Charts()); got != 1 {
+		t.Fatalf("initial SyncGroup chart count = %d, want 1", got)
+	}
+	fullMainW := app.Find("id:work-chart").Bounds().Size.Width
+	app.Press("id:split-toggle")
+	if got := len(sg.Charts()); got != 2 {
+		t.Fatalf("SyncGroup chart count after split = %d, want 2", got)
+	}
+	app.Find("id:work-sub-chart-plot")
+	splitMainW := app.Find("id:work-chart").Bounds().Size.Width
+	if splitMainW >= fullMainW {
+		t.Fatalf("main chart did not shrink for split-screen: %g -> %g", fullMainW, splitMainW)
+	}
+
+	// Toggle TimeRange sync on & off.
+	app.Press("id:sync-time")
+	if !sg.SyncTimeRange() {
+		t.Fatal("expected SyncGroup.SyncTimeRange() == true")
+	}
+	app.Press("id:sync-time")
+	if sg.SyncTimeRange() {
+		t.Fatal("expected SyncGroup.SyncTimeRange() == false")
+	}
+
+	// Verify Terminal skin also exposes v0.6 controls and preserves split.
+	app.Press("id:skin-terminal")
+	for _, id := range []string{"tooltip-mode", "split-toggle", "sync-time", "export-png"} {
+		app.Find("id:" + id)
+	}
+	app.Find("id:work-sub-chart-plot")
+
+	// Close split-screen -> Dynamic child scope disposes and auto-removes sub-chart from SyncGroup.
+	app.Press("id:split-toggle")
+	if got := len(sg.Charts()); got != 1 {
+		t.Fatalf("SyncGroup chart count after closing split = %d, want 1 (auto-detach)", got)
+	}
+	if len(app.Query("id:work-sub-chart-plot")) != 0 {
+		t.Fatal("sub-chart should be unmounted after closing split-screen")
+	}
+
+	// 3. One-click PNG export writes a valid decodable PNG file into -export-dir.
+	app.Press("id:export-png")
+	if st := app.Find("id:work-state").Text; !strings.Contains(st, "已导出:") || !strings.HasSuffix(st, ".png") {
+		t.Fatalf("unexpected export status: %q", st)
+	}
+	entries, err := os.ReadDir(exportDir)
+	if err != nil {
+		t.Fatalf("ReadDir(%s): %v", exportDir, err)
+	}
+	if len(entries) != 1 || !strings.HasSuffix(entries[0].Name(), ".png") {
+		t.Fatalf("expected 1 PNG file in %s, got %d", exportDir, len(entries))
+	}
+	f, err := os.Open(filepath.Join(exportDir, entries[0].Name()))
+	if err != nil {
+		t.Fatalf("open exported png: %v", err)
+	}
+	defer f.Close()
+	img, err := png.Decode(f)
+	if err != nil {
+		t.Fatalf("png.Decode failed: %v", err)
+	}
+	if img.Bounds().Dx() <= 0 || img.Bounds().Dy() <= 0 {
+		t.Fatalf("invalid exported PNG bounds: %v", img.Bounds())
+	}
+
+	// 4. Narrow window (< 760pt) auto-hides sub-chart when split-screen is enabled.
+	narrowSG := chart.NewSyncGroup(chart.SyncOptions{Crosshair: true, TimeRange: false})
+	narrowApp := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return makeWorkstation(cx, demoBars(), demoDataID, "", hostOptions{
+			skin:      skinTerminal,
+			syncGroup: narrowSG,
+		})
+	}, nsgotest.Size(700, 760), nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}))
+	narrowApp.Press("id:split-toggle")
+	if st := narrowApp.Find("id:work-state").Text; !strings.Contains(st, "760pt") {
+		t.Fatalf("expected narrow split hint, got %q", st)
+	}
+	if got := len(narrowSG.Charts()); got != 1 {
+		t.Fatalf("narrow window should keep sub-chart hidden, SyncGroup count = %d", got)
 	}
 }

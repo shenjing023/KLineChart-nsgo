@@ -80,6 +80,7 @@ type Chart struct {
 	revision                          *core.Signal[uint64]
 	plotRevision                      *core.Signal[uint64]
 	tailRevision                      *core.Signal[uint64]
+	tooltipMode                       *core.Signal[TooltipMode]
 	cursor                            *core.Signal[cursor]
 	cursorFrame                       *core.Memo[cursorFrame]
 	cursorDetails                     *core.Memo[cursorContent]
@@ -114,6 +115,9 @@ type Chart struct {
 	volumeStyleFn                     VolumeStyleFunc
 	markers                           markerState
 	drawing                           drawingState
+	syncGroup                         *SyncGroup
+	syncedCursor                      *core.Signal[syncedCursor]
+	panSyncAccum                      float64
 	series                            Series
 	generation                        uint64
 }
@@ -155,6 +159,8 @@ func New(cx *core.Scope, options Options) *Chart {
 	c.measure.revision = core.NewSignal(cx, uint64(0))
 	c.slide = core.NewSignal[*panSlab](cx, nil)
 	c.env = cx.Env()
+	c.tooltipMode = core.NewSignal(cx, TooltipFloating)
+	c.syncedCursor = core.NewSignal(cx, syncedCursor{})
 	c.cursorInk = core.NewSignal(cx, c.theme.Cursor)
 	c.appearance = core.NewSignal(cx, uint64(0))
 	c.baseDisplay = core.NewMemoFunc(cx, func() coordinateFrame {
@@ -338,6 +344,7 @@ func (c *Chart) PanBars(delta int) { c.pan(float64(delta)) }
 func (c *Chart) pan(delta float64) {
 	if c.window.Pan(delta) {
 		c.invalidate()
+		c.broadcastTimeRange()
 	}
 }
 
@@ -353,6 +360,7 @@ func (c *Chart) ZoomAt(bars int, anchor float64) {
 func (c *Chart) zoom(space, x float64) {
 	if c.window.Zoom(space, x) {
 		c.invalidate()
+		c.broadcastTimeRange()
 	}
 }
 
@@ -388,6 +396,7 @@ func (c *Chart) SetRightOffsetBars(bars float64) {
 func (c *Chart) ScrollToLatest() {
 	if c.window.Latest() {
 		c.invalidate()
+		c.broadcastTimeRange()
 	}
 }
 
@@ -413,8 +422,14 @@ func (c *Chart) geometry(size core.Size) chartcore.Geometry {
 // View returns the native chart node. Mount it once per Chart.
 func (c *Chart) View() core.Node {
 	id := c.options.TestID
-	point := func(p core.Point) { c.cursor.Set(cursor{float64(p.X), float64(p.Y), true}) }
-	hide := func() { c.cursor.Set(cursor{}) }
+	point := func(p core.Point) {
+		c.cursor.Set(cursor{float64(p.X), float64(p.Y), true})
+		c.broadcastCursor()
+	}
+	hide := func() {
+		c.cursor.Set(cursor{})
+		c.broadcastCursor()
+	}
 	var panLast, pinchSpace float64
 	var suppressPanPress, requestedDuringPan, requestedDuringWheel bool
 	var lastWheel time.Time
@@ -655,6 +670,7 @@ func (c *Chart) View() core.Node {
 			c.cursorLayer(id+"-crosshair-x", cursorVertical),
 			c.cursorLayer(id+"-crosshair-y", cursorHorizontal),
 			c.cursorLayer(id+"-cursor", cursorTooltip),
+			c.fixedTooltipLayer(id + "-tooltip-fixed"),
 			core.Dynamic(func(_ *core.Scope) core.Node {
 				if c.legendsEnabled.Get() {
 					return nil

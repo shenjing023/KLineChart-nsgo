@@ -80,27 +80,35 @@ func (c *Chart) makeLegend(slot int, g chartcore.Geometry) legendDisplay {
 	first, second := &out.paint.rows[0], &out.paint.rows[1]
 	row := first
 	bar := c.data.Bar(i)
+	fixedTop := pane == PricePane && c.tooltipModeValue() == TooltipFixed
 	switch pane {
 	case PricePane:
-		out.y = 5
-		out.paint.height = legendRowHeight * 2
-		if g.Width >= 180 {
-			first.add("O "+c.price(bar.Open), t.Text)
-			first.add("H "+c.price(bar.High), t.Text)
-			first.add("L "+c.price(bar.Low), t.Text)
-		}
-		ink := t.Unchanged
-		if i > 0 {
-			prev := c.data.Bar(i - 1).Close
-			if bar.Close > prev {
-				ink = t.Rising
-			} else if bar.Close < prev {
-				ink = t.Falling
+		if fixedTop {
+			out.y = fixedTooltipY + fixedTooltipHeight + 2
+			out.paint.height = legendRowHeight
+			row = first
+		} else {
+			out.y = 5
+			out.paint.height = legendRowHeight * 2
+			if g.Width >= 180 {
+				first.add("O "+c.price(bar.Open), t.Text)
+				first.add("H "+c.price(bar.High), t.Text)
+				first.add("L "+c.price(bar.Low), t.Text)
 			}
-		}
-		first.add("C "+c.price(bar.Close), ink)
-		if g.Width >= 180 {
-			first.add("VOL "+briefVolume(bar.Volume), t.Text)
+			ink := t.Unchanged
+			if i > 0 {
+				prev := c.data.Bar(i - 1).Close
+				if bar.Close > prev {
+					ink = t.Rising
+				} else if bar.Close < prev {
+					ink = t.Falling
+				}
+			}
+			first.add("C "+c.price(bar.Close), ink)
+			if g.Width >= 180 {
+				first.add("VOL "+briefVolume(bar.Volume), t.Text)
+			}
+			row = second
 		}
 		if !c.hideDefaultAverages {
 			for k, value := range c.data.Average(i) {
@@ -108,7 +116,7 @@ func (c *Chart) makeLegend(slot int, g chartcore.Geometry) legendDisplay {
 				if chartcore.Finite(value) {
 					label = c.price(value)
 				}
-				second.add(averageLabels[k]+" "+label, t.Average[k])
+				row.add(averageLabels[k]+" "+label, t.Average[k])
 			}
 		}
 		if c.averagePriceLineVisible {
@@ -117,9 +125,8 @@ func (c *Chart) makeLegend(slot int, g chartcore.Geometry) legendDisplay {
 			if v, ok := c.vwap.value(i); ok {
 				label = c.price(v)
 			}
-			second.add("AVG "+label, t.Average[0])
+			row.add("AVG "+label, t.Average[0])
 		}
-		row = second
 	case VolumePane:
 		first.add("VOL "+briefVolume(bar.Volume), t.Text)
 	default:
@@ -153,7 +160,12 @@ func (c *Chart) makeLegend(slot int, g chartcore.Geometry) legendDisplay {
 			row.add(plot.Name+" "+label, ink)
 		}
 	}
-	if pane == PricePane && second.count == 0 {
+	if fixedTop {
+		if first.count == 0 {
+			return legendDisplay{}
+		}
+		out.paint.height = legendRowHeight
+	} else if pane == PricePane && second.count == 0 {
 		out.paint.height = legendRowHeight
 	}
 	// Pick a stable width cap per pane configuration so text updates do not
@@ -162,7 +174,7 @@ func (c *Chart) makeLegend(slot int, g chartcore.Geometry) legendDisplay {
 	switch pane {
 	case PricePane:
 		maxW = 380.0
-		if first.count > 5 || second.count > 3 {
+		if (fixedTop && first.count > 3) || first.count > 5 || second.count > 3 {
 			maxW = 760.0
 		}
 	case VolumePane:

@@ -49,6 +49,13 @@ func (c *Chart) pointerPan(delta float64) {
 	if !c.window.Pan(delta) {
 		return
 	}
+	if c.syncGroup != nil && c.syncGroup.opts.TimeRange {
+		c.panSyncAccum += math.Abs(delta)
+		if c.panSyncAccum >= 1.0 {
+			c.panSyncAccum = 0
+			c.broadcastTimeRange()
+		}
+	}
 	g := c.geometry(c.bounds)
 	current := g.Time.Visible()
 	// Keep a hard bound for the transient raster at high DPI. The normal
@@ -110,6 +117,10 @@ func (c *Chart) pointerPan(delta float64) {
 func (c *Chart) finishPan() {
 	if c.slide.Get() != nil {
 		c.invalidate()
+	}
+	if c.syncGroup != nil && c.syncGroup.opts.TimeRange {
+		c.panSyncAccum = 0
+		c.broadcastTimeRange()
 	}
 }
 

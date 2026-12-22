@@ -79,6 +79,14 @@ func (c *Chart) recordPlot(d *core.Drawing, size core.Size) {
 		p, vol, scales := c.paneScales(g, g.Time.Visible())
 		c.paintMarkers(d, coordinateFrame{g, p, vol, scales})
 	}
+	if c.tooltipModeValue() == TooltipFixed {
+		g := c.geometry(size)
+		if p := c.makeFixedTooltip(g); p.height > 0 {
+			d.Save().Translate(0, float32(fixedTooltipY))
+			c.drawFixedTooltip(d, p)
+			d.Restore()
+		}
+	}
 	if c.paneLegendsVisible() {
 		g := c.geometry(size)
 		for slot := 0; slot < len(g.Extra)+2; slot++ {
@@ -93,9 +101,28 @@ func (c *Chart) recordPlot(d *core.Drawing, size core.Size) {
 }
 
 func (c *Chart) recordBase(d *core.Drawing, size core.Size, separateTail bool, tile *panSlab) {
-	w, h := float64(size.Width), float64(size.Height)
 	g := c.geometry(size)
 	r := g.Time.Visible()
+	var p chartcore.PriceScale
+	var vol float64
+	var scales map[PaneID]chartcore.PriceScale
+	if r.To > r.From {
+		if tile == nil {
+			if separateTail && size == c.bounds {
+				f := c.baseDisplay.Get()
+				p, vol, scales = f.price, f.volume, f.scales
+			} else {
+				p, vol, scales = c.paneScales(g, r)
+			}
+		} else {
+			p, vol, scales = tile.price, tile.volume, tile.panes
+		}
+	}
+	c.recordBaseFrame(d, size, g, r, p, vol, scales, separateTail, tile)
+}
+
+func (c *Chart) recordBaseFrame(d *core.Drawing, size core.Size, g chartcore.Geometry, r Range, p chartcore.PriceScale, vol float64, scales map[PaneID]chartcore.PriceScale, separateTail bool, tile *panSlab) {
+	w, h := float64(size.Width), float64(size.Height)
 	t := c.theme
 	d.SetFillColor(t.Background)
 	fill(d, 0, 0, w, h)
@@ -103,26 +130,13 @@ func (c *Chart) recordBase(d *core.Drawing, size core.Size, separateTail bool, t
 		return
 	}
 	d.SetTextBaseline(core.BaselineMiddle).SetTextAlign(core.TextAlignStart).SetFillColor(t.Text)
-	if !c.paneLegendsVisible() || r.To == r.From {
+	if (!c.paneLegendsVisible() && c.tooltipModeValue() != TooltipFixed) || r.To == r.From {
 		d.FillText("OHLC  /  VOL", 10, 13, core.Font{Size: 12, Weight: 600})
 	}
 	if r.To == r.From {
 		d.SetTextAlign(core.TextAlignCenter).SetFillColor(t.Muted)
 		text(d, "No data", w/2, h/2)
 		return
-	}
-	var p chartcore.PriceScale
-	var vol float64
-	var scales map[PaneID]chartcore.PriceScale
-	if tile == nil {
-		if separateTail && size == c.bounds {
-			f := c.baseDisplay.Get()
-			p, vol, scales = f.price, f.volume, f.scales
-		} else {
-			p, vol, scales = c.paneScales(g, r)
-		}
-	} else {
-		p, vol, scales = tile.price, tile.volume, tile.panes
 	}
 	c.drawAxes(d, g, p, vol, scales)
 	if !c.paneLegendsVisible() {

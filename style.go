@@ -20,6 +20,9 @@ const (
 	PriceArea    PriceStyle = "area"
 )
 
+// ErrPriceStyle is returned when an unsupported PriceStyle is passed to SetPriceStyle.
+var ErrPriceStyle = errors.New("invalid price style")
+
 func (s PriceStyle) Valid() bool {
 	return s == PriceCandles || s == PriceHollow || s == PriceOHLC || s == PriceLine || s == PriceArea
 }
@@ -32,7 +35,7 @@ func (c *Chart) PriceStyle() PriceStyle {
 }
 func (c *Chart) SetPriceStyle(s PriceStyle) error {
 	if !s.Valid() {
-		return errors.New("invalid price style")
+		return ErrPriceStyle
 	}
 	if c.priceStyle != s {
 		c.priceStyle = s
