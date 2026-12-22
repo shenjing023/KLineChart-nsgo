@@ -22,14 +22,19 @@ type PlotKind string
 const (
 	PlotLine      PlotKind = "line"
 	PlotHistogram PlotKind = "histogram"
+	PlotDot       PlotKind = "dot"
 )
 
 // IndicatorPlot describes one value emitted by a definition, in order.
 // NegativeColor is optional and applies only to histograms below zero.
+// LineWidth defaults to 1.3 when 0 (or scales dot size for PlotDot), in [0, 12].
+// Dashed applies only to PlotLine.
 type IndicatorPlot struct {
 	Name                 string
 	Kind                 PlotKind
 	Color, NegativeColor core.Color
+	LineWidth            float64
+	Dashed               bool
 }
 
 // IndicatorDefinition describes a deterministic, reusable indicator. Calculate
@@ -67,23 +72,41 @@ func validLabel(s string) bool {
 	return len(s) <= 80 && strings.TrimSpace(s) != "" && !strings.ContainsAny(s, "\r\n\x00")
 }
 
+func validateIndicatorDefinition(def IndicatorDefinition) error {
+	if !validLabel(def.Name) || def.Calculate == nil || len(def.Plots) == 0 || len(def.Plots) > 8 ||
+		def.Lookback < 1 || def.Lookback > 10_000 || def.StateSize < 0 || def.StateSize > 32 {
+		return ErrIndicator
+	}
+	for _, p := range def.Plots {
+		if !validLabel(p.Name) || (p.Kind != PlotLine && p.Kind != PlotHistogram && p.Kind != PlotDot) ||
+			!chartcore.Finite(p.LineWidth) || p.LineWidth < 0 || p.LineWidth > 12 {
+			return ErrIndicator
+		}
+	}
+	return nil
+}
+
 // RegisterIndicator adds a definition to this chart's isolated registry.
 func (c *Chart) RegisterIndicator(id string, def IndicatorDefinition) error {
-	if !validID(id) || !validLabel(def.Name) || def.Calculate == nil || len(def.Plots) == 0 || len(def.Plots) > 8 ||
-		def.Lookback < 1 || def.Lookback > 10_000 || def.StateSize < 0 || def.StateSize > 16 {
+	if !validID(id) || validateIndicatorDefinition(def) != nil {
 		return ErrIndicator
 	}
 	if _, exists := c.registry[id]; exists {
 		return ErrIndicator
 	}
-	for _, p := range def.Plots {
-		if !validLabel(p.Name) || (p.Kind != PlotLine && p.Kind != PlotHistogram) {
-			return ErrIndicator
-		}
-	}
 	def.Plots = slices.Clone(def.Plots)
 	c.registry[id] = def
 	return nil
+}
+
+// UnregisterIndicator removes a definition from the registry without affecting
+// already-installed indicator instances. The ID can be registered again later.
+func (c *Chart) UnregisterIndicator(id string) bool {
+	if _, exists := c.registry[id]; !exists {
+		return false
+	}
+	delete(c.registry, id)
+	return true
 }
 
 // AddIndicator begins rendering a registered definition in an existing pane.
@@ -96,6 +119,22 @@ func (c *Chart) AddIndicator(instanceID, definitionID string, pane PaneID) error
 	series := chartcore.NewIndicatorSeries(len(def.Plots), def.StateSize, def.Lookback, def.Calculate)
 	series.Reset(&c.data)
 	c.indicators = append(c.indicators, indicatorInstance{instanceID, pane, def, series})
+	c.invalidate()
+	return nil
+}
+
+// UpdateIndicator replaces an installed indicator's definition in place while
+// preserving its pane and rendering order, then recalculates and redraws.
+func (c *Chart) UpdateIndicator(instanceID string, def IndicatorDefinition) error {
+	inst := c.indicator(instanceID)
+	if inst == nil || validateIndicatorDefinition(def) != nil {
+		return ErrIndicator
+	}
+	def.Plots = slices.Clone(def.Plots)
+	series := chartcore.NewIndicatorSeries(len(def.Plots), def.StateSize, def.Lookback, def.Calculate)
+	series.Reset(&c.data)
+	inst.def = def
+	inst.series = series
 	c.invalidate()
 	return nil
 }
@@ -138,9 +177,21 @@ func (c *Chart) IndicatorValue(instanceID string, timestamp int64, output int) (
 	return v, true
 }
 
-func macdDefinition() IndicatorDefinition {
+// NewMACD constructs a parameterized MACD indicator definition.
+func NewMACD(fast, slow, signal int) (IndicatorDefinition, error) {
+	if fast < 1 || slow <= fast || slow > 500 || signal < 1 || signal > 500 {
+		return IndicatorDefinition{}, ErrIndicator
+	}
+	fastAlpha := 2.0 / float64(fast+1)
+	slowAlpha := 2.0 / float64(slow+1)
+	sigAlpha := 2.0 / float64(signal+1)
+	diffWarm := float64(slow - 1)
+	sigWarm := float64(slow + signal - 2)
+	maxCount := float64(slow + signal - 1)
 	return IndicatorDefinition{
-		Name: "MACD (12,26,9)", Lookback: 1, StateSize: 4,
+		Name:      formatIndicatorName("MACD", fast, slow, signal),
+		Lookback:  1,
+		StateSize: 4,
 		Plots: []IndicatorPlot{
 			{Name: "DIF", Kind: PlotLine, Color: core.RGBA(0xf4bb67, 1)},
 			{Name: "DEA", Kind: PlotLine, Color: core.RGBA(0x73b7fa, 1)},
@@ -148,21 +199,29 @@ func macdDefinition() IndicatorDefinition {
 		},
 		Calculate: func(in IndicatorInput, values, state []float64) {
 			close := in.Current().Close
-			fast, slow, signal, count := in.PreviousState(0), in.PreviousState(1), in.PreviousState(2), in.PreviousState(3)
+			f, sl, sig, count := in.PreviousState(0), in.PreviousState(1), in.PreviousState(2), in.PreviousState(3)
 			if math.IsNaN(count) {
-				fast, slow, signal, count = close, close, 0, 0
+				f, sl, sig, count = close, close, 0, 0
 			}
-			fast += (close - fast) * (2.0 / 13)
-			slow += (close - slow) * (2.0 / 27)
-			diff := fast - slow
-			signal += (diff - signal) * (2.0 / 10)
-			state[0], state[1], state[2], state[3] = fast, slow, signal, min(34, count+1)
-			if count >= 25 {
+			f += (close - f) * fastAlpha
+			sl += (close - sl) * slowAlpha
+			diff := f - sl
+			sig += (diff - sig) * sigAlpha
+			state[0], state[1], state[2], state[3] = f, sl, sig, min(maxCount, count+1)
+			if count >= diffWarm {
 				values[0] = diff
 			}
-			if count >= 33 {
-				values[1], values[2] = signal, 2*(diff-signal)
+			if count >= sigWarm {
+				values[1], values[2] = sig, 2*(diff-sig)
 			}
 		},
+	}, nil
+}
+
+func macdDefinition() IndicatorDefinition {
+	def, err := NewMACD(12, 26, 9)
+	if err != nil {
+		panic(err)
 	}
+	return def
 }

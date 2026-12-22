@@ -200,6 +200,10 @@ func (c *Chart) legendLayer(id string) core.Node {
 		if count == 0 {
 			return nil
 		}
+		geomFrame := core.NewMemoFunc(sc, func() chartcore.Geometry {
+			c.plotRevision.Get()
+			return c.geometry(c.bounds)
+		}, nil)
 		children := make([]core.Node, 0, count)
 		for slot := range count {
 			s := slot
@@ -210,9 +214,7 @@ func (c *Chart) legendLayer(id string) core.Node {
 				name = "volume"
 			}
 			m := core.NewMemo(sc, func() legendDisplay {
-				c.plotRevision.Get()
-				g := c.geometry(c.bounds)
-				return c.makeLegend(s, g)
+				return c.makeLegend(s, geomFrame.Get())
 			})
 			geom := core.NewMemo(sc, func() legendGeom {
 				d := m.Get()

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
 )
 
 // BenchmarkRecordPlot250 records the plot only, without native playback or
@@ -57,4 +58,78 @@ func plotFixture(t testing.TB) *Chart {
 		t.Fatalf("fixture has %d visible candles", v.To-v.From)
 	}
 	return c
+}
+
+// BenchmarkNewMA100K measures 6-period stateless MA initialization (100k bars)
+// and 200-bar history prepend recalculation.
+func BenchmarkNewMA100K(b *testing.B) {
+	c := plotFixture(b)
+	def := mustDef(NewMA(5, 10, 20, 30, 60, 120))
+	b.Run("reset_100k", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			s := chartcore.NewIndicatorSeries(len(def.Plots), def.StateSize, def.Lookback, def.Calculate)
+			s.Reset(&c.data)
+		}
+	})
+	b.Run("prepend_200", func(b *testing.B) {
+		base := make([]Bar, 100_000)
+		for i := range base {
+			p := 125 + math.Sin(float64(i)/20)*8
+			base[i] = Bar{
+				Timestamp: 1_790_000_000_000 + int64(i)*60_000,
+				Open:      p, High: p + 1, Low: p - 1, Close: p + 0.2, Volume: 10_000,
+			}
+		}
+		var store chartcore.Store
+		_ = store.Replace(base)
+		s := chartcore.NewIndicatorSeries(len(def.Plots), def.StateSize, def.Lookback, def.Calculate)
+		s.Reset(&store)
+		page := make([]Bar, 200)
+		earliest := base[0].Timestamp
+		b.ReportAllocs()
+		b.ResetTimer()
+		for b.Loop() {
+			b.StopTimer()
+			earliest -= int64(len(page)) * 60_000
+			for i := range page {
+				p := 120 + math.Sin(float64(i)/10)*4
+				page[i] = Bar{
+					Timestamp: earliest + int64(i)*60_000,
+					Open:      p, High: p + 1, Low: p - 1, Close: p + 0.1, Volume: 10_000,
+				}
+			}
+			_ = store.Prepend(page)
+			b.StartTimer()
+			s.Prepend(&store, len(page))
+		}
+	})
+}
+
+// BenchmarkMarkersPaint2000 measures single-frame marker painting on 100k bars
+// with 2,000 markers distributed across the series.
+func BenchmarkMarkersPaint2000(b *testing.B) {
+	c := plotFixture(b)
+	size := core.Size{Width: 1280, Height: 640}
+	items := make([]BarMarker, 2000)
+	for i := range items {
+		idx := i * (c.data.Len() / 2000)
+		items[i] = BarMarker{
+			Pane:      PricePane,
+			Timestamp: c.data.Bar(idx).Timestamp,
+			Position:  MarkerAboveBar,
+			Shape:     MarkerArrowDown,
+			Text:      "9",
+		}
+	}
+	c.markers.items = items
+	g := c.geometry(size)
+	p, vol, scales := c.paneScales(g, g.Time.Visible())
+	frame := coordinateFrame{g, p, vol, scales}
+	d := core.NewDrawing(nil)
+	b.ReportAllocs()
+	for b.Loop() {
+		d.Reset()
+		c.paintMarkers(d, frame)
+	}
 }

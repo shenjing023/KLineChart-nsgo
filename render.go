@@ -74,6 +74,11 @@ func (c *Chart) drawPlot(d *core.Drawing, size core.Size) {
 // comparing frame command counts without a native node tree.
 func (c *Chart) recordPlot(d *core.Drawing, size core.Size) {
 	c.recordBase(d, size, false, nil)
+	if len(c.markers.items) > 0 {
+		g := c.geometry(size)
+		p, vol, scales := c.paneScales(g, g.Time.Visible())
+		c.paintMarkers(d, coordinateFrame{g, p, vol, scales})
+	}
 	if c.paneLegendsVisible() {
 		g := c.geometry(size)
 		for slot := 0; slot < len(g.Extra)+2; slot++ {
@@ -215,7 +220,11 @@ func (c *Chart) recordPriceAndVolumeClipped(d *core.Drawing, g chartcore.Geometr
 
 	if vol > 0 && g.VolumeBottom > g.VolumeTop {
 		clip(d, 0, g.VolumeTop, g.Width, g.VolumeBottom-g.VolumeTop)
-		recordVolume(d, &c.data, g, r, body, volumeScale(vol, scales), colors)
+		if c.volumeStyleFn == nil {
+			recordVolume(d, &c.data, g, r, body, volumeScale(vol, scales), colors)
+		} else {
+			recordStyledVolume(d, &c.data, g, r, body, volumeScale(vol, scales), colors, c.volumeStyleFn)
+		}
 		d.Restore()
 	}
 	c.drawIndicators(d, g, r, p, vol, scales)
@@ -357,11 +366,15 @@ func (c *Chart) drawTail(d *core.Drawing, size core.Size) {
 	}
 	if volume > 0 && b.Volume > 0 && g.VolumeBottom > g.VolumeTop {
 		clip(d, 0, g.VolumeTop, tile.width, g.VolumeBottom-g.VolumeTop)
-		d.SetAlpha(.68).SetFillColor(ink)
 		scale := volumeScale(volume, scales)
 		y := scale.Y(b.Volume, g.VolumeTop, g.VolumeBottom)
 		bottom := scale.Y(0, g.VolumeTop, g.VolumeBottom)
-		fill(d, localX-body/2, y, body, bottom-y)
+		if c.volumeStyleFn == nil {
+			d.SetAlpha(.68).SetFillColor(ink)
+			fill(d, localX-body/2, y, body, bottom-y)
+		} else {
+			drawTailVolume(d, &c.data, last, localX, body, y, bottom, ink, c.volumeStyleFn)
+		}
 		d.Restore()
 	}
 	c.drawTailIndicators(d, g, r, tile, limits, volume, scales)

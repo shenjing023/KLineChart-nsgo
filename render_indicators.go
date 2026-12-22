@@ -47,7 +47,24 @@ func (c *Chart) drawPaneLabels(d *core.Drawing, g chartcore.Geometry) {
 	}
 }
 
+func plotLineWidth(w float64) float64 {
+	if w > 0 {
+		return w
+	}
+	return 1.3
+}
+
+func plotDotSize(space, lineWidth float64) float64 {
+	base := min(5.5, max(2.5, candleWidth(space)*0.45))
+	if lineWidth > 0 {
+		return min(12, max(1.5, base*(lineWidth/1.3)))
+	}
+	return base
+}
+
 func (c *Chart) drawIndicators(d *core.Drawing, g chartcore.Geometry, r Range, price chartcore.PriceScale, volume float64, scales map[PaneID]chartcore.PriceScale) {
+	space := g.Time.Space()
+	body := candleWidth(space)
 	for _, in := range c.indicators {
 		pane, ok := g.Bounds(string(in.pane))
 		if !ok {
@@ -57,9 +74,9 @@ func (c *Chart) drawIndicators(d *core.Drawing, g chartcore.Geometry, r Range, p
 		py := func(v float64) float64 { return p.Y(v, pane.Top, pane.Bottom) }
 		clip(d, 0, pane.Top, g.Width, pane.Bottom-pane.Top)
 		for k, plot := range in.def.Plots {
-			if plot.Kind == PlotHistogram {
+			switch plot.Kind {
+			case PlotHistogram:
 				zero := py(0)
-				body := candleWidth(g.Time.Space())
 				for _, negative := range []bool{false, true} {
 					color := plot.Color
 					if negative && plot.NegativeColor != core.Color(0) {
@@ -76,25 +93,44 @@ func (c *Chart) drawIndicators(d *core.Drawing, g chartcore.Geometry, r Range, p
 					}
 					d.Fill()
 				}
-				continue
-			}
-			d.SetStrokeColor(plot.Color).SetLineWidth(1.3).BeginPath()
-			started := false
-			for i := r.From; i < r.To; i++ {
-				v := in.series.Value(i, k)
-				if !chartcore.Finite(v) {
-					started = false
-					continue
+			case PlotDot:
+				sz := plotDotSize(space, plot.LineWidth)
+				half := sz / 2
+				d.SetFillColor(plot.Color).BeginPath()
+				for i := r.From; i < r.To; i++ {
+					v := in.series.Value(i, k)
+					if !chartcore.Finite(v) {
+						continue
+					}
+					d.Rect(float32(g.Time.Center(i)-half), float32(py(v)-half), float32(sz), float32(sz))
 				}
-				x, y := float32(g.Time.Center(i)), float32(py(v))
-				if started {
-					d.LineTo(x, y)
-				} else {
-					d.MoveTo(x, y)
-					started = true
+				d.Fill()
+			default:
+				d.SetStrokeColor(plot.Color).SetLineWidth(float32(plotLineWidth(plot.LineWidth)))
+				if plot.Dashed {
+					d.SetLineDash(5, 3)
+				}
+				d.BeginPath()
+				started := false
+				for i := r.From; i < r.To; i++ {
+					v := in.series.Value(i, k)
+					if !chartcore.Finite(v) {
+						started = false
+						continue
+					}
+					x, y := float32(g.Time.Center(i)), float32(py(v))
+					if started {
+						d.LineTo(x, y)
+					} else {
+						d.MoveTo(x, y)
+						started = true
+					}
+				}
+				d.Stroke()
+				if plot.Dashed {
+					d.SetLineDash()
 				}
 			}
-			d.Stroke()
 		}
 		d.Restore()
 	}
@@ -155,6 +191,8 @@ func (c *Chart) cursorIndicators(pane PaneID, index, available int, width float6
 
 func (c *Chart) drawTailIndicators(d *core.Drawing, g chartcore.Geometry, r Range, tile tailRegion, price chartcore.PriceScale, volume float64, scales map[PaneID]chartcore.PriceScale) {
 	i := r.To - 1
+	space := g.Time.Space()
+	body := candleWidth(space)
 	for _, in := range c.indicators {
 		pane, ok := g.Bounds(string(in.pane))
 		if !ok {
@@ -169,7 +207,8 @@ func (c *Chart) drawTailIndicators(d *core.Drawing, g chartcore.Geometry, r Rang
 				continue
 			}
 			y := p.Y(v, pane.Top, pane.Bottom)
-			if plot.Kind == PlotHistogram {
+			switch plot.Kind {
+			case PlotHistogram:
 				if v == 0 {
 					continue
 				}
@@ -178,14 +217,25 @@ func (c *Chart) drawTailIndicators(d *core.Drawing, g chartcore.Geometry, r Rang
 				if v < 0 && plot.NegativeColor != 0 {
 					color = plot.NegativeColor
 				}
-				body := candleWidth(g.Time.Space())
 				d.SetFillColor(color)
 				fill(d, x-body/2, min(y, zero), body, max(y, zero)-min(y, zero))
-			} else if i > r.From {
-				prev := in.series.Value(i-1, k)
-				if chartcore.Finite(prev) {
-					d.SetStrokeColor(plot.Color).SetLineWidth(1.3)
-					line(d, g.Time.Center(i-1)-tile.left, p.Y(prev, pane.Top, pane.Bottom), x, y)
+			case PlotDot:
+				sz := plotDotSize(space, plot.LineWidth)
+				d.SetFillColor(plot.Color)
+				fill(d, x-sz/2, y-sz/2, sz, sz)
+			default:
+				if i > r.From {
+					prev := in.series.Value(i-1, k)
+					if chartcore.Finite(prev) {
+						d.SetStrokeColor(plot.Color).SetLineWidth(float32(plotLineWidth(plot.LineWidth)))
+						if plot.Dashed {
+							d.SetLineDash(5, 3)
+						}
+						line(d, g.Time.Center(i-1)-tile.left, p.Y(prev, pane.Top, pane.Bottom), x, y)
+						if plot.Dashed {
+							d.SetLineDash()
+						}
+					}
 				}
 			}
 		}

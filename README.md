@@ -8,8 +8,8 @@
 - MA5 / MA10 / MA20（支持显隐切换），红涨绿跌为默认配色，可通过 Theme 改为其他配色。
 - 十字光标和 OHLCV 提示、横向拖动、滚轮（可调灵敏度）与触摸捏合缩放、框选区间放大（按钮或 `Shift + 拖动`）、右轴手势缩放与双击复位、多窗格分割线拖拽改高度与折叠/最大化，以及返回最新行情。
 - 成批设置历史、更新当前 K 线、追加新 K 线。停在最新位置时自动跟随，查看历史时保持视窗。
-- 七种原生绘图：水平线、趋势线段、垂直线、矩形、射线、无限直线和斐波那契回撤线。按数据坐标编辑并保存。
-- Go 指标注册、MACD / EMA / BOLL / RSI / RSI-WILDER / KDJ，图上切换附图；独立 CSV 历史和实时管道输入。
+- 七种原生绘图：水平线、趋势线段、垂直线、矩形、射线、无限直线和斐波那契回撤线。按数据坐标编辑并保存；支持 K 线事件标记层（买卖箭头、点/方标、文本与同柱自动堆叠）及成交量自定义着色/空心柱回调。
+- Go 指标注册、参数化指标工厂与热更新，内置 13 个指标（MACD / EMA / BOLL / RSI / RSI-WILDER / KDJ / VOL-MA / SAR / OBV / CCI / WR / ATR / DMI），图上切换附图；独立 CSV 历史和实时管道输入。
 
 ## 运行示例
 
@@ -81,7 +81,7 @@ go run ./examples/workstation -csv /path/to/bars.csv -symbol SAMPLE -interval 1d
   - `复盘`（`-skin studio`）：左侧图标画线栏 + 右侧可折叠检视面板（行情与回放进度、主图形态与附图指标直选、画线管理与 `清空`）
   - `极客`（`-skin terminal`）：高密度网格 + 双层快捷键命令栏
 - **周期与视图控制**：演示模式支持在 `15分` / `1时` / `4时` / `日线` / `周线` 间切换（加载外部 `-csv` 或 `-live-stdin` 时锁定真实周期）；支持 `左移`、`前插`、`新K`、`回放`/`暂停`、`最新`、`−`/`+` 缩放、`均线` / `均价` 开关、`框选` 放大、`全屏`/`还原`、`重置Y`，以及 `实体`/`空心`/`OHLC`/`折线`/`分时` 主图形态与 `线性`/`对数`/`百分` 坐标轴切换。
-- **多窗格与指标**：默认挂载 MACD 与宿主自定义 7 周期高低中轨（`MID7`）；可通过 **附图** 按钮或 `-indicator` 安装/切换 `RSI`、`RSI-WILDER`（按钮显示 `RSI-W`）、`KDJ`、`EMA`、`BOLL`。`RSI` 保留旧滚动窗口口径，`RSI-WILDER` 为独立 Wilder 平滑版本；绘图所在窗格不会被隐式删除。
+- **多窗格与指标**：默认挂载 MACD 与宿主自定义 7 周期高低中轨（`MID7`）；可通过 **附图** 按钮或 `-indicator` 安装/切换 `RSI`、`RSI-WILDER`（按钮显示 `RSI-W`）、`KDJ`、`EMA`、`BOLL`、`OBV`、`CCI`、`WR`、`ATR`、`DMI`。`RSI` 保留旧滚动窗口口径，`RSI-WILDER` 为独立 Wilder 平滑版本；复盘（`studio`）检视面板与极客（`terminal`）命令栏还提供参数化均线预设（`5/10/20` / `5/20/60`）、`SAR` 叠加、`放量`（`VOL-MA` + 自定义量柱着色/空心）与 `信号`（神奇九转/突破标记）开关；绘图所在窗格不会被隐式删除。
 - **七种画线与持久化**：左侧/命令栏提供 **水平线**、**趋势线**、**垂直线**、**矩形**、**斐波那契**、**射线**、**直线**，悬停纯图标时底部状态栏显示中文提示；单击选中后可拖整线或端点，**保存** / **恢复** 读写数据锚点（指定 `-drawings` 可落盘跨重启还原）。
 - **常用快捷键**：`H`/`T`/`V`/`R`/`F`/`A`/`L` 切换画线工具、`Space` 播放/暂停回放、`1`–`4` 切换皮肤、`+`/`-` 缩放、`Esc` 取消当前工具/选择、`Del` 删除选中画线、`Home` 回到最新、方向键左右平移。
 
@@ -96,7 +96,7 @@ go run ./examples/workstation -csv history.csv -live-stdin -symbol SAMPLE -inter
 ```
 
 - 实时 CSV 可带同名的首行表头，后续每行一根，格式与历史相同；标准输入 EOF 后保留窗口。
-- `-style` 取 `candle`、`hollow`、`ohlc`、`line`、`area`；`-indicator` 取 `RSI`、`RSI-WILDER`、`KDJ`、`EMA`、`BOLL`；`-skin` 取 `obsidian`、`paper`、`studio`、`terminal`。
+- `-style` 取 `candle`、`hollow`、`ohlc`、`line`、`area`；`-indicator` 取 `RSI`、`RSI-WILDER`、`KDJ`、`EMA`、`BOLL`、`OBV`、`CCI`、`WR`、`ATR`、`DMI`；`-skin` 取 `obsidian`、`paper`、`studio`、`terminal`。
 
 ## Windows 实机压测
 

@@ -59,6 +59,7 @@ func (c *Chart) RemovePane(id PaneID) error {
 			if c.maximized == id {
 				c.maximized = ""
 			}
+			c.pruneMarkersForPane(id)
 			c.invalidate()
 			return nil
 		}

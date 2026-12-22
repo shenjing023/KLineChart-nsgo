@@ -127,3 +127,10 @@ Series、绘图 ID、形状和时间戳/值/窗格 ID。不持久化像素、数
 - **右侧 Y 轴手势缩放与复位**：拖拽任意窗格右轴区域可独立拉伸/压缩该窗格纵轴（成交量固定底边 `0`）；双击右轴（`<= 350 ms`、`<= 6 pt`）或调用 `ResetPaneScale(pane)` / `ResetAllPaneScales()` 恢复自动贴合，`PaneAutoScale(pane)` 查询状态。
 - **多窗格拖拽调高、折叠与最大化**：拖拽相邻窗格间隙可等和调整两者权重并受最小高度保护；提供 `PaneWeight` / `SetPaneWeight`、`PaneCollapsed` / `SetPaneCollapsed`（主图不可折叠）及 `MaximizedPane` / `SetMaximizedPane`（传 `""` 恢复），折叠或最大化期间保留全部指标缓存与画线。
 - **分时面积图、惰性均价线与框选放大**：`SetPriceStyle(PriceArea)` 启用分时面积图；`SetAveragePriceLineVisible(true)` 按当前时区自然日惰性计算分时 VWAP（关闭时释放缓冲、零分配）；`BeginBoxZoom()` / `CancelBoxZoom()` / `BoxZoomActive()` 或 `Shift + 拖动` 支持框选区间放大；`SetWheelZoomSensitivity(factor)` 调整滚轮灵敏度（默认 `1.0`，范围 `[0.25, 4.0]`）。
+
+## v0.4 参数化指标、成交量增强与 K 线标记
+
+- **参数化指标工厂与热更新**：提供 `NewMA(periods...)`、`NewEMA(periods...)`、`NewMACD(fast, slow, signal)`、`NewBOLL(period, mult)`、`NewRSI(periods...)`、`NewRSIWilder(periods...)`、`NewKDJ(period, kSmooth, dSmooth)`、`NewVOLMA(periods...)`、`NewSAR(step, maxStep)`、`NewOBV(maPeriod)`、`NewCCI(period)`、`NewWR(periods...)`、`NewATR(period)`、`NewDMI(period, adxPeriod)` 工厂函数（非法参数返回 `ErrIndicator`）。支持 `PlotDot` 点状绘图及 `IndicatorPlot.LineWidth` / `Dashed` 自定义样式；通过 `UpdateIndicator(def)` 可原地替换已注册指标的参数与计算器并自动重算，通过 `UnregisterIndicator(name)` 可注销未挂载指标。
+- **13 个默认内置指标**：初始化时自动注册 `EMA`、`MACD`、`BOLL`、`RSI`、`RSI-WILDER`、`KDJ`、`VOL-MA`（默认挂载 `VolumePane`）、`SAR`、`OBV`、`CCI`、`WR`、`ATR`、`DMI`（`MA` 为 `NewMA` 可选注册，原 `Store` 内置 `MA5/10/20` 与 `SetDefaultAveragesVisible` 保持不变）。
+- **成交量自定义着色与空心柱**：`SetVolumeStyleFunc(fn VolumeStyleFunc)` 允许按单根 K 线上下文（`VolumeBarContext`：索引、OHLCV、前一根成交量）返回自定义填充/描边颜色与空心模式（`VolumeBarStyle{Color, Hollow, StrokeWidth}`）；传 `nil` 恢复默认 3 色批量零开销快路径。
+- **K 线事件标记层（Bar Markers）**：提供 `SetMarkers(markers []BarMarker)`、`ClearMarkers()`、`Markers()`，支持 `MarkerAboveBar` / `MarkerBelowBar` / `MarkerInBar` 与 `MarkerArrowUp` / `MarkerArrowDown` / `MarkerCircle` / `MarkerSquare` / `MarkerText`，可独立挂载至 `PricePane`、`VolumePane` 或任意自定义附图窗格；单序列上限 `4096` 条，同时间戳同侧自动堆叠，复用现有 `drawings` 画布渲染（无标记时零额外节点，仅当可见末根存在标记时按需订阅 `tailRevision`）。`SetSeries` 自动清空标记，`RemovePane` 自动清理该窗格标记。

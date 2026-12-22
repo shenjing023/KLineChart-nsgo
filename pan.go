@@ -147,7 +147,10 @@ func (c *Chart) panLayer(id string) core.Node {
 				c.recordPriceAndVolume(d, g, r, tile.price, tile.volume, tile.panes)
 				c.slabTimeAxis(d, g, r)
 				c.drawing.revision.Get()
-				c.paintDrawings(d, coordinateFrame{g, tile.price, tile.volume, tile.panes})
+				frame := coordinateFrame{g, tile.price, tile.volume, tile.panes}
+				c.paintDrawings(d, frame)
+				c.markers.revision.Get()
+				c.paintMarkers(d, frame)
 			},
 		}},
 	}

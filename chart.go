@@ -106,6 +106,8 @@ type Chart struct {
 	boxZoomDrag                       *boxZoomDragState
 	boxZoomActive                     *core.Signal[bool]
 	boxZoomOverlay                    *core.Signal[boxZoomFrame]
+	volumeStyleFn                     VolumeStyleFunc
+	markers                           markerState
 	drawing                           drawingState
 	series                            Series
 	generation                        uint64
@@ -139,6 +141,7 @@ func New(cx *core.Scope, options Options) *Chart {
 	c.plotRevision = core.NewSignal(cx, uint64(0))
 	c.layoutRevision = core.NewSignal(cx, uint64(0))
 	c.dataRevision = core.NewSignal(cx, uint64(0))
+	c.markers.revision = core.NewSignal(cx, uint64(0))
 	c.drawing.revision = core.NewSignal(cx, uint64(0))
 	c.dividerGuide = core.NewSignal(cx, dividerGuideFrame{})
 	c.boxZoomActive = core.NewSignal(cx, false)
@@ -212,6 +215,7 @@ func (c *Chart) replaceData(meta Series, bars []Bar) error {
 		c.clearAllManualScales()
 		if changedSeries {
 			c.drawing.replace(nil)
+			c.markers.clear()
 		} else {
 			c.drawing.cancel()
 		}
@@ -582,10 +586,10 @@ func (c *Chart) View() core.Node {
 				core.Canvas{Style: canvasSize, TestID: id + "-plot", Label: c.options.Label, Draw: c.drawPlot},
 			}},
 			core.View{PointerEvents: core.PointerEventsNone, StyleFunc: func() core.Style {
-				c.revision.Get()
 				style := absolute
 				tile := tailRegion{}
 				if c.slide.Get() == nil {
+					c.revision.Get()
 					tile, _ = c.tailRegion(c.geometry(c.bounds))
 				}
 				style.Left, style.Width = core.Pt(core.Points(tile.left)), core.Pt(core.Points(tile.width))

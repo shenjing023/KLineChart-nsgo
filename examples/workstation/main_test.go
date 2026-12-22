@@ -84,7 +84,7 @@ func TestIndicatorSelectorMatchesLaunchOptionsIncludingWilder(t *testing.T) {
 			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 				return makeWorkstation(cx, demoBars(), demoDataID, "", hostOptions{indicator: start})
 			}, nsgotest.Size(1210, 870))
-			want := []string{"RSI", "RSI-WILDER", "KDJ", "EMA", "BOLL", ""}
+			want := []string{"RSI", "RSI-WILDER", "KDJ", "EMA", "BOLL", "OBV", "CCI", "WR", "ATR", "DMI", ""}
 			if start == "RSI-WILDER" {
 				want = append(want[2:], want[:2]...)
 			}

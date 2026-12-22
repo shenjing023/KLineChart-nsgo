@@ -132,4 +132,28 @@ func TestStudioInspectorDirectControlsAndTimeframes(t *testing.T) {
 		t.Fatalf("expected restored multi-pane, got %q", st)
 	}
 	app.Press("id:reset-y")
+
+	// v0.4 controls in Studio inspector: new extra indicators, MA preset, SAR, volume enhance, markers.
+	app.Press("id:ind-DMI")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "附图指标: DMI") {
+		t.Fatalf("expected DMI indicator, got %q", st)
+	}
+	app.Press("id:ma-preset")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "均线预设: MA5/10/20/60/120") {
+		t.Fatalf("expected extended MA preset, got %q", st)
+	}
+	app.Press("id:ma-preset")
+	app.Press("id:sar-toggle")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "已叠加 SAR 抛物转向") {
+		t.Fatalf("expected SAR enabled, got %q", st)
+	}
+	app.Press("id:vol-enhance")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "已开启均量线与倍量/空心阳量") {
+		t.Fatalf("expected volume enhance enabled, got %q", st)
+	}
+	app.Press("id:markers-toggle")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "已开启九转与信号标记") {
+		t.Fatalf("expected markers enabled, got %q", st)
+	}
+	app.Press("id:markers-toggle")
 }

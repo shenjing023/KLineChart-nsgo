@@ -205,11 +205,32 @@ func (c *Chart) drawOverlays(d *core.Drawing, size core.Size) {
 		return
 	}
 	c.drawing.revision.Get()
-	if len(c.drawing.items) == 0 && c.drawing.start == nil {
+	c.markers.revision.Get()
+	hasDrawings := len(c.drawing.items) > 0 || c.drawing.start != nil
+	hasMarkers := len(c.markers.items) > 0 && c.data.Len() > 0
+	if !hasDrawings && !hasMarkers {
 		return
 	}
 	c.revision.Get()
-	c.paintDrawings(d, c.coordinateFrameFor(size))
+	f := c.coordinateFrameFor(size)
+	if hasDrawings {
+		c.paintDrawings(d, f)
+	}
+	if hasMarkers {
+		c.appearance.Get()
+		r := f.geometry.Time.Visible()
+		if r.From < r.To {
+			// Only subscribe to tailRevision when a visible marker sits on the latest bar,
+			// keeping steady-state 10 Hz updates off the overlay canvas otherwise.
+			if r.To == c.data.Len() {
+				lastTS := c.data.Bar(c.data.Len() - 1).Timestamp
+				if hasMarkerAt(c.markers.items, lastTS) {
+					c.tailRevision.Get()
+				}
+			}
+			c.paintMarkers(d, f)
+		}
+	}
 }
 func (c *Chart) paintDrawings(d *core.Drawing, f coordinateFrame) {
 	s := &c.drawing

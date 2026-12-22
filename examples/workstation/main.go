@@ -18,7 +18,7 @@ import (
 )
 
 // The launch option and on-chart selector use the same indicator order.
-var extraIndicators = [...]string{"", "RSI", "RSI-WILDER", "KDJ", "EMA", "BOLL"}
+var extraIndicators = [...]string{"", "RSI", "RSI-WILDER", "KDJ", "EMA", "BOLL", "OBV", "CCI", "WR", "ATR", "DMI"}
 
 type tfSpec struct {
 	id, label string
@@ -153,6 +153,10 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 	inspectorOpen := core.NewSignal(cx, true)
 	maVisible := core.NewSignal(cx, c.DefaultAveragesVisible())
 	vwapVisible := core.NewSignal(cx, c.AveragePriceLineVisible())
+	maPresetExt := core.NewSignal(cx, false)
+	sarEnabled := core.NewSignal(cx, false)
+	volEnhanced := core.NewSignal(cx, false)
+	markersEnabled := core.NewSignal(cx, false)
 	extraInd := core.NewSignal(cx, o.indicator)
 	replaying := core.NewSignal(cx, false)
 	activeTool := core.NewSignal(cx, chart.DrawingKind(""))
@@ -195,6 +199,9 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 		},
 	}))
 	setup(c.AddIndicator("midpoint-host", "MID7", "trend"))
+	maExtDef, maExtErr := chart.NewMA(5, 10, 20, 60, 120)
+	setup(maExtErr)
+	setup(c.RegisterIndicator("MA-EXT", maExtDef))
 
 	curBars := bars
 	head, end := len(curBars)/4, max(1, len(curBars)*4/5)
@@ -391,6 +398,7 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 			epoch = newEpoch
 			meta = nextMeta
 			activeTool.Set("")
+			markersEnabled.Set(false)
 			timeframeSig.Set(tf)
 			syncLatestFromSlice(curBars[head:end])
 			loadedCount.Set(end - head)
@@ -534,6 +542,153 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 		} else {
 			status.Set("所有窗格均为自动 Y 轴")
 		}
+	}
+	toggleMAPreset := func() {
+		next := !maPresetExt.Get()
+		cx.Batch(func() {
+			if next {
+				c.SetDefaultAveragesVisible(false)
+				maVisible.Set(false)
+				if err := c.AddIndicator("ma-ext", "MA-EXT", chart.PricePane); err != nil {
+					notify("", err)
+					return
+				}
+				maPresetExt.Set(true)
+				status.Set("均线预设: MA5/10/20/60/120")
+			} else {
+				c.RemoveIndicator("ma-ext")
+				c.SetDefaultAveragesVisible(true)
+				maVisible.Set(true)
+				maPresetExt.Set(false)
+				status.Set("均线预设: MA5/10/20")
+			}
+		})
+	}
+	toggleSAR := func() {
+		next := !sarEnabled.Get()
+		cx.Batch(func() {
+			if next {
+				if err := c.AddIndicator("sar-overlay", "SAR", chart.PricePane); err != nil {
+					notify("", err)
+					return
+				}
+				sarEnabled.Set(true)
+				status.Set("已叠加 SAR 抛物转向")
+			} else {
+				c.RemoveIndicator("sar-overlay")
+				sarEnabled.Set(false)
+				status.Set("已关闭 SAR 抛物转向")
+			}
+		})
+	}
+	toggleVolEnhance := func() {
+		next := !volEnhanced.Get()
+		cx.Batch(func() {
+			if next {
+				if err := c.AddIndicator("vol-ma", "VOL-MA", chart.VolumePane); err != nil {
+					notify("", err)
+					return
+				}
+				c.SetVolumeStyleFunc(func(ctx chart.VolumeBarContext) chart.VolumeBarStyle {
+					if ctx.HasPrev && ctx.Bar.Volume >= 1.8*ctx.Prev.Volume {
+						return chart.VolumeBarStyle{Color: core.RGBA(0xf59e0b, 0.9)}
+					}
+					if ctx.Bar.Close > ctx.Bar.Open {
+						return chart.VolumeBarStyle{Hollow: true}
+					}
+					return chart.VolumeBarStyle{}
+				})
+				volEnhanced.Set(true)
+				status.Set("已开启均量线与倍量/空心阳量")
+			} else {
+				c.RemoveIndicator("vol-ma")
+				c.SetVolumeStyleFunc(nil)
+				volEnhanced.Set(false)
+				status.Set("已关闭均量增强")
+			}
+		})
+	}
+	buildDemoMarkers := func(sl []chart.Bar) []chart.BarMarker {
+		var out []chart.BarMarker
+		upRun, dnRun := 0, 0
+		for i := 4; i < len(sl); i++ {
+			b := sl[i]
+			if b.Close > sl[i-4].Close {
+				upRun++
+				dnRun = 0
+				if upRun <= 9 {
+					out = append(out, chart.BarMarker{
+						Timestamp: b.Timestamp,
+						Position:  chart.MarkerAboveBar,
+						Shape:     chart.MarkerText,
+						Text:      fmt.Sprintf("%d", upRun),
+						Color:     core.RGBA(0xf47578, 1),
+					})
+				}
+				if upRun == 9 {
+					out = append(out, chart.BarMarker{
+						Timestamp: b.Timestamp,
+						Position:  chart.MarkerAboveBar,
+						Shape:     chart.MarkerArrowDown,
+						Text:      "顶",
+						Color:     core.RGBA(0xf47578, 1),
+					})
+					upRun = 0
+				}
+			} else if b.Close < sl[i-4].Close {
+				dnRun++
+				upRun = 0
+				if dnRun <= 9 {
+					out = append(out, chart.BarMarker{
+						Timestamp: b.Timestamp,
+						Position:  chart.MarkerBelowBar,
+						Shape:     chart.MarkerText,
+						Text:      fmt.Sprintf("%d", dnRun),
+						Color:     core.RGBA(0x38bc95, 1),
+					})
+				}
+				if dnRun == 9 {
+					out = append(out, chart.BarMarker{
+						Timestamp: b.Timestamp,
+						Position:  chart.MarkerBelowBar,
+						Shape:     chart.MarkerArrowUp,
+						Text:      "底",
+						Color:     core.RGBA(0x38bc95, 1),
+					})
+					dnRun = 0
+				}
+			} else {
+				upRun, dnRun = 0, 0
+			}
+		}
+		if len(sl) > 12 {
+			b := sl[len(sl)-6]
+			out = append(out, chart.BarMarker{
+				Timestamp: b.Timestamp,
+				Position:  chart.MarkerBelowBar,
+				Shape:     chart.MarkerArrowUp,
+				Text:      "突破",
+				Color:     core.RGBA(0xf59e0b, 1),
+			})
+		}
+		return out
+	}
+	toggleMarkers := func() {
+		next := !markersEnabled.Get()
+		cx.Batch(func() {
+			if next {
+				if err := c.SetMarkers(buildDemoMarkers(curBars[head:end])); err != nil {
+					notify("", err)
+					return
+				}
+				markersEnabled.Set(true)
+				status.Set("已开启九转与信号标记")
+			} else {
+				c.ClearMarkers()
+				markersEnabled.Set(false)
+				status.Set("已清除信号标记")
+			}
+		})
 	}
 	isToolActive := func(kind chart.DrawingKind) bool {
 		if activeTool.Get() != kind {
@@ -752,6 +907,37 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 				id: "reset-y", label: "重置Y", w: 40, h: 26, variant: v, skin: s,
 				active:  func() bool { return !c.PaneAutoScale(chart.PricePane) || !c.PaneAutoScale(chart.VolumePane) },
 				onClick: resetYScales,
+			}),
+		}
+	}
+
+	v04Group := func(sc *core.Scope, s skinSpec, v btnVariant) []core.Node {
+		return []core.Node{
+			flatButton(sc, btnOpts{
+				id: "ma-preset", w: 54, h: 26, variant: v, skin: s,
+				active: func() bool { return maPresetExt.Get() },
+				labelFunc: func() string {
+					if maPresetExt.Get() {
+						return "5均线"
+					}
+					return "均线组"
+				},
+				onClick: toggleMAPreset,
+			}),
+			flatButton(sc, btnOpts{
+				id: "sar-toggle", label: "SAR", w: 40, h: 26, variant: v, skin: s,
+				active:  func() bool { return sarEnabled.Get() },
+				onClick: toggleSAR,
+			}),
+			flatButton(sc, btnOpts{
+				id: "vol-enhance", label: "均量", w: 40, h: 26, variant: v, skin: s,
+				active:  func() bool { return volEnhanced.Get() },
+				onClick: toggleVolEnhance,
+			}),
+			flatButton(sc, btnOpts{
+				id: "markers-toggle", label: "标记", w: 40, h: 26, variant: v, skin: s,
+				active:  func() bool { return markersEnabled.Get() },
+				onClick: toggleMarkers,
 			}),
 		}
 	}
@@ -1095,6 +1281,8 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 						row2 = append(row2, toolbarSep(26, s.border))
 						row2 = append(row2, viewGroup(sc, s, btnCard)...)
 						row2 = append(row2, toolbarSep(26, s.border))
+						row2 = append(row2, v04Group(sc, s, btnCard)...)
+						row2 = append(row2, toolbarSep(26, s.border))
 						row2 = append(row2, persistGroup(sc, s, btnCard)...)
 						children = append(children,
 							core.View{
@@ -1282,6 +1470,10 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 						Style:    core.Style{Direction: core.Row, Gap: 4, Wrap: core.Wrap},
 						Children: viewGroup(sc, s, btnCard),
 					}
+					v04Row := core.View{
+						Style:    core.Style{Direction: core.Row, Gap: 4, Wrap: core.Wrap},
+						Children: v04Group(sc, s, btnCard),
+					}
 					indRow := core.View{
 						Style:    core.Style{Direction: core.Row, Gap: 4, Wrap: core.Wrap},
 						Children: indGrid,
@@ -1341,7 +1533,7 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 										Style: core.Style{Width: core.Pct(100), Padding: core.All(10), Gap: 10},
 										Children: []core.Node{
 											cardBox(s, "行情与回放", []core.Node{summary, playbackRow}),
-											cardBox(s, "视图与指标", []core.Node{styleBar, scaleBar, quickViewRow, indRow}),
+											cardBox(s, "视图与指标", []core.Node{styleBar, scaleBar, quickViewRow, v04Row, indRow}),
 											cardBox(s, "画线管理", []core.Node{persistRow, drawingList}),
 										},
 									},
