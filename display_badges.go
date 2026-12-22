@@ -14,6 +14,10 @@ type displayBadge struct {
 	paint badgePaint
 }
 
+type badgeGeom struct {
+	x, y, width, height float64
+}
+
 type badgePaint struct {
 	label         string
 	width, height float64
@@ -38,6 +42,9 @@ func (c *Chart) displayFrame() coordinateFrame {
 // SetCursorAxisBadgesVisible toggles cursor value and time labels. The
 // marker is independent from the existing crosshair and OHLCV tooltip.
 func (c *Chart) SetCursorAxisBadgesVisible(visible bool) { c.cursorBadges.Set(visible) }
+
+// CursorAxisBadgesVisible reports whether cursor axis labels are enabled.
+func (c *Chart) CursorAxisBadgesVisible() bool { return c.cursorBadges.Get() }
 
 func (c *Chart) makeCursorValueBadge() displayBadge {
 	if !c.cursorBadges.Get() {
@@ -110,16 +117,20 @@ func (c *Chart) makeCursorTimeBadge() displayBadge {
 		badgePaint{c.date(f.content.bar.Timestamp, format), w, h, c.theme.Text, c.theme.Tooltip}}
 }
 
-// Each badge has separate text/geometry state: a position-only change is
-// a native transform and never re-records the retained Canvas.
+// Each badge separates geometry from paint: a position-only change is a native
+// transform without re-recording Draw, and a text-only change skips StyleFunc.
 func (c *Chart) badgeLayer(id string, b *core.Memo[displayBadge]) core.Node {
+	geom := core.NewMemo(c.scope, func() badgeGeom {
+		v := b.Get()
+		return badgeGeom{v.x, v.y, v.paint.width, v.paint.height}
+	})
 	paint := core.NewMemo(c.scope, func() badgePaint { return b.Get().paint })
 	return core.Canvas{
 		TestID: id,
 		StyleFunc: func() core.Style {
-			v := b.Get()
+			v := geom.Get()
 			return core.Style{PointerEvents: core.PointerEventsNone, Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0),
-				Width: core.Pt(core.Points(v.paint.width)), Height: core.Pt(core.Points(v.paint.height)),
+				Width: core.Pt(core.Points(v.width)), Height: core.Pt(core.Points(v.height)),
 				Transform: core.Transform{TranslateX: core.Points(v.x), TranslateY: core.Points(v.y)}}
 		},
 		Draw: func(d *core.Drawing, _ core.Size) {

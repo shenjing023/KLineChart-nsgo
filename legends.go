@@ -30,6 +30,9 @@ type legendPaint struct {
 	bg            core.Color
 	rows          [2]legendRow
 }
+type legendGeom struct {
+	y, width, height float64
+}
 type legendDisplay struct {
 	y     float64
 	paint legendPaint
@@ -39,18 +42,13 @@ type legendDisplay struct {
 // indicator readout with bounded per-pane values. The OHLC tooltip remains.
 func (c *Chart) SetPaneLegendsVisible(visible bool) { c.legendsEnabled.Set(visible) }
 
+// PaneLegendsVisible reports whether dynamic per-pane value legends are shown.
+func (c *Chart) PaneLegendsVisible() bool { return c.paneLegendsVisible() }
+
 func (c *Chart) makeLegend(slot int, g chartcore.Geometry) legendDisplay {
-	c.appearance.Get()
-	c.plotRevision.Get()
-	i := c.legendIndex.Get()
-	n := c.data.Len()
-	if i < 0 || i >= n || g.Width < 26 {
+	if g.Width < 26 {
 		return legendDisplay{}
 	}
-	if i == n-1 {
-		c.dataRevision.Get()
-	}
-
 	pane := PricePane
 	if slot == 1 {
 		pane = VolumePane
@@ -66,8 +64,19 @@ func (c *Chart) makeLegend(slot int, g chartcore.Geometry) legendDisplay {
 		return legendDisplay{}
 	}
 
+	c.appearance.Get()
+	c.plotRevision.Get()
+	i := c.legendIndex.Get()
+	n := c.data.Len()
+	if i < 0 || i >= n {
+		return legendDisplay{}
+	}
+	if i == n-1 {
+		c.dataRevision.Get()
+	}
+
 	t := c.theme
-	out := legendDisplay{bounds.Top + 1, legendPaint{width: min(g.Width, 760), height: legendRowHeight, bg: t.Background}}
+	out := legendDisplay{bounds.Top + 1, legendPaint{height: legendRowHeight, bg: t.Background}}
 	first, second := &out.paint.rows[0], &out.paint.rows[1]
 	row := first
 	bar := c.data.Bar(i)
@@ -139,39 +148,81 @@ func (c *Chart) makeLegend(slot int, g chartcore.Geometry) legendDisplay {
 	if pane == PricePane && second.count == 0 {
 		out.paint.height = legendRowHeight
 	}
+	// Pick a stable width cap per pane configuration so text updates do not
+	// resize the canvas or re-trigger StyleFunc while minimizing raster area.
+	maxW := 340.0
+	switch pane {
+	case PricePane:
+		maxW = 380.0
+		if first.count > 5 || second.count > 3 {
+			maxW = 760.0
+		}
+	case VolumePane:
+		maxW = 120.0
+		if first.count > 1 {
+			maxW = 440.0
+		}
+		if first.count > 5 {
+			maxW = 760.0
+		}
+	default:
+		if first.count > 4 {
+			maxW = 760.0
+		}
+	}
+	out.paint.width = min(g.Width, maxW)
 	return out
 }
 
 func (c *Chart) legendLayer(id string) core.Node {
-	children := make([]core.Node, 0, 10)
-	for slot := range 10 {
-		name := strconv.Itoa(slot - 2)
-		if slot == 0 {
-			name = "price"
-		} else if slot == 1 {
-			name = "volume"
+	absolute := core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Width: core.Pct(100), Height: core.Pct(100)}
+	slotCount := core.NewMemo(c.scope, func() int {
+		if !c.legendsEnabled.Get() {
+			return 0
 		}
-		m := core.NewMemo(c.scope, func() legendDisplay {
-			if !c.legendsEnabled.Get() {
-				return legendDisplay{}
+		c.plotRevision.Get()
+		g := c.geometry(c.bounds)
+		if g.Width <= 0 {
+			return 0
+		}
+		return len(g.Extra) + 2
+	})
+	return core.Dynamic(func(sc *core.Scope) core.Node {
+		count := slotCount.Get()
+		if count == 0 {
+			return nil
+		}
+		children := make([]core.Node, 0, count)
+		for slot := range count {
+			s := slot
+			name := strconv.Itoa(s - 2)
+			if s == 0 {
+				name = "price"
+			} else if s == 1 {
+				name = "volume"
 			}
-			g := c.displayFrame().geometry
-			// The retained strip has extra guard columns; use the real plot width.
-			g.Width = c.window.Width()
-			return c.makeLegend(slot, g)
-		})
-		paint := core.NewMemo(c.scope, func() legendPaint { return m.Get().paint })
-		children = append(children, core.Canvas{TestID: id + "-" + name,
-			StyleFunc: func() core.Style {
+			m := core.NewMemo(sc, func() legendDisplay {
+				c.plotRevision.Get()
+				g := c.geometry(c.bounds)
+				return c.makeLegend(s, g)
+			})
+			geom := core.NewMemo(sc, func() legendGeom {
 				d := m.Get()
-				return core.Style{PointerEvents: core.PointerEventsNone, Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0),
-					Width: core.Pt(core.Points(d.paint.width)), Height: core.Pt(core.Points(d.paint.height)),
-					Transform: core.Transform{TranslateY: core.Points(d.y)}}
-			},
-			Draw: func(d *core.Drawing, _ core.Size) { drawLegend(d, paint.Get()) },
-		})
-	}
-	return core.View{PointerEvents: core.PointerEventsNone, Style: core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Width: core.Pct(100), Height: core.Pct(100)}, Children: children}
+				return legendGeom{d.y, d.paint.width, d.paint.height}
+			})
+			paint := core.NewMemo(sc, func() legendPaint { return m.Get().paint })
+			children = append(children, core.Canvas{TestID: id + "-" + name,
+				StyleFunc: func() core.Style {
+					d := geom.Get()
+					return core.Style{PointerEvents: core.PointerEventsNone, Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0),
+						Width: core.Pt(core.Points(d.width)), Height: core.Pt(core.Points(d.height)),
+						Transform: core.Transform{TranslateY: core.Points(d.y)}}
+				},
+				Draw: func(d *core.Drawing, _ core.Size) { drawLegend(d, paint.Get()) },
+			})
+		}
+		return core.View{PointerEvents: core.PointerEventsNone, Style: absolute, Children: children}
+	})
 }
 
 func drawLegend(d *core.Drawing, p legendPaint) {
@@ -181,29 +232,45 @@ func drawLegend(d *core.Drawing, p legendPaint) {
 	clip(d, 0, 0, p.width, p.height)
 	d.SetTextAlign(core.TextAlignStart).SetTextBaseline(core.BaselineMiddle)
 	for y, row := range p.rows {
+		if row.count == 0 {
+			continue
+		}
+		var xs [len(row.tokens)]float64
+		var drawn int
+		ellipsis := false
 		x, top := 7.0, float64(y)*legendRowHeight
+		endX := x
 		for i, seg := range row.tokens[:row.count] {
 			w := float64(d.MeasureText(seg.text, smallFont))
 			if x+w+6 > p.width {
 				if i == 0 && p.width > 28 {
-					// A long title cannot leak into the axis gutter.
-					d.SetFillColor(p.bg)
-					fill(d, x-2, top, p.width-x, legendRowHeight)
-					d.SetFillColor(seg.ink)
-					text(d, seg.text, x, top+legendRowHeight/2)
+					xs[0] = x
+					drawn = 1
+					endX = p.width
 				} else if x+13 <= p.width {
-					d.SetFillColor(p.bg)
-					fill(d, x-2, top, 14, legendRowHeight)
-					d.SetFillColor(seg.ink)
-					text(d, "…", x, top+legendRowHeight/2)
+					ellipsis = true
+					endX = x + 12
 				}
 				break
 			}
-			d.SetFillColor(p.bg)
-			fill(d, x-2, top, w+7, legendRowHeight)
-			d.SetFillColor(seg.ink)
-			text(d, seg.text, x, top+legendRowHeight/2)
+			xs[i] = x
+			drawn = i + 1
+			endX = x + w + 5
 			x += w + 9
+		}
+		if drawn == 0 && !ellipsis {
+			continue
+		}
+		d.SetFillColor(p.bg)
+		fill(d, 5, top, endX-5, legendRowHeight)
+		midY := top + legendRowHeight/2
+		for i := range drawn {
+			d.SetFillColor(row.tokens[i].ink)
+			text(d, row.tokens[i].text, xs[i], midY)
+		}
+		if ellipsis {
+			d.SetFillColor(row.tokens[drawn].ink)
+			text(d, "…", x, midY)
 		}
 	}
 	d.Restore()

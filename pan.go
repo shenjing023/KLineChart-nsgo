@@ -53,7 +53,7 @@ func (c *Chart) pointerPan(delta float64) {
 	current := g.Time.Visible()
 	// Keep a hard bound for the transient raster at high DPI. The normal
 	// vector playback path is always correct beyond this budget.
-	const guard = 256.0
+	const guard = 200.0
 	const maxSlabPixels = 8_000_000
 	scale := max(1, float64(c.env.PixelRatio()))
 	area := (g.Width + 2*guard) * float64(c.bounds.Height) * scale * scale

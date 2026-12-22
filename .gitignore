@@ -42,6 +42,7 @@ klinechart-workstation.exe
 # 本地压测数据与原始 JSON 输出（结论已合并至 docs/PERFORMANCE.md）
 bench_100k.csv
 winbench-run-*.json
+winbench-*-run-*.json
 winbench-report.md
 
 # 运行时画线保存临时文件与性能剖析文件
@@ -54,3 +55,5 @@ winbench-report.md
 Thumbs.db
 .vscode/
 .idea/
+
+Microsoft/

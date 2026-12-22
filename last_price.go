@@ -69,18 +69,26 @@ func (c *Chart) makeLastPriceBadge() displayBadge {
 	return p
 }
 
+type lastPriceGeom struct {
+	y, width float64
+}
+
 func (c *Chart) lastPriceLayer(id string) core.Node {
 	const strip = 3.0
+	geom := core.NewMemo(c.scope, func() lastPriceGeom {
+		f := c.lastPrice.Get()
+		return lastPriceGeom{f.y, f.ink.width}
+	})
 	ink := core.NewMemo(c.scope, func() lastPriceInk { return c.lastPrice.Get().ink })
 	return core.Canvas{TestID: id,
 		StyleFunc: func() core.Style {
-			f := c.lastPrice.Get()
+			f := geom.Get()
 			height := core.Points(0)
-			if f.ink.width > 0 {
+			if f.width > 0 {
 				height = strip
 			}
 			return core.Style{PointerEvents: core.PointerEventsNone, Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0),
-				Width: core.Pt(core.Points(f.ink.width)), Height: core.Pt(height),
+				Width: core.Pt(core.Points(f.width)), Height: core.Pt(height),
 				Transform: core.Transform{TranslateY: core.Points(f.y - strip/2)}}
 		},
 		Draw: func(d *core.Drawing, _ core.Size) {

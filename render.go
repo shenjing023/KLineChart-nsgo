@@ -29,11 +29,12 @@ func (c *Chart) price(p float64) string {
 	return strconv.FormatFloat(p, 'f', c.precision, 64)
 }
 func briefVolume(v float64) string {
+	abs := math.Abs(v)
 	for _, unit := range [...]struct {
 		value  float64
 		suffix string
 	}{{1e12, "T"}, {1e9, "B"}, {1e6, "M"}, {1e3, "K"}} {
-		if v >= unit.value && v < 1e15 {
+		if abs >= unit.value && abs < 1e15 {
 			return strconv.FormatFloat(v/unit.value, 'f', 1, 64) + unit.suffix
 		}
 	}
@@ -262,7 +263,8 @@ func (c *Chart) drawTail(d *core.Drawing, size core.Size) {
 	}
 	c.revision.Get()
 	c.tailRevision.Get()
-	g := c.geometry(c.bounds)
+	f := c.displayFrame()
+	g := f.geometry
 	tile, ok := c.tailRegion(g)
 	if !ok || size.Width <= 0 {
 		return
@@ -270,7 +272,7 @@ func (c *Chart) drawTail(d *core.Drawing, size core.Size) {
 
 	r := g.Time.Visible()
 	last := r.To - 1
-	limits, volume, scales := c.paneScales(g, r)
+	limits, volume, scales := f.price, f.volume, f.scales
 	py := func(value float64) float64 { return limits.Y(value, g.PriceTop, g.PriceBottom) }
 	colors := [3]core.Color{c.theme.Rising, c.theme.Falling, c.theme.Unchanged}
 	body := candleWidth(g.Time.Space())

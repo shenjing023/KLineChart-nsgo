@@ -157,10 +157,13 @@ func New(cx *core.Scope, options Options) *Chart {
 func (c *Chart) dataChanged() { c.dataRevision.Update(func(n uint64) uint64 { return n + 1 }) }
 
 func (c *Chart) invalidateFrame() { c.revision.Update(func(n uint64) uint64 { return n + 1 }) }
+
 func (c *Chart) invalidate() {
-	c.slide.Set(nil)
-	c.plotRevision.Update(func(n uint64) uint64 { return n + 1 })
-	c.invalidateFrame()
+	c.scope.Batch(func() {
+		c.slide.Set(nil)
+		c.plotRevision.Update(func(n uint64) uint64 { return n + 1 })
+		c.invalidateFrame()
+	})
 }
 
 // SetData atomically replaces history, clears the cursor and follows the
@@ -222,16 +225,19 @@ func (c *Chart) UpdateBar(b Bar) error {
 	before := c.window.Projection(c.window.Width())
 	r := before.Visible()
 	n := c.data.Len()
+	var patchGeo chartcore.Geometry
 	var limits chartcore.PriceScale
 	var volume float64
 	var scales map[PaneID]chartcore.PriceScale
 	var patchTail bool
-	if n > 0 && r.To == n && b.Timestamp == c.data.Bar(n-1).Timestamp && b != c.data.Bar(n-1) {
+	if c.slide.Get() == nil && n > 0 && r.To == n && b.Timestamp == c.data.Bar(n-1).Timestamp && b != c.data.Bar(n-1) {
 		// Same-period ticks that don't change either axis can repaint only
 		// the narrow retained Canvas for the newest bar and its MA edge.
-		_, patchTail = tailRegionFor(c.geometry(c.bounds), n)
-		if patchTail {
-			limits, volume, scales = c.paneScales(c.geometry(c.bounds), r)
+		f := c.baseDisplay.Get()
+		if _, ok := tailRegionFor(f.geometry, n); ok {
+			patchTail = true
+			patchGeo = f.geometry
+			limits, volume, scales = f.price, f.volume, f.scales
 		}
 	}
 	changed, appended, err := c.data.Update(b)
@@ -244,10 +250,12 @@ func (c *Chart) UpdateBar(b Bar) error {
 	if appended {
 		c.window.Append()
 	}
-	c.dataChanged()
 	after := c.window.Projection(c.window.Width())
 	if tile := c.slide.Get(); tile != nil && (appended && c.window.Following() || tile.geometry.Time.Visible().To >= c.data.Len()-1) {
-		c.invalidate()
+		c.scope.Batch(func() {
+			c.dataChanged()
+			c.invalidate()
+		})
 		return nil
 	}
 	// A tick outside the displayed interval cannot change candle geometry,
@@ -255,16 +263,23 @@ func (c *Chart) UpdateBar(b Bar) error {
 	// frame if appending also left the viewport unchanged.
 	if r.From < r.To && r == after.Visible() && c.data.Len()-1 >= r.To &&
 		before.Center(r.From) == after.Center(r.From) {
+		c.dataChanged()
 		return nil
 	}
 	if patchTail {
-		nextLimits, nextVolume, nextScales := c.paneScales(c.geometry(c.bounds), r)
+		nextLimits, nextVolume, nextScales := c.paneScales(patchGeo, r)
 		if nextLimits == limits && nextVolume == volume && maps.Equal(nextScales, scales) {
-			c.tailRevision.Update(func(version uint64) uint64 { return version + 1 })
+			c.scope.Batch(func() {
+				c.dataChanged()
+				c.tailRevision.Update(func(version uint64) uint64 { return version + 1 })
+			})
 			return nil
 		}
 	}
-	c.invalidate()
+	c.scope.Batch(func() {
+		c.dataChanged()
+		c.invalidate()
+	})
 	return nil
 }
 
@@ -394,38 +409,40 @@ func (c *Chart) View() core.Node {
 		},
 		PanActivation: core.PanActivation{ActiveOffsetX: 6, ActiveOffsetY: 6},
 		OnPan: func(e core.PanEvent) {
-			if e.Phase == core.GestureBegan {
-				panLast = 0
-				requestedDuringPan = false
-				// GTK can report drag-end before the click recognizer
-				// sees the same release. Only a new down re-arms press.
-				suppressPanPress = true
-				hide()
-			}
-			if c.dragDrawing(e) {
-				return
-			}
-			x := float64(e.Translation.X)
-			if e.Phase == core.GestureCancelled {
-				c.finishPan()
-				return
-			}
-			delta := (panLast - x) / c.window.Space()
-			panLast = x
-			if e.Phase == core.GestureEnded {
-				if c.window.Pan(delta) {
-					c.invalidate()
-				} else {
-					c.finishPan()
+			c.scope.Batch(func() {
+				if e.Phase == core.GestureBegan {
+					panLast = 0
+					requestedDuringPan = false
+					// GTK can report drag-end before the click recognizer
+					// sees the same release. Only a new down re-arms press.
+					suppressPanPress = true
+					hide()
 				}
-			} else {
-				c.pointerPan(delta)
-			}
-			// Check deliberate older motion even when the range is already
-			// clamped at the first bar and its numerical delta is zero.
-			if delta < 0 && !requestedDuringPan {
-				requestedDuringPan = c.requestHistory(true)
-			}
+				if c.dragDrawing(e) {
+					return
+				}
+				x := float64(e.Translation.X)
+				if e.Phase == core.GestureCancelled {
+					c.finishPan()
+					return
+				}
+				delta := (panLast - x) / c.window.Space()
+				panLast = x
+				if e.Phase == core.GestureEnded {
+					if c.window.Pan(delta) {
+						c.invalidate()
+					} else {
+						c.finishPan()
+					}
+				} else {
+					c.pointerPan(delta)
+				}
+				// Check deliberate older motion even when the range is already
+				// clamped at the first bar and its numerical delta is zero.
+				if delta < 0 && !requestedDuringPan {
+					requestedDuringPan = c.requestHistory(true)
+				}
+			})
 		},
 		OnPinch: func(e core.GestureEvent) {
 			if e.Phase == core.GestureBegan || pinchSpace == 0 {
@@ -480,8 +497,15 @@ func (c *Chart) View() core.Node {
 				core.Canvas{Style: canvasSize, TestID: id + "-tail", Draw: c.drawTail},
 			}},
 			c.panLayer(id + "-pan"),
-			c.lastPriceLayer(id + "-last-price"),
-			c.badgeLayer(id+"-last-price-value", c.lastPriceBadge),
+			core.Dynamic(func(_ *core.Scope) core.Node {
+				if !c.lastPriceEnabled.Get() {
+					return nil
+				}
+				return core.View{PointerEvents: core.PointerEventsNone, Style: absolute, Children: []core.Node{
+					c.lastPriceLayer(id + "-last-price"),
+					c.badgeLayer(id+"-last-price-value", c.lastPriceBadge),
+				}}
+			}),
 			c.legendLayer(id + "-legends"),
 			core.View{PointerEvents: core.PointerEventsNone, Style: absolute, Children: []core.Node{
 				core.Canvas{Style: canvasSize, TestID: id + "-drawings", Draw: c.drawOverlays},
@@ -489,9 +513,21 @@ func (c *Chart) View() core.Node {
 			c.cursorLayer(id+"-crosshair-x", cursorVertical),
 			c.cursorLayer(id+"-crosshair-y", cursorHorizontal),
 			c.cursorLayer(id+"-cursor", cursorTooltip),
-			c.cursorLayer(id+"-cursor-indicators", cursorIndicatorReadout),
-			c.badgeLayer(id+"-cursor-price", c.cursorValueBadge),
-			c.badgeLayer(id+"-cursor-time", c.cursorTimeBadge),
+			core.Dynamic(func(_ *core.Scope) core.Node {
+				if c.legendsEnabled.Get() {
+					return nil
+				}
+				return c.cursorLayer(id+"-cursor-indicators", cursorIndicatorReadout)
+			}),
+			core.Dynamic(func(_ *core.Scope) core.Node {
+				if !c.cursorBadges.Get() {
+					return nil
+				}
+				return core.View{PointerEvents: core.PointerEventsNone, Style: absolute, Children: []core.Node{
+					c.badgeLayer(id+"-cursor-price", c.cursorValueBadge),
+					c.badgeLayer(id+"-cursor-time", c.cursorTimeBadge),
+				}}
+			}),
 		},
 	}
 }
