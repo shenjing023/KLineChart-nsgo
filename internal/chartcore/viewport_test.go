@@ -197,3 +197,22 @@ func TestRightOffsetHistoryAnchorAndReset(t *testing.T) {
 		t.Fatal("invalid offset clamp")
 	}
 }
+
+func TestWheelZoomInsideTrailingWhitespaceCannotLoseFollow(t *testing.T) {
+	var v Viewport
+	v.Resize(1000)
+	v.Reset(300)
+	v.SetRightOffset(8)
+	if _, ok := v.Projection(1000).Pick(980); ok {
+		t.Fatal("fixture must be in the gap")
+	}
+	v.Zoom(15, 980)
+	if !v.Following() {
+		t.Fatal("wheel zoom inside blank space lost live following")
+	}
+	v.Pan(-100)
+	v.Zoom(20, 980)
+	if v.Following() {
+		t.Fatal("historical wheel zoom unexpectedly re-entered live following")
+	}
+}

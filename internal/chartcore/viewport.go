@@ -112,9 +112,9 @@ func (v *Viewport) Zoom(space, x float64) bool {
 	anchor := v.left + x/v.space
 	v.space = space
 	lo, hi := v.limits()
-	if v.follow && x == v.width {
-		// The right-edge anchor can be in empty space. If changing the
-		// spacing changes the effective gap, stick to the newest real bar.
+	if v.follow && (x == v.width || snapIndex(anchor) >= float64(v.count)) {
+		// Whitespace has no real time anchor. Stick to the newest bar
+		// when zooming at the edge or within the trailing blank slots.
 		v.left = hi
 		return true
 	}
