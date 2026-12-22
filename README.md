@@ -54,7 +54,7 @@ KLineChart 的上游实现为 Apache-2.0；本项目借鉴架构与行为，使�
 
 ## 功能交付与平台状态
 
-首版核心功能以纯 Go 内核提供历史前插与连续位置锚定，当前代码同时包含路线图后续的多窗格、指标、画线行为及中文四皮肤桌面工作台。详见[项目规范](docs/PROJECT-SPEC.md)和[路线图](docs/ROADMAP.md)。
+核心功能以纯 Go 内核提供历史前插与连续位置锚定，现已交付多窗格、参数化指标、十种画线、多图联动、零 CGO 离屏导出及中文四皮肤桌面工作台。详见[兼容矩阵](docs/COMPATIBILITY.md)与[API 稳定性审计](docs/API-STABILITY.md)。
 
 Windows 11 x64 是首个计划支持的平台：150% DPI 下的三轮 10 万根端到端压测已通过，详见[绘制性能复验](docs/PERFORMANCE.md)。
 
@@ -66,7 +66,7 @@ Windows 11 x64 是首个计划支持的平台：150% DPI 下的三轮 10 万根�
 
 鼠标拖动时，保留原生分辨率的平移条带，横向移动已绘制的数据与底部日期刻度，不重复栅格化整张图。条带内纵轴只在新极值需要显示时扩大；拖出条带或松手时按当前可见区重新调整。光标两条细线与提示框分开，停在同一根数据内只移动已绘图形。完整的采样方法、Linux 历史数据及 Windows 11 三轮端到端实测见[绘制性能复验](docs/PERFORMANCE.md)。
 
-## 原生中文工作台
+## 原生工作台
 
 ```sh
 go run ./examples/workstation
@@ -86,6 +86,14 @@ go run ./examples/workstation -csv /path/to/bars.csv -symbol SAMPLE -interval 1d
 - **常用快捷键**：`H`/`T`/`V`/`R`/`F`/`A`/`L`/`E`/`C`/`N` 切换画线工具、`M` 测距尺、`G` 切换磁铁模式、`I` 循环信息框模式、`Ctrl+Z` / `Ctrl+Y`（或 `Ctrl+Shift+Z`）撤销/重做画线、`Space` 播放/暂停回放、`1`–`4` 切换皮肤、`+`/`-` 缩放、`Esc` 取消当前工具/测距/选择、`Del` 删除选中画线、`Home` 回到最新、方向键左右平移。
 
 [高级接入](docs/INTEGRATION.md)解释 API、数据所有权、指标、画线、多图联动与快照导出；[API 稳定性审计](docs/API-STABILITY.md)列出公开 API 契约与 `v1.0.0` 冻结清单；[兼容矩阵](docs/COMPATIBILITY.md)列出交付范围和发布门槛；仓内独立模块 `examples/external-host` 用于验证外部宿主仅依赖公开包的完整集成回归。
+
+### 工程协作与架构文档
+
+日常开发与 AI 辅助协作请从精简入口 [AGENTS.md](AGENTS.md) 开始，按任务场景按需查阅 `docs/rules/` 规范模块与 `docs/adr/` 架构决策记录：
+
+- [AGENTS.md](AGENTS.md)：核心红线、目录速查、验证命令与按需规范路由
+- [目录与命名契约](docs/rules/directory-and-naming.md) / [接口类型与模块边界](docs/rules/interfaces-and-boundaries.md) / [渲染分层与性能红线](docs/rules/render-and-performance.md) / [数据与扩展开发规范](docs/rules/data-and-extensions.md) / [测试、宿主与发布门禁](docs/rules/testing-and-release.md)
+- [架构决策记录（ADR 索引）](docs/adr/README.md)
 
 ### 外部历史 + 实时行情
 
@@ -112,13 +120,4 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1
 
 默认输出 `winbench-report.md` 报告，历史实测结果见[绘制性能复验](docs/PERFORMANCE.md)。
 
-## v0.2 工作台与分层验收
-
-默认工作台开启右侧 8 根空白、双轴光标浮标、最新价线/价签和各窗格按光标读取的数值图例。
-内置行情拖到历史最早端会自动前插；「前插」键与自动请求共用同一入口。
-CSV 历史仍可手动前插，实时标准输入模式已经装入完整 CSV 历史。图表内核不自行联网。
-
-用 Windows 11 100% / 150% DPI 功能核验后，在 150%、60 Hz 的实机上运行
-`./scripts/run_winbench.ps1`（默认 baseline/features 各三轮；`-Quick` 仅作自检）。
-托管 CI 的 Windows 构建不代表实机交互或性能。见 [实施与验收合同](docs/V0.2-IMPLEMENTATION.md)
-及 [Go 宿主集成](docs/INTEGRATION.md)。
+> 托管 CI 的 Windows 构建不代表实机交互或性能；完整验收口径见[测试、宿主与发布门禁](docs/rules/testing-and-release.md)与[Go 宿主集成](docs/INTEGRATION.md)。

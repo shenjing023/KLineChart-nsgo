@@ -1,0 +1,24 @@
+# 架构决策记录（ADR）索引
+
+本目录沉淀 `KLineChart-nsgo` 的关键架构决策（Architecture Decision Records），避免核心权衡散落在历史开发日志或代码注释中。
+
+## 已生效决策
+
+| 编号 | 决策标题 | 状态 | 涉及范围 |
+| --- | --- | --- | --- |
+| [ADR-0001](0001-pure-go-chartcore-separation.md) | `internal/chartcore` 纯 Go 零外部依赖分层 | Accepted | `internal/chartcore/`、根包 `klinechart` |
+| [ADR-0002](0002-ordinal-x-axis-and-timestamp-anchoring.md) | 等距序号 X 轴与时间戳数据坐标锚定 | Accepted | `viewport.go`、`store.go`、`overlays.go` |
+| [ADR-0003](0003-layered-canvas-pan-slab-and-tail-fast-path.md) | 多层 Canvas 失效隔离、保留式拖动条带与尾区快路径 | Accepted | `chart.go`、`render*.go`、`pan.go`、`crosshair.go` |
+| [ADR-0004](0004-single-thread-nsgo-and-untracked-dynamic.md) | 单线程引擎模型、代次校验与 `core.Untracked` 动态挂载隔离 | Accepted | `chart.go`、`series.go`、`history.go`、`sync.go` |
+| [ADR-0005](0005-zero-cgo-offscreen-export-and-v1-json.md) | 纯 Go 零 CGO 离屏光栅导出与 JSON `v1` 向后兼容持久化 | Accepted | `export.go`、`export_raster.go`、`overlays.go` |
+| [ADR-0006](0006-non-bloat-host-boundary.md) | 组件防膨胀边界（网络、复权、日历与复杂配置 UI 归宿主） | Accepted | 全仓库公开 API 与 `examples/` |
+
+## 新增 ADR 规则
+
+当变更涉及以下任意一项时，须在提交 PR 时同步新增 `docs/adr/NNNN-kebab-case.md` 并更新本索引：
+- 更改包间依赖方向或公开 API 冻结策略；
+- 更改坐标/视窗数学模型、渲染分层策略或持久化 Schema 版本；
+- 修改 Windows 实机性能红线或平台支持承诺；
+- 引入新的第三方直接依赖。
+
+每篇 ADR 保持精简，固定包含四节：**背景（Context）**、**决策（Decision）**、**后果与权衡（Consequences）**、**代码落点（References）**。

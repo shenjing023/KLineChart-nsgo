@@ -1,8 +1,8 @@
 # 兼容矩阵与发布门禁
 
 基线是 [KLineChart v10.1.1](https://github.com/klinecharts/KLineChart/tree/4a67cb9c0ac5395b0f0c65197ba5c1230b09cda0)
-的核心行为，不是 JavaScript API 或每个内置指标/画线的克隆。此文以
-[项目规范](PROJECT-SPEC.md)和[路线图](ROADMAP.md)为验收依据，不更改原发布门槛。
+的核心行为，不是 JavaScript API 或每个内置指标/画线的克隆。此文与
+[API 稳定性审计](API-STABILITY.md)及[工程规范模块](rules/testing-and-release.md)共同作为验收依据，不更改原发布门槛。
 
 | 能力 | 原生实现 | 验证 |
 | --- | --- | --- |
