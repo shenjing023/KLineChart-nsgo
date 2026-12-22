@@ -55,6 +55,8 @@ type cursor struct {
 // Call its methods on the NSGo engine thread (Scope.Post for background feeds).
 // A host that changes symbol or period must stop or discard the old feed.
 type Chart struct {
+	legendsEnabled                    *core.Signal[bool]
+	legendIndex                       *core.Memo[int]
 	lastPriceEnabled                  *core.Signal[bool]
 	lastPrice                         *core.Memo[lastPriceFrame]
 	lastPriceBadge                    *core.Memo[displayBadge]
@@ -134,6 +136,15 @@ func New(cx *core.Scope, options Options) *Chart {
 	c.lastPriceEnabled = core.NewSignal(cx, false)
 	c.lastPrice = core.NewMemo(cx, c.makeLastPrice)
 	c.lastPriceBadge = core.NewMemo(cx, c.makeLastPriceBadge)
+	c.legendsEnabled = core.NewSignal(cx, false)
+	c.legendIndex = core.NewMemo(cx, func() int {
+		f := c.cursorFrame.Get()
+		if f.shown {
+			return f.index
+		}
+		c.dataRevision.Get()
+		return c.data.Len() - 1
+	})
 	c.cursorDetails = core.NewMemo(cx, func() cursorContent { return c.cursorFrame.Get().content })
 	c.cursorReadout = core.NewMemo(cx, func() indicatorReadout { return c.cursorFrame.Get().readout })
 	c.registry = make(map[string]IndicatorDefinition)
@@ -450,6 +461,7 @@ func (c *Chart) View() core.Node {
 			c.panLayer(id + "-pan"),
 			c.lastPriceLayer(id + "-last-price"),
 			c.badgeLayer(id+"-last-price-value", c.lastPriceBadge),
+			c.legendLayer(id + "-legends"),
 			core.View{PointerEvents: core.PointerEventsNone, Style: absolute, Children: []core.Node{
 				core.Canvas{Style: canvasSize, TestID: id + "-drawings", Draw: c.drawOverlays},
 			}},

@@ -73,6 +73,17 @@ func (c *Chart) drawPlot(d *core.Drawing, size core.Size) {
 // comparing frame command counts without a native node tree.
 func (c *Chart) recordPlot(d *core.Drawing, size core.Size) {
 	c.recordBase(d, size, false, nil)
+	if c.paneLegendsVisible() {
+		g := c.geometry(size)
+		for slot := 0; slot < len(g.Extra)+2; slot++ {
+			m := c.makeLegend(slot, g)
+			if m.paint.height > 0 {
+				d.Save().Translate(0, float32(m.y))
+				drawLegend(d, m.paint)
+				d.Restore()
+			}
+		}
+	}
 }
 
 func (c *Chart) recordBase(d *core.Drawing, size core.Size, separateTail bool, tile *panSlab) {
@@ -86,7 +97,9 @@ func (c *Chart) recordBase(d *core.Drawing, size core.Size, separateTail bool, t
 		return
 	}
 	d.SetTextBaseline(core.BaselineMiddle).SetTextAlign(core.TextAlignStart).SetFillColor(t.Text)
-	d.FillText("OHLC  /  VOL", 10, 13, core.Font{Size: 12, Weight: 600})
+	if !c.paneLegendsVisible() || r.To == r.From {
+		d.FillText("OHLC  /  VOL", 10, 13, core.Font{Size: 12, Weight: 600})
+	}
 	if r.To == r.From {
 		d.SetTextAlign(core.TextAlignCenter).SetFillColor(t.Muted)
 		text(d, "No data", w/2, h/2)
@@ -106,7 +119,9 @@ func (c *Chart) recordBase(d *core.Drawing, size core.Size, separateTail bool, t
 		p, vol, scales = tile.price, tile.volume, tile.panes
 	}
 	c.drawAxes(d, g, p, vol, scales)
-	c.drawPaneLabels(d, g)
+	if !c.paneLegendsVisible() {
+		c.drawPaneLabels(d, g)
+	}
 	if tile == nil {
 		c.drawTimeAxis(d, g, g.Bottom(), r)
 		if separateTail {
@@ -116,7 +131,7 @@ func (c *Chart) recordBase(d *core.Drawing, size core.Size, separateTail bool, t
 		}
 		c.recordPriceAndVolume(d, g, r, p, vol, scales)
 	}
-	if !c.hideDefaultAverages && g.Width >= 166 {
+	if !c.paneLegendsVisible() && !c.hideDefaultAverages && g.Width >= 166 {
 		d.SetTextAlign(core.TextAlignStart)
 		for j, label := range averageLabels {
 			d.SetFillColor(t.Average[j])
