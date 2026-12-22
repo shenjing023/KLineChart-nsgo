@@ -15,15 +15,31 @@ type Range struct{ From, To int }
 // ordinal units even when sessions have gaps. Following is explicit: a
 // clamp caused by resizing does not turn historical inspection into follow.
 type Viewport struct {
-	count              int
-	width, left, space float64
-	follow             bool
+	count                           int
+	width, left, space, rightOffset float64
+	follow                          bool
 }
 
 func (v *Viewport) Reset(count int) {
 	v.count, v.space, v.follow = count, defaultSpace, true
 	v.clamp()
 }
+
+// SetRightOffset configures blank ordinal slots to the right of the series.
+func (v *Viewport) SetRightOffset(bars float64) bool {
+	if !Finite(bars) {
+		return false
+	}
+	bars = min(200, max(0, bars))
+	if v.rightOffset == bars {
+		return false
+	}
+	v.rightOffset = bars
+	v.clamp()
+	return true
+}
+
+func (v Viewport) RightOffset() float64 { return v.rightOffset }
 
 func (v *Viewport) Latest() bool {
 	old := *v
@@ -95,8 +111,14 @@ func (v *Viewport) Zoom(space, x float64) bool {
 	x = min(v.width, max(0, x))
 	anchor := v.left + x/v.space
 	v.space = space
-	v.left = anchor - x/space
 	lo, hi := v.limits()
+	if v.follow && x == v.width {
+		// The right-edge anchor can be in empty space. If changing the
+		// spacing changes the effective gap, stick to the newest real bar.
+		v.left = hi
+		return true
+	}
+	v.left = anchor - x/space
 	// Reaching the edge due solely to zoom does not opt a historical
 	// view back into following. An anchored zoom away from the edge
 	// does stop following so the cursor target remains stable.
@@ -109,7 +131,9 @@ func (v Viewport) limits() (lo, hi float64) {
 	if v.count == 0 || v.space <= 0 {
 		return 0, 0
 	}
-	hi = float64(v.count) - v.width/v.space
+	span := v.width / v.space
+	effectiveGap := min(v.rightOffset, max(0, span-1))
+	hi = float64(v.count) + effectiveGap - span
 	return min(0, hi), hi
 }
 

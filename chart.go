@@ -271,6 +271,18 @@ func (c *Chart) zoom(space, x float64) {
 	}
 }
 
+// RightOffsetBars returns the requested trailing space in bar slots.
+func (c *Chart) RightOffsetBars() float64 { c.revision.Get(); return c.window.RightOffset() }
+
+// SetRightOffsetBars changes trailing space in bar slots. Finite values are
+// clamped to [0,200]; the effective gap is smaller if the viewport is narrow.
+// It does not create data or make a historical view start following.
+func (c *Chart) SetRightOffsetBars(bars float64) {
+	if c.window.SetRightOffset(bars) {
+		c.invalidate()
+	}
+}
+
 // ScrollToLatest returns the viewport to the latest bar and resumes following.
 func (c *Chart) ScrollToLatest() {
 	if c.window.Latest() {

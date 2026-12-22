@@ -139,6 +139,7 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 		TestID: "work-chart",
 		Theme:  &initTheme,
 	})
+	c.SetRightOffsetBars(8)
 	if o.style != "" {
 		_ = c.SetPriceStyle(o.style)
 	}
@@ -337,6 +338,10 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 			} else {
 				nextSpan = min(500, span+4)
 			}
+		}
+		if c.FollowingLatest() {
+			// The toolbar expresses zoom in real bars; ZoomAt uses slots.
+			nextSpan += int(math.Ceil(c.RightOffsetBars()))
 		}
 		c.ZoomAt(nextSpan, 1)
 	}

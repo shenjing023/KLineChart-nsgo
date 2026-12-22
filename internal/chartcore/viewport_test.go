@@ -134,3 +134,66 @@ func TestScaleFlatNegativeAndZeroVolume(t *testing.T) {
 		t.Fatalf("screen-off data affected scale: %+v, volume %g", p, volume)
 	}
 }
+
+func TestRightOffsetEffectiveGapKeepsLatestAtRightZoom(t *testing.T) {
+	var v Viewport
+	v.Resize(100)
+	v.Reset(100)
+	v.SetRightOffset(10)
+	v.Zoom(20, 100)
+	if got := v.Projection(100).Visible(); got != (Range{99, 100}) || !v.Following() {
+		t.Fatalf("narrow zoom lost its real bar or follow mode: %+v", got)
+	}
+	v.Zoom(10, 100) // the gap changes from four slots to nine
+	p := v.Projection(100)
+	if !v.Following() || p.Visible() != (Range{99, 100}) || p.Center(99) != 5 {
+		t.Fatalf("right-edge zoom dropped follow or shifted past the last candle: %+v", p)
+	}
+	if _, ok := p.Pick(15); ok {
+		t.Fatal("blank future slot is pickable")
+	}
+	v.Append()
+	if p := v.Projection(100); p.Visible() != (Range{100, 101}) || p.Center(100) != 5 {
+		t.Fatalf("append after right zoom failed to follow: %+v", p)
+	}
+}
+
+func TestRightOffsetHistoryAnchorAndReset(t *testing.T) {
+	var v Viewport
+	v.Resize(300)
+	v.Reset(500)
+	v.SetRightOffset(8)
+	v.Pan(-200)
+	old := v.Projection(300)
+	i, ok := old.Pick(150)
+	if !ok {
+		t.Fatal("fixture has no anchor")
+	}
+	x := old.Center(i)
+	v.Zoom(12, x)
+	v.Prepend(40)
+	v.Append()
+	if got := v.Projection(300).Center(i + 40); math.Abs(got-x) > 1e-9 || v.Following() {
+		t.Fatalf("historical anchor drifted: want %g got %g, following %v", x, got, v.Following())
+	}
+	v.Resize(60)
+	if v.Following() {
+		t.Fatal("resize made history follow")
+	}
+	v.Reset(0)
+	if v.RightOffset() != 8 || v.Projection(60).Visible() != (Range{}) {
+		t.Fatal("empty chart lost retained configuration or invented bars")
+	}
+	v.Reset(1)
+	p := v.Projection(60)
+	if p.Visible() != (Range{0, 1}) {
+		t.Fatal("narrow chart hid the only bar")
+	}
+	if v.SetRightOffset(math.NaN()) || v.SetRightOffset(math.Inf(1)) || v.RightOffset() != 8 {
+		t.Fatal("accepted a non-finite offset")
+	}
+	if !v.SetRightOffset(-1) || v.RightOffset() != 0 ||
+		!v.SetRightOffset(1000) || v.RightOffset() != 200 {
+		t.Fatal("invalid offset clamp")
+	}
+}
