@@ -157,3 +157,77 @@ func TestStudioInspectorDirectControlsAndTimeframes(t *testing.T) {
 	}
 	app.Press("id:markers-toggle")
 }
+
+func TestV05WorkstationSkinsAndControls(t *testing.T) {
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return makeWorkstation(cx, demoBars(), demoDataID, "", hostOptions{skin: skinStudio})
+	}, nsgotest.Size(1190, 760), nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}))
+
+	// 1. Verify v0.5.0 tools & magnet/undo/redo controls in Studio.
+	for _, id := range []string{"channel", "hray", "note", "measure", "magnet", "undo", "redo"} {
+		app.Find("id:" + id)
+	}
+	app.Press("id:magnet")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "磁铁吸附: 弱磁") {
+		t.Fatalf("expected weak magnet, got %q", st)
+	}
+	app.Press("id:magnet")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "磁铁吸附: 强磁") {
+		t.Fatalf("expected strong magnet, got %q", st)
+	}
+	app.Press("id:magnet")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "磁铁吸附: 磁铁:关") {
+		t.Fatalf("expected magnet off, got %q", st)
+	}
+
+	// Arm measure and toggle off.
+	app.Press("id:measure")
+	if st := app.Find("id:work-state").Text; !strings.Contains(st, "波段测距") {
+		t.Fatalf("expected measure armed, got %q", st)
+	}
+	app.Press("id:measure")
+
+	// Place a HorizontalRay and test per-drawing quick buttons (lock, hide, color, dash) + undo/redo.
+	app.Press("id:hray")
+	app.PressAt("id:work-chart", core.Point{X: 360, Y: 180})
+	app.Find("text:画线 1 · 已选 drawing-1")
+	app.Press("id:color-drawing-1")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "已切换画线颜色") {
+		t.Fatalf("expected color toggled, got %q", st)
+	}
+	app.Press("id:dash-drawing-1")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "已切换为虚线") {
+		t.Fatalf("expected dashed toggled, got %q", st)
+	}
+	app.Press("id:lock-drawing-1")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "已锁定画线") {
+		t.Fatalf("expected locked, got %q", st)
+	}
+	app.Press("id:hide-drawing-1")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "已隐藏画线") {
+		t.Fatalf("expected hidden, got %q", st)
+	}
+	// Undo reverts hide, Redo re-applies hide.
+	app.Press("id:undo")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "已撤销画线") {
+		t.Fatalf("expected undo status, got %q", st)
+	}
+	app.Press("id:redo")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "已重做画线") {
+		t.Fatalf("expected redo status, got %q", st)
+	}
+
+	// 2. Verify all 4 skins mount cleanly at 1190x760 with new tools.
+	for _, skinBtn := range []string{"skin-obsidian", "skin-paper", "skin-terminal", "skin-studio"} {
+		app.Press("id:" + skinBtn)
+		app.Find("id:work-chart-plot")
+		for _, id := range []string{"channel", "hray", "note", "measure"} {
+			app.Find("id:" + id)
+		}
+		if skinBtn == "skin-terminal" || skinBtn == "skin-studio" {
+			for _, id := range []string{"magnet", "undo", "redo"} {
+				app.Find("id:" + id)
+			}
+		}
+	}
+}

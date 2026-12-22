@@ -134,3 +134,11 @@ Series、绘图 ID、形状和时间戳/值/窗格 ID。不持久化像素、数
 - **13 个默认内置指标**：初始化时自动注册 `EMA`、`MACD`、`BOLL`、`RSI`、`RSI-WILDER`、`KDJ`、`VOL-MA`（默认挂载 `VolumePane`）、`SAR`、`OBV`、`CCI`、`WR`、`ATR`、`DMI`（`MA` 为 `NewMA` 可选注册，原 `Store` 内置 `MA5/10/20` 与 `SetDefaultAveragesVisible` 保持不变）。
 - **成交量自定义着色与空心柱**：`SetVolumeStyleFunc(fn VolumeStyleFunc)` 允许按单根 K 线上下文（`VolumeBarContext`：索引、OHLCV、前一根成交量）返回自定义填充/描边颜色与空心模式（`VolumeBarStyle{Color, Hollow, StrokeWidth}`）；传 `nil` 恢复默认 3 色批量零开销快路径。
 - **K 线事件标记层（Bar Markers）**：提供 `SetMarkers(markers []BarMarker)`、`ClearMarkers()`、`Markers()`，支持 `MarkerAboveBar` / `MarkerBelowBar` / `MarkerInBar` 与 `MarkerArrowUp` / `MarkerArrowDown` / `MarkerCircle` / `MarkerSquare` / `MarkerText`，可独立挂载至 `PricePane`、`VolumePane` 或任意自定义附图窗格；单序列上限 `4096` 条，同时间戳同侧自动堆叠，复用现有 `drawings` 画布渲染（无标记时零额外节点，仅当可见末根存在标记时按需订阅 `tailRevision`）。`SetSeries` 自动清空标记，`RemovePane` 自动清理该窗格标记。
+
+## v0.5 专业画线工具、磁铁吸附、测距尺与撤销重做
+
+- **OHLC 磁铁吸附**：`SetMagnetMode(MagnetOff | MagnetWeak | MagnetStrong)` / `MagnetMode()` 控制主图锚点吸附。弱磁铁在 `<= 16 pt` 半径内吸附当前 K 线的 `Open/High/Low/Close`，强磁铁强制吸附最近 OHLC 价位；按住 `Ctrl` 临时反转吸附模式（弱/强 ↔ 关闭，关闭 → 弱吸附）。仅在绘制、拖动端点或测距时启用，空闲悬停零探测开销。
+- **价格 / 时间区间测距尺**：`BeginMeasure()`、`CancelMeasure()`、`MeasureActive()` 与 `MeasureResult() (MeasureStats, bool)` 提供两次点击区间测量（两击之间允许拖动画布平移视窗），实时与落点后显示价差、涨跌幅（%）、K 线柱数、时间跨度与区间成交量汇总，并适配对数 / 百分比价格轴。与 `BoxZoom` 及画线工具三向互斥，`Esc` 按层级依次退出当前工具 / 测距 / 选中状态。
+- **扩展画线工具与视觉增强**：新增 `HorizontalRay`（单点向右无限延伸）、`ParallelChannel`（三点平行通道，带视窗裁剪半透明填充与对数轴像素平移）和 `TextAnnotation`（经 `BeginTextDrawing(text)` 放置，支持命中选择与拖动）；`Rectangle` 增加半透明区域填充，`FibonacciRetracement` 增加交替色带填充及对数轴几何比例价位标签。
+- **单图样式、锁定与显隐**：通过 `DrawingStyle{Color, FillColor, FillAlpha, LineWidth, Dashed, Locked, Hidden}` 与 `UpdateDrawingStyle`、`UpdateDrawingText`、`SetDrawingLocked`、`SetDrawingHidden` 独立调整单条画线。`DrawingDocument.Version` 保持 `1`，新增 JSON 字段均带 `omitempty` 以兼容既有文档；锁定图形禁止拖动与删除但可点击解锁，隐藏图形不渲染、不参与命中且不污染坐标轴范围。
+- **画线撤销 / 重做**：提供 `CanUndoDrawing()`、`CanRedoDrawing()`、`UndoDrawing()`、`RedoDrawing()`，并在画布聚焦时响应 `Ctrl/Meta+Z` 与 `Ctrl/Meta+Y` / `Ctrl/Meta+Shift+Z`。内置 100 步有界历史栈，拖拽平移或调整端点在松手后合并为单次历史记录；`SetSeries` / `SetData` / `RestoreDrawings` 清空历史，`RemovePane` 同步清理对应窗格的历史条目。

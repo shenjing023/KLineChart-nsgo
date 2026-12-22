@@ -749,6 +749,84 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 		activeTool.Set("")
 		notify("画线已恢复", c.RestoreDrawings(saved))
 	}
+	toggleMeasure := func() {
+		activeTool.Set("")
+		if c.MeasureActive() {
+			c.CancelMeasure()
+			status.Set("已退出波段测距")
+			return
+		}
+		c.BeginMeasure()
+		status.Set("波段测距：点击或拖动测量涨跌幅与区间")
+	}
+	magnetLabelZH := func(m chart.MagnetMode) string {
+		switch m {
+		case chart.MagnetWeak:
+			return "弱磁"
+		case chart.MagnetStrong:
+			return "强磁"
+		default:
+			return "磁铁:关"
+		}
+	}
+	cycleMagnet := func() {
+		next := chart.MagnetWeak
+		switch c.MagnetMode() {
+		case chart.MagnetWeak:
+			next = chart.MagnetStrong
+		case chart.MagnetStrong:
+			next = chart.MagnetOff
+		}
+		if err := c.SetMagnetMode(next); err != nil {
+			notify("", err)
+			return
+		}
+		status.Set("磁铁吸附: " + magnetLabelZH(next))
+	}
+	undoDrawing := func() {
+		activeTool.Set("")
+		if c.UndoDrawing() {
+			status.Set("已撤销画线")
+		}
+	}
+	redoDrawing := func() {
+		activeTool.Set("")
+		if c.RedoDrawing() {
+			status.Set("已重做画线")
+		}
+	}
+	drawingPalette := []core.Color{0, core.RGB(0xF59E0B), core.RGB(0x38BDF8), core.RGB(0x22C55E), core.RGB(0xEF4444)}
+	cycleDrawingColor := func(d chart.Drawing) {
+		var st chart.DrawingStyle
+		if d.Style != nil {
+			st = *d.Style
+		}
+		nextIdx := 1
+		for i, col := range drawingPalette {
+			if col == st.Color {
+				nextIdx = (i + 1) % len(drawingPalette)
+				break
+			}
+		}
+		st.Color = drawingPalette[nextIdx]
+		if err := c.UpdateDrawingStyle(d.ID, &st); err == nil {
+			status.Set("已切换画线颜色")
+		}
+	}
+	toggleDrawingDash := func(d chart.Drawing) {
+		var st chart.DrawingStyle
+		if d.Style != nil {
+			st = *d.Style
+		}
+		st.Dashed = !st.Dashed
+		if err := c.UpdateDrawingStyle(d.ID, &st); err == nil {
+			if st.Dashed {
+				status.Set("已切换为虚线")
+			} else {
+				status.Set("已切换为实线")
+			}
+		}
+	}
 	syncChartHeight := func(id skinID, sz core.Size, open bool) {
 		f := computeLayout(id, float64(sz.Width), float64(sz.Height), open)
 		c.SetHeight(f.chart.h)
@@ -942,6 +1020,27 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 		}
 	}
 
+	v05Group := func(sc *core.Scope, s skinSpec, v btnVariant) []core.Node {
+		return []core.Node{
+			flatButton(sc, btnOpts{
+				id: "magnet", w: 50, h: 26, variant: v, skin: s,
+				active:    func() bool { return c.MagnetMode() != chart.MagnetOff },
+				labelFunc: func() string { return magnetLabelZH(c.MagnetMode()) },
+				onClick:   cycleMagnet,
+			}),
+			flatButton(sc, btnOpts{
+				id: "undo", label: "撤销", w: 38, h: 26, variant: v, skin: s,
+				disabled: func() bool { return !c.CanUndoDrawing() },
+				onClick:  undoDrawing,
+			}),
+			flatButton(sc, btnOpts{
+				id: "redo", label: "重做", w: 38, h: 26, variant: v, skin: s,
+				disabled: func() bool { return !c.CanRedoDrawing() },
+				onClick:  redoDrawing,
+			}),
+		}
+	}
+
 	persistGroup := func(sc *core.Scope, s skinSpec, v btnVariant) []core.Node {
 		return []core.Node{
 			actionBtn(sc, s, v, "save", "保存", 36, saveDrawings),
@@ -956,13 +1055,16 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 		w                    float64
 	}
 	tools := []toolDef{
-		{"horizontal", "水平线", "[H]水平", "水平线 [H] · 点击一点画价位线", chart.HorizontalLine, "点击 K 线绘制水平线", 56},
-		{"trend", "趋势线", "[T]趋势", "趋势线 [T] · 同窗格点击两点", chart.TrendLine, "在同窗格点击两点绘制趋势线", 56},
-		{"vertical", "垂直线", "[V]垂直", "垂直线 [V] · 点击一点标时间", chart.VerticalLine, "点击 K 线标记垂直时间线", 56},
-		{"rect", "矩形", "[R]矩形", "矩形 [R] · 点击对角两点", chart.Rectangle, "点击对角两点绘制矩形区域", 56},
-		{"fib", "斐波那契", "[F]斐波", "斐波那契 [F] · 点击高低两点", chart.FibonacciRetracement, "点击高低两点绘制斐波那契回撤", 56},
-		{"ray", "射线", "[A]射线", "射线 [A] · 点击起点与方向", chart.RayLine, "点击起点与方向绘制射线", 56},
-		{"straight", "直线", "[L]直线", "无限直线 [L] · 点击两点", chart.StraightLine, "点击两点绘制无限延伸直线", 56},
+		{"horizontal", "水平线", "[H]水平", "水平线 [H] · 点击一点画价位线", chart.HorizontalLine, "点击 K 线绘制水平线", 54},
+		{"trend", "趋势线", "[T]趋势", "趋势线 [T] · 同窗格点击两点", chart.TrendLine, "在同窗格点击两点绘制趋势线", 54},
+		{"vertical", "垂直线", "[V]垂直", "垂直线 [V] · 点击一点标时间", chart.VerticalLine, "点击 K 线标记垂直时间线", 54},
+		{"rect", "矩形", "[R]矩形", "矩形 [R] · 点击对角两点", chart.Rectangle, "点击对角两点绘制矩形区域", 54},
+		{"fib", "斐波那契", "[F]斐波", "斐波那契 [F] · 点击高低两点", chart.FibonacciRetracement, "点击高低两点绘制斐波那契回撤", 54},
+		{"ray", "射线", "[A]射线", "射线 [A] · 点击起点与方向", chart.RayLine, "点击起点与方向绘制射线", 54},
+		{"straight", "直线", "[L]直线", "无限直线 [L] · 点击两点", chart.StraightLine, "点击两点绘制无限延伸直线", 54},
+		{"channel", "平行通道", "[C]通道", "平行通道 [C] · 依次点击三点", chart.ParallelChannel, "依次点击三点绘制平行通道", 54},
+		{"hray", "水平射线", "[E]水射", "水平射线 [E] · 点击起点向右延伸", chart.HorizontalRay, "点击起点绘制水平射线", 54},
+		{"note", "标注", "[N]标注", "价格/文字标注 [N] · 点击 K 线添加标注", chart.TextAnnotation, "点击 K 线添加价格标注", 54},
 	}
 
 	drawingKindZH := func(k chart.DrawingKind) string {
@@ -981,13 +1083,19 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 			return "射线"
 		case chart.StraightLine:
 			return "无限直线"
+		case chart.ParallelChannel:
+			return "平行通道"
+		case chart.HorizontalRay:
+			return "水平射线"
+		case chart.TextAnnotation:
+			return "标注"
 		default:
 			return string(k)
 		}
 	}
 
 	iconDrawGroup := func(sc *core.Scope, s skinSpec, size float64, rail bool) []core.Node {
-		nodes := make([]core.Node, 0, len(tools)+1)
+		nodes := make([]core.Node, 0, len(tools)+2)
 		for _, td := range tools {
 			tdef := td
 			nodes = append(nodes, flatButton(sc, btnOpts{
@@ -1005,6 +1113,20 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 				skin:    s,
 			}))
 		}
+		const measureHint = "波段测距 [M] · 点击或拖动测量涨跌幅与区间"
+		nodes = append(nodes, flatButton(sc, btnOpts{
+			id: "measure", icon: "measure", w: size, h: size, variant: btnGhost,
+			railAccent: rail,
+			active:     func() bool { return c.MeasureActive() },
+			onHover: func(on bool) {
+				if on {
+					hoverHint.Set(measureHint)
+				} else if hoverHint.Get() == measureHint {
+					hoverHint.Set("")
+				}
+			},
+			onClick: toggleMeasure, skin: s,
+		}))
 		const delHint = "删除选中画线 [Del]"
 		nodes = append(nodes, flatButton(sc, btnOpts{
 			id: "delete", icon: "delete", w: size, h: size, variant: btnGhost,
@@ -1021,7 +1143,7 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 	}
 
 	termDrawGroup := func(sc *core.Scope, s skinSpec) []core.Node {
-		nodes := make([]core.Node, 0, len(tools)+1)
+		nodes := make([]core.Node, 0, len(tools)+2)
 		for _, td := range tools {
 			tdef := td
 			nodes = append(nodes, flatButton(sc, btnOpts{
@@ -1031,6 +1153,11 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 				skin:    s,
 			}))
 		}
+		nodes = append(nodes, flatButton(sc, btnOpts{
+			id: "measure", label: "[M]测距", w: 54, h: 24, variant: btnCard,
+			active:  func() bool { return c.MeasureActive() },
+			onClick: toggleMeasure, skin: s,
+		}))
 		nodes = append(nodes, flatButton(sc, btnOpts{
 			id: "delete", label: "[Del]", w: 42, h: 24, variant: btnCard,
 			onClick: deleteDrawing, skin: s,
@@ -1086,6 +1213,9 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 			}
 		},
 		OnKeyDown: func(e core.KeyEvent) bool {
+			if e.Modifiers.Control || e.Modifiers.Platform || e.Modifiers.Alt {
+				return false
+			}
 			switch e.Key {
 			case "h", "H":
 				armDrawing(chart.HorizontalLine, "点击 K 线绘制水平线")
@@ -1107,6 +1237,21 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 				return true
 			case "l", "L":
 				armDrawing(chart.StraightLine, "点击两点绘制无限延伸直线")
+				return true
+			case "c", "C":
+				armDrawing(chart.ParallelChannel, "依次点击三点绘制平行通道")
+				return true
+			case "e", "E":
+				armDrawing(chart.HorizontalRay, "点击起点绘制水平射线")
+				return true
+			case "n", "N":
+				armDrawing(chart.TextAnnotation, "点击 K 线添加价格标注")
+				return true
+			case "m", "M":
+				toggleMeasure()
+				return true
+			case "g", "G":
+				cycleMagnet()
 				return true
 			case " ", "Space":
 				if o.feed == nil {
@@ -1274,10 +1419,12 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 						if !f.narrow {
 							row1Left = append(row1Left, toolbarSep(28, s.border), ohlcvCanvas(c, s, latestQuote, 350, 28, false))
 						}
-						row2 := make([]core.Node, 0, 26)
+						row2 := make([]core.Node, 0, 32)
 						row2 = append(row2, navGroup(sc, s, btnCard)...)
 						row2 = append(row2, toolbarSep(26, s.border))
 						row2 = append(row2, termDrawGroup(sc, s)...)
+						row2 = append(row2, toolbarSep(26, s.border))
+						row2 = append(row2, v05Group(sc, s, btnCard)...)
 						row2 = append(row2, toolbarSep(26, s.border))
 						row2 = append(row2, viewGroup(sc, s, btnCard)...)
 						row2 = append(row2, toolbarSep(26, s.border))
@@ -1480,6 +1627,10 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 					}
 
 					// Card 3: Drawings management
+					v05Row := core.View{
+						Style:    core.Style{Direction: core.Row, Gap: 4, Wrap: core.Wrap},
+						Children: v05Group(sc, s, btnCard),
+					}
 					persistRow := core.View{
 						Style: core.Style{Direction: core.Row, Gap: 4, Wrap: core.Wrap},
 						Children: append(persistGroup(sc, s, btnCard),
@@ -1493,24 +1644,68 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 							return core.Text{Content: "暂无画线，请在左侧选择工具绘制", Style: core.Style{FontSize: 11, Color: s.muted}}
 						}
 						rows := make([]core.Node, 0, len(doc.Drawings))
-						for _, d := range doc.Drawings {
+						for _, item := range doc.Drawings {
+							d := item
 							did := d.ID
+							locked := d.Style != nil && d.Style.Locked
+							hidden := d.Style != nil && d.Style.Hidden
+							dashed := d.Style != nil && d.Style.Dashed
+							hasColor := d.Style != nil && d.Style.Color != 0
 							label := fmt.Sprintf("%s · %.2f", drawingKindZH(d.Kind), d.Start.Value)
 							col := s.text
-							if did == sel {
+							if hidden {
+								col = s.muted
+							} else if did == sel {
 								col = s.btnActiveText
 							}
 							rows = append(rows, core.View{
-								Style: core.Style{Direction: core.Row, Gap: 6},
+								Style: core.Style{Direction: core.Row, Gap: 3},
 								Children: []core.Node{
-									inlineLabel(198, 22, core.Font{Size: 11, Weight: 400}, col, core.TextAlignStart, func() string {
+									inlineLabel(104, 22, core.Font{Size: 11, Weight: 400}, col, core.TextAlignStart, func() string {
 										if did == sel {
 											return "● " + label
 										}
 										return label
 									}),
 									flatButton(dsc, btnOpts{
+										id: "lock-" + did, label: "锁", w: 22, h: 22, variant: btnGhost, skin: s,
+										active: func() bool { return locked },
+										onClick: func() {
+											if c.SetDrawingLocked(did, !locked) {
+												if !locked {
+													status.Set("已锁定画线")
+												} else {
+													status.Set("已解锁画线")
+												}
+											}
+										},
+									}),
+									flatButton(dsc, btnOpts{
+										id: "hide-" + did, label: "隐", w: 22, h: 22, variant: btnGhost, skin: s,
+										active: func() bool { return hidden },
+										onClick: func() {
+											if c.SetDrawingHidden(did, !hidden) {
+												if !hidden {
+													status.Set("已隐藏画线")
+												} else {
+													status.Set("已显示画线")
+												}
+											}
+										},
+									}),
+									flatButton(dsc, btnOpts{
+										id: "color-" + did, label: "色", w: 22, h: 22, variant: btnGhost, skin: s,
+										active:  func() bool { return hasColor },
+										onClick: func() { cycleDrawingColor(d) },
+									}),
+									flatButton(dsc, btnOpts{
+										id: "dash-" + did, label: "虚", w: 22, h: 22, variant: btnGhost, skin: s,
+										active:  func() bool { return dashed },
+										onClick: func() { toggleDrawingDash(d) },
+									}),
+									flatButton(dsc, btnOpts{
 										id: "rm-" + did, label: "×", w: 22, h: 22, variant: btnGhost, skin: s,
+										disabled: func() bool { return locked },
 										onClick: func() {
 											if c.RemoveDrawing(did) {
 												status.Set("已删除画线")
@@ -1534,7 +1729,7 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 										Children: []core.Node{
 											cardBox(s, "行情与回放", []core.Node{summary, playbackRow}),
 											cardBox(s, "视图与指标", []core.Node{styleBar, scaleBar, quickViewRow, v04Row, indRow}),
-											cardBox(s, "画线管理", []core.Node{persistRow, drawingList}),
+											cardBox(s, "画线管理", []core.Node{v05Row, persistRow, drawingList}),
 										},
 									},
 								},
@@ -1580,13 +1775,15 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 						controls = append(controls, toolbarSep(26, s.border))
 						controls = append(controls, persistGroup(sc, s, btnGhost)...)
 
-						dockW := min(w-24, 980.0)
+						dockW := min(w-24, 960.0)
 						if id == skinStudio {
 							dockW = min(w-24, 720.0)
 						}
 						dockH := 38.0
-						if f.narrow {
-							dockW = w - 20
+						if id == skinPaper || f.narrow {
+							if f.narrow {
+								dockW = w - 20
+							}
 							dockH = 70.0
 						}
 						dockX := max(10, (w-dockW)/2)

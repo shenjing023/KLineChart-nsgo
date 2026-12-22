@@ -149,6 +149,7 @@ func (c *Chart) panLayer(id string) core.Node {
 				c.drawing.revision.Get()
 				frame := coordinateFrame{g, tile.price, tile.volume, tile.panes}
 				c.paintDrawings(d, frame)
+				c.paintMeasure(d, frame)
 				c.markers.revision.Get()
 				c.paintMarkers(d, frame)
 			},

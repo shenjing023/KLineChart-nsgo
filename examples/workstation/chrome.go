@@ -671,6 +671,26 @@ func drawToolIcon(d *core.Drawing, name string, w, h float64, color core.Color) 
 		seg(cx-8.5, cy+7, cx+8.5, cy-7)
 		dot(cx-3.5, cy+2.8)
 		dot(cx+3.5, cy-2.8)
+	case "channel":
+		seg(cx-7.5, cy+3.5, cx+6.5, cy-6.5)
+		seg(cx-6.5, cy+7.5, cx+7.5, cy-2.5)
+		d.SetLineDash(2, 2)
+		seg(cx-7, cy+5.5, cx+7, cy-4.5)
+		d.SetLineDash()
+		dot(cx-7.5, cy+3.5)
+		dot(cx+6.5, cy-6.5)
+	case "hray":
+		seg(cx-6.5, cy, cx+8, cy)
+		dot(cx-6.5, cy)
+	case "note":
+		d.BeginPath().Rect(cx-7.5, cy-5.5, 15, 11).Stroke()
+		seg(cx-4, cy-2, cx+4, cy-2)
+		seg(cx, cy-2, cx, cy+3.5)
+	case "measure":
+		d.BeginPath().Rect(cx-7.5, cy-4.5, 15, 9).Stroke()
+		seg(cx-4, cy-4.5, cx-4, cy-1)
+		seg(cx, cy-4.5, cx, cy+0.5)
+		seg(cx+4, cy-4.5, cx+4, cy-1)
 	case "delete":
 		seg(cx-6.5, cy-4.5, cx+6.5, cy-4.5)
 		seg(cx-2.5, cy-6.8, cx+2.5, cy-6.8)

@@ -4,6 +4,7 @@ package klinechart
 import (
 	"maps"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -102,10 +103,14 @@ type Chart struct {
 	dividerDrag                       *dividerDragState
 	dividerGuide                      *core.Signal[dividerGuideFrame]
 	shiftHeld                         bool
+	ctrlHeld                          bool
+	magnetMode                        MagnetMode
+	magnetSnap                        *DataPoint
 	boxZoomArmed                      bool
 	boxZoomDrag                       *boxZoomDragState
 	boxZoomActive                     *core.Signal[bool]
 	boxZoomOverlay                    *core.Signal[boxZoomFrame]
+	measure                           measureState
 	volumeStyleFn                     VolumeStyleFunc
 	markers                           markerState
 	drawing                           drawingState
@@ -146,6 +151,8 @@ func New(cx *core.Scope, options Options) *Chart {
 	c.dividerGuide = core.NewSignal(cx, dividerGuideFrame{})
 	c.boxZoomActive = core.NewSignal(cx, false)
 	c.boxZoomOverlay = core.NewSignal(cx, boxZoomFrame{})
+	c.measure.active = core.NewSignal(cx, false)
+	c.measure.revision = core.NewSignal(cx, uint64(0))
 	c.slide = core.NewSignal[*panSlab](cx, nil)
 	c.env = cx.Env()
 	c.cursorInk = core.NewSignal(cx, c.theme.Cursor)
@@ -213,8 +220,10 @@ func (c *Chart) replaceData(meta Series, bars []Bar) error {
 		c.resetHistory()
 		c.vwap.reset()
 		c.clearAllManualScales()
+		c.CancelMeasure()
 		if changedSeries {
 			c.drawing.replace(nil)
+			c.clearDrawingHistory()
 			c.markers.clear()
 		} else {
 			c.drawing.cancel()
@@ -433,6 +442,8 @@ func (c *Chart) View() core.Node {
 		},
 		OnMouseLeave: func(core.MouseEvent) {
 			c.shiftHeld = false
+			c.ctrlHeld = false
+			c.clearMagnetSnap()
 			hide()
 		},
 		OnPress: func(e core.PressEvent) {
@@ -449,6 +460,10 @@ func (c *Chart) View() core.Node {
 					c.boxZoomDrag = nil
 					return
 				}
+				if c.pressMeasure(p) {
+					point(e.Position)
+					return
+				}
 				point(e.Position)
 				c.pressOverlay(p)
 			}
@@ -457,9 +472,26 @@ func (c *Chart) View() core.Node {
 			if isShiftKey(e.Key) || e.Modifiers.Shift {
 				c.shiftHeld = true
 			}
+			if isControlKey(e.Key) || e.Modifiers.Control {
+				c.ctrlHeld = true
+			}
+			if (e.Modifiers.Control || e.Modifiers.Platform) && !e.Modifiers.Alt {
+				switch strings.ToLower(e.Key) {
+				case "z":
+					if e.Modifiers.Shift {
+						return c.RedoDrawing()
+					}
+					return c.UndoDrawing()
+				case "y":
+					return c.RedoDrawing()
+				}
+			}
 			switch e.Key {
 			case "Escape", "escape":
 				if c.CancelBoxZoom() {
+					return true
+				}
+				if c.CancelMeasure() {
 					return true
 				}
 				return c.CancelDrawing()
@@ -481,6 +513,9 @@ func (c *Chart) View() core.Node {
 			if isShiftKey(e.Key) || !e.Modifiers.Shift {
 				c.shiftHeld = false
 			}
+			if isControlKey(e.Key) || !e.Modifiers.Control {
+				c.ctrlHeld = false
+			}
 		},
 		OnPressDown: func(e core.PressEvent) {
 			if !e.Keyboard {
@@ -493,6 +528,9 @@ func (c *Chart) View() core.Node {
 					return
 				}
 				if c.prepareBoxZoom(p) {
+					return
+				}
+				if c.prepareMeasureDrag(p) {
 					return
 				}
 				c.prepareDrawingDrag(p)
@@ -516,6 +554,9 @@ func (c *Chart) View() core.Node {
 					return
 				}
 				if c.dragBoxZoom(e) {
+					return
+				}
+				if c.dragMeasure(e) {
 					return
 				}
 				if c.dragDrawing(e) {

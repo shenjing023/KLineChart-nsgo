@@ -133,3 +133,43 @@ func BenchmarkMarkersPaint2000(b *testing.B) {
 		c.paintMarkers(d, frame)
 	}
 }
+
+// BenchmarkOverlaysPaint100 measures single-frame painting of 100 mixed v0.5.0
+// drawings (filled rectangles, Fibonacci retracements, parallel channels,
+// horizontal rays, text annotations, and trend lines) on a 100k-bar fixture.
+func BenchmarkOverlaysPaint100(b *testing.B) {
+	c := plotFixture(b)
+	size := core.Size{Width: 1280, Height: 640}
+	g := c.geometry(size)
+	vis := g.Time.Visible()
+	items := make([]Drawing, 0, 100)
+	for i := 0; i < 100; i++ {
+		i1 := vis.From + (i*2)%max(1, vis.To-vis.From-20)
+		i2 := min(vis.To-1, i1+15)
+		i3 := min(vis.To-1, i1+8)
+		p1 := DataPoint{Pane: PricePane, Timestamp: c.data.Bar(i1).Timestamp, Value: c.data.Bar(i1).Low}
+		p2 := DataPoint{Pane: PricePane, Timestamp: c.data.Bar(i2).Timestamp, Value: c.data.Bar(i2).High}
+		p3 := DataPoint{Pane: PricePane, Timestamp: c.data.Bar(i3).Timestamp, Value: c.data.Bar(i3).High + 2.5}
+		switch i % 5 {
+		case 0:
+			items = append(items, Drawing{ID: "r", Kind: Rectangle, Start: p1, End: &p2, Style: &DrawingStyle{FillAlpha: 0.12}})
+		case 1:
+			items = append(items, Drawing{ID: "f", Kind: FibonacciRetracement, Start: p1, End: &p2})
+		case 2:
+			items = append(items, Drawing{ID: "c", Kind: ParallelChannel, Start: p1, End: &p2, Third: &p3})
+		case 3:
+			items = append(items, Drawing{ID: "t", Kind: TextAnnotation, Start: p1, Text: "突破位"})
+		default:
+			items = append(items, Drawing{ID: "h", Kind: HorizontalRay, Start: p1})
+		}
+	}
+	c.drawing.items = items
+	p, vol, scales := c.paneScales(g, vis)
+	frame := coordinateFrame{g, p, vol, scales}
+	d := core.NewDrawing(nil)
+	b.ReportAllocs()
+	for b.Loop() {
+		d.Reset()
+		c.paintDrawings(d, frame)
+	}
+}

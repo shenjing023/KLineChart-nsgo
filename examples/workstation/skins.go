@@ -155,9 +155,9 @@ func computeLayout(id skinID, w, h float64, inspectorOpen bool) layoutRects {
 
 	switch id {
 	case skinPaper:
-		topH, bottomH = 48, 76
+		topH, bottomH = 48, 110
 		if narrow {
-			topH, bottomH = 82, 110
+			topH = 82
 		}
 		out.showBottomDock = true
 	case skinStudio:
@@ -176,9 +176,9 @@ func computeLayout(id skinID, w, h float64, inspectorOpen bool) layoutRects {
 			out.showBottomDock = true
 		}
 	case skinTerminal:
-		topH, bottomH = 72, 26
+		topH, bottomH = 106, 26
 		if narrow {
-			topH, bottomH = 108, 42
+			topH, bottomH = 136, 42
 		}
 	default: // skinObsidian
 		topH, leftW, bottomH = 44, 46, 28

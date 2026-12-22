@@ -60,6 +60,10 @@ func (c *Chart) RemovePane(id PaneID) error {
 				c.maximized = ""
 			}
 			c.pruneMarkersForPane(id)
+			c.pruneDrawingHistoryForPane(id)
+			if c.measure.start != nil && c.measure.start.Pane == id {
+				c.CancelMeasure()
+			}
 			c.invalidate()
 			return nil
 		}
