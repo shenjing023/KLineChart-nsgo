@@ -12,12 +12,12 @@ func TestPriceTicksAlignedAndBounded(t *testing.T) {
 		t.Fatalf("not on the expected grid: %v", got[:n])
 	}
 	for _, p := range []PriceScale{
-		{1e15, math.Nextafter(1e15, math.Inf(1))},
-		{1e100, math.Nextafter(1e100, math.Inf(1))},
-		{-math.MaxFloat64, math.MaxFloat64},
-		{0, math.SmallestNonzeroFloat64},
-		{42, 42},
-		{.004001, .004003},
+		{Low: 1e15, High: math.Nextafter(1e15, math.Inf(1))},
+		{Low: 1e100, High: math.Nextafter(1e100, math.Inf(1))},
+		{Low: -math.MaxFloat64, High: math.MaxFloat64},
+		{Low: 0, High: math.SmallestNonzeroFloat64},
+		{Low: 42, High: 42},
+		{Low: .004001, High: .004003},
 	} {
 		values, size := PriceTicks(p, 77, 0)
 		if size < 1 || size > 5 {
@@ -50,7 +50,7 @@ func TestPriceTicksOrdinaryPrecisionAndBoundedFallback(t *testing.T) {
 		{10.001, 10.004, .01, 5, []float64{10.0025}},
 		{math.Copysign(0, -1), math.Copysign(0, -1), .01, 4, []float64{0}},
 	} {
-		ticks, n := PriceTicks(PriceScale{tc.low, tc.high}, tc.limit, tc.minStep)
+		ticks, n := PriceTicks(PriceScale{Low: tc.low, High: tc.high}, tc.limit, tc.minStep)
 		if !slices.Equal(ticks[:n], tc.want) || (ticks[0] == 0 && math.Signbit(ticks[0])) {
 			t.Errorf("[%g,%g] budget %d: got %v, want %v", tc.low, tc.high, tc.limit, ticks[:n], tc.want)
 		}

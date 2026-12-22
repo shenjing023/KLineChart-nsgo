@@ -111,6 +111,14 @@ func (c *Chart) makeLegend(slot int, g chartcore.Geometry) legendDisplay {
 				second.add(averageLabels[k]+" "+label, t.Average[k])
 			}
 		}
+		if c.averagePriceLineVisible {
+			c.vwap.ensure(&c.data, c.options.Timezone)
+			label := "—"
+			if v, ok := c.vwap.value(i); ok {
+				label = c.price(v)
+			}
+			second.add("AVG "+label, t.Average[0])
+		}
 		row = second
 	case VolumePane:
 		first.add("VOL "+briefVolume(bar.Volume), t.Text)

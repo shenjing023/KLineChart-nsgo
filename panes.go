@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"slices"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
@@ -53,6 +54,11 @@ func (c *Chart) RemovePane(id PaneID) error {
 	for i, p := range c.panes {
 		if p.ID == id {
 			c.panes = slices.Delete(c.panes, i, i+1)
+			c.clearManualScale(id)
+			delete(c.collapsed, id)
+			if c.maximized == id {
+				c.maximized = ""
+			}
 			c.invalidate()
 			return nil
 		}
@@ -89,49 +95,521 @@ func paddedRange(low, high, precision float64) chartcore.PriceScale {
 	return chartcore.PriceScale{Low: low - padding, High: high + padding}
 }
 
+func (c *Chart) percentBaseFor(r Range) float64 {
+	if c.priceScaleMode != ScalePercent {
+		return 0
+	}
+	if tile := c.slide.Get(); tile != nil && tile.price.Mode == chartcore.ScaleModePercent && tile.price.Base > 0 {
+		return tile.price.Base
+	}
+	if r.From < r.To && r.From >= 0 && r.From < c.data.Len() {
+		if base := c.data.Bar(r.From).Close; base > 0 && chartcore.Finite(base) {
+			return base
+		}
+	}
+	return 0
+}
+
 func (c *Chart) paneScales(g chartcore.Geometry, r Range) (chartcore.PriceScale, float64, map[PaneID]chartcore.PriceScale) {
 	base, volume := chartcore.VisibleScales(&c.data, r, !c.hideDefaultAverages)
 	precision := math.Pow10(-c.precision)
-	if len(c.indicators) == 0 {
-		return paddedRange(base.Low, base.High, precision), volume, nil
-	}
-	raw := make(map[PaneID]chartcore.PriceScale)
-	for _, in := range c.indicators {
-		if _, ok := g.Bounds(string(in.pane)); !ok {
-			continue
-		}
-		cur, ok := raw[in.pane]
-		if !ok {
-			cur = chartcore.PriceScale{Low: math.Inf(1), High: math.Inf(-1)}
-		}
-		for k, plot := range in.def.Plots {
-			if plot.Kind == PlotHistogram {
-				cur.Low = min(0, cur.Low)
-				cur.High = max(0, cur.High)
+	percentBase := c.percentBaseFor(r)
+	var raw map[PaneID]chartcore.PriceScale
+	if len(c.indicators) > 0 {
+		raw = make(map[PaneID]chartcore.PriceScale)
+		for _, in := range c.indicators {
+			if _, ok := g.Bounds(string(in.pane)); !ok {
+				continue
 			}
-			for i := r.From; i < r.To; i++ {
-				if v := in.series.Value(i, k); chartcore.Finite(v) {
-					cur.Low = min(cur.Low, v)
-					cur.High = max(cur.High, v)
+			cur, ok := raw[in.pane]
+			if !ok {
+				cur = chartcore.PriceScale{Low: math.Inf(1), High: math.Inf(-1)}
+			}
+			for k, plot := range in.def.Plots {
+				if plot.Kind == PlotHistogram {
+					cur.Low = min(0, cur.Low)
+					cur.High = max(0, cur.High)
+				}
+				for i := r.From; i < r.To; i++ {
+					if v := in.series.Value(i, k); chartcore.Finite(v) {
+						cur.Low = min(cur.Low, v)
+						cur.High = max(cur.High, v)
+					}
 				}
 			}
+			raw[in.pane] = cur
 		}
-		raw[in.pane] = cur
-	}
-	if cur, ok := raw[PricePane]; ok {
-		base = chartcore.PriceScale{Low: min(cur.Low, base.Low), High: max(cur.High, base.High)}
-	}
-	for _, p := range c.panes {
-		if cur, ok := raw[p.ID]; ok {
-			raw[p.ID] = paddedRange(cur.Low, cur.High, 1e-6)
+		if cur, ok := raw[PricePane]; ok {
+			base = chartcore.PriceScale{Low: min(cur.Low, base.Low), High: max(cur.High, base.High)}
+		}
+		for _, p := range c.panes {
+			if cur, ok := raw[p.ID]; ok {
+				raw[p.ID] = paddedRange(cur.Low, cur.High, 1e-6)
+			}
+		}
+		if cur, ok := raw[VolumePane]; ok {
+			if cur.Low >= 0 {
+				volume = max(volume, cur.High)
+				delete(raw, VolumePane)
+			} else {
+				raw[VolumePane] = paddedRange(cur.Low, max(volume, cur.High), 1e-6)
+			}
 		}
 	}
-	if cur, ok := raw[VolumePane]; ok {
-		if cur.Low >= 0 {
-			volume = max(volume, cur.High)
+	price := paddedPriceRange(base.Low, base.High, precision, c.priceScaleMode, percentBase)
+	if len(c.manualScales) > 0 {
+		if ms, ok := c.manualScales[PricePane]; ok {
+			price = ms
+		}
+		if ms, ok := c.manualScales[VolumePane]; ok {
+			if ms.Low == 0 {
+				volume = ms.High
+				delete(raw, VolumePane)
+			} else {
+				if raw == nil {
+					raw = make(map[PaneID]chartcore.PriceScale)
+				}
+				raw[VolumePane] = ms
+				volume = max(1e-9, math.Abs(ms.High))
+			}
+		}
+		for _, p := range c.panes {
+			if ms, ok := c.manualScales[p.ID]; ok {
+				if raw == nil {
+					raw = make(map[PaneID]chartcore.PriceScale)
+				}
+				raw[p.ID] = ms
+			}
+		}
+	}
+	return price, volume, raw
+}
+
+// PaneAutoScale reports whether pane currently auto-fits its vertical scale.
+func (c *Chart) PaneAutoScale(pane PaneID) bool {
+	c.revision.Get()
+	if !c.hasPane(pane) {
+		return false
+	}
+	_, manual := c.manualScales[pane]
+	return !manual
+}
+
+// ResetPaneScale restores automatic vertical scaling for pane.
+func (c *Chart) ResetPaneScale(pane PaneID) bool {
+	if _, ok := c.manualScales[pane]; !ok {
+		return false
+	}
+	delete(c.manualScales, pane)
+	if c.axisDrag != nil && c.axisDrag.pane == pane {
+		c.axisDrag = nil
+	}
+	c.invalidate()
+	return true
+}
+
+// ResetAllPaneScales restores automatic vertical scaling for every pane.
+func (c *Chart) ResetAllPaneScales() bool {
+	if len(c.manualScales) == 0 {
+		return false
+	}
+	c.clearAllManualScales()
+	c.invalidate()
+	return true
+}
+
+func (c *Chart) clearManualScale(pane PaneID) {
+	delete(c.manualScales, pane)
+	if c.axisDrag != nil && c.axisDrag.pane == pane {
+		c.axisDrag = nil
+	}
+	if c.axisClick.pane == pane {
+		c.axisClick = axisClickState{}
+	}
+}
+
+func (c *Chart) clearAllManualScales() {
+	clear(c.manualScales)
+	c.axisDrag = nil
+	c.axisClick = axisClickState{}
+}
+
+type axisDragState struct {
+	pane      PaneID
+	startY    float64
+	orig      chartcore.PriceScale
+	hadManual bool
+	active    bool
+}
+
+type axisClickState struct {
+	pane PaneID
+	at   time.Time
+	pos  PlotPoint
+}
+
+func (c *Chart) axisPaneAt(g chartcore.Geometry, size core.Size, p PlotPoint) (PaneID, chartcore.PaneBounds, bool) {
+	if g.Width <= 0 || p.X < g.Width || p.X >= float64(size.Width) {
+		return "", chartcore.PaneBounds{}, false
+	}
+	if b, ok := g.Bounds(string(PricePane)); ok && p.Y >= b.Top && p.Y <= b.Bottom {
+		return PricePane, b, true
+	}
+	if b, ok := g.Bounds(string(VolumePane)); ok && p.Y >= b.Top && p.Y <= b.Bottom {
+		return VolumePane, b, true
+	}
+	for _, extra := range g.Extra {
+		if p.Y >= extra.Top && p.Y <= extra.Bottom {
+			return PaneID(extra.ID), extra, true
+		}
+	}
+	return "", chartcore.PaneBounds{}, false
+}
+
+func (c *Chart) prepareAxisDrag(p PlotPoint) bool {
+	c.axisDrag = nil
+	f := c.coordinateFrameFor(c.bounds)
+	pane, _, ok := c.axisPaneAt(f.geometry, c.bounds, p)
+	if !ok {
+		return false
+	}
+	_, scale, ok := f.axis(pane)
+	if !ok || !chartcore.Finite(scale.Low) || !chartcore.Finite(scale.High) || scale.High <= scale.Low {
+		return false
+	}
+	_, hadManual := c.manualScales[pane]
+	c.axisDrag = &axisDragState{
+		pane:      pane,
+		startY:    p.Y,
+		orig:      scale,
+		hadManual: hadManual,
+	}
+	return true
+}
+
+func scaleAxis(orig chartcore.PriceScale, pane PaneID, dy float64) (chartcore.PriceScale, bool) {
+	if !chartcore.Finite(dy) || !chartcore.Finite(orig.Low) || !chartcore.Finite(orig.High) || orig.High <= orig.Low {
+		return chartcore.PriceScale{}, false
+	}
+	factor := math.Exp(min(3, max(-3, dy/140)))
+	if pane == VolumePane && orig.Low == 0 {
+		high := min(1e18, max(1e-6, orig.High*factor))
+		if !chartcore.Finite(high) || high <= 0 {
+			return chartcore.PriceScale{}, false
+		}
+		return chartcore.PriceScale{Low: 0, High: high}, true
+	}
+	if orig.Mode == chartcore.ScaleModeLog && orig.Low > 0 && orig.High > orig.Low {
+		logLow, logHigh := math.Log10(orig.Low), math.Log10(orig.High)
+		mid := (logLow + logHigh) / 2
+		half := min(15, max(1e-4, (logHigh-logLow)/2*factor))
+		lo, hi := math.Pow(10, mid-half), math.Pow(10, mid+half)
+		if lo > 0 && hi > lo && chartcore.Finite(lo) && chartcore.Finite(hi) {
+			return chartcore.PriceScale{Low: lo, High: hi, Mode: chartcore.ScaleModeLog}, true
+		}
+		return chartcore.PriceScale{}, false
+	}
+	mid := (orig.Low + orig.High) / 2
+	span := orig.High - orig.Low
+	minHalf := max(1e-9, math.Abs(mid)*1e-7)
+	maxHalf := max(1e12, span*1e4)
+	half := min(maxHalf, max(minHalf, span/2*factor))
+	lo, hi := mid-half, mid+half
+	if !chartcore.Finite(lo) || !chartcore.Finite(hi) || hi <= lo {
+		return chartcore.PriceScale{}, false
+	}
+	return chartcore.PriceScale{Low: lo, High: hi, Mode: orig.Mode, Base: orig.Base}, true
+}
+
+func (c *Chart) dragAxis(e core.PanEvent) bool {
+	p := plotPoint(e.Position)
+	if e.Phase == core.GestureBegan && c.axisDrag == nil {
+		c.prepareAxisDrag(PlotPoint{p.X - float64(e.Translation.X), p.Y - float64(e.Translation.Y)})
+	}
+	d := c.axisDrag
+	if d == nil {
+		return false
+	}
+	switch e.Phase {
+	case core.GestureBegan:
+		d.active = true
+	case core.GestureCancelled:
+		if d.active {
+			if d.hadManual {
+				c.manualScales[d.pane] = d.orig
+			} else {
+				delete(c.manualScales, d.pane)
+			}
+			c.invalidate()
+		}
+		c.axisDrag = nil
+		return true
+	case core.GestureEnded:
+		defer func() { c.axisDrag = nil }()
+	}
+	if !d.active {
+		return false
+	}
+	if next, ok := scaleAxis(d.orig, d.pane, p.Y-d.startY); ok {
+		if c.manualScales == nil {
+			c.manualScales = make(map[PaneID]chartcore.PriceScale)
+		}
+		c.manualScales[d.pane] = next
+		c.invalidate()
+	}
+	return true
+}
+
+func (c *Chart) pressAxis(p PlotPoint, now time.Time) bool {
+	c.axisDrag = nil
+	pane, _, ok := c.axisPaneAt(c.geometry(c.bounds), c.bounds, p)
+	if !ok {
+		c.axisClick = axisClickState{}
+		return false
+	}
+	const doubleClickWindow = 350 * time.Millisecond
+	const doubleClickDist = 6.0
+	if c.axisClick.pane == pane && !c.axisClick.at.IsZero() &&
+		now.Sub(c.axisClick.at) <= doubleClickWindow &&
+		math.Hypot(p.X-c.axisClick.pos.X, p.Y-c.axisClick.pos.Y) <= doubleClickDist {
+		c.axisClick = axisClickState{}
+		c.ResetPaneScale(pane)
+		return true
+	}
+	c.axisClick = axisClickState{pane: pane, at: now, pos: p}
+	return true
+}
+
+// PaneWeight returns the current layout weight for pane.
+func (c *Chart) PaneWeight(pane PaneID) (float64, bool) {
+	c.revision.Get()
+	return c.paneWeightRaw(pane)
+}
+
+func (c *Chart) paneWeightRaw(pane PaneID) (float64, bool) {
+	switch pane {
+	case PricePane:
+		if c.priceWeight <= 0 {
+			return chartcore.DefaultPriceWeight, true
+		}
+		return c.priceWeight, true
+	case VolumePane:
+		if c.volumeWeight <= 0 {
+			return chartcore.DefaultVolumeWeight, true
+		}
+		return c.volumeWeight, true
+	default:
+		for _, p := range c.panes {
+			if p.ID == pane {
+				return p.Weight, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func (c *Chart) setPaneWeightRaw(pane PaneID, weight float64) bool {
+	switch pane {
+	case PricePane:
+		c.priceWeight = weight
+		return true
+	case VolumePane:
+		c.volumeWeight = weight
+		return true
+	default:
+		for i := range c.panes {
+			if c.panes[i].ID == pane {
+				c.panes[i].Weight = weight
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// SetPaneWeight updates the relative height weight for pane in [0.1, 10].
+func (c *Chart) SetPaneWeight(pane PaneID, weight float64) error {
+	if !c.hasPane(pane) || !chartcore.Finite(weight) || weight < .1 || weight > 10 {
+		return ErrPane
+	}
+	if cur, ok := c.paneWeightRaw(pane); ok && cur == weight {
+		return nil
+	}
+	c.setPaneWeightRaw(pane, weight)
+	c.invalidate()
+	return nil
+}
+
+// PaneCollapsed reports whether pane is currently collapsed.
+func (c *Chart) PaneCollapsed(pane PaneID) bool {
+	c.revision.Get()
+	return c.collapsed[pane]
+}
+
+// SetPaneCollapsed collapses or expands a non-price pane while preserving its
+// indicators, drawings, and data.
+func (c *Chart) SetPaneCollapsed(pane PaneID, collapsed bool) error {
+	if !c.hasPane(pane) || (pane == PricePane && collapsed) {
+		return ErrPane
+	}
+	if c.collapsed[pane] == collapsed {
+		return nil
+	}
+	if collapsed {
+		if c.collapsed == nil {
+			c.collapsed = make(map[PaneID]bool)
+		}
+		c.collapsed[pane] = true
+		if c.maximized == pane {
+			c.maximized = ""
+		}
+	} else {
+		delete(c.collapsed, pane)
+	}
+	c.invalidate()
+	return nil
+}
+
+// MaximizedPane returns the maximized pane ID, or "" in multi-pane mode.
+func (c *Chart) MaximizedPane() PaneID {
+	c.revision.Get()
+	return c.maximized
+}
+
+// SetMaximizedPane expands pane to fill the full plot height, or pass "" to
+// restore the multi-pane layout.
+func (c *Chart) SetMaximizedPane(pane PaneID) error {
+	if pane != "" && !c.hasPane(pane) {
+		return ErrPane
+	}
+	if c.maximized == pane {
+		return nil
+	}
+	c.maximized = pane
+	c.invalidate()
+	return nil
+}
+
+type dividerGuideFrame struct {
+	shown    bool
+	y, width float64
+}
+
+type dividerDragState struct {
+	upperID, lowerID                 PaneID
+	startY                           float64
+	origUpperBot                     float64
+	upperNet, lowerNet               float64
+	origUpperWeight, origLowerWeight float64
+	active                           bool
+}
+
+func paneMinHeight(id PaneID) float64 {
+	switch id {
+	case PricePane:
+		return chartcore.PaneMinPrice
+	case VolumePane:
+		return chartcore.PaneMinVolume
+	default:
+		return chartcore.PaneMinExtra
+	}
+}
+
+func (c *Chart) dividerAt(g chartcore.Geometry, p PlotPoint) (upper, lower chartcore.PaneBounds, gapMid float64, ok bool) {
+	if c.maximized != "" || g.Width <= 0 || p.X < 0 || p.X >= g.Width {
+		return chartcore.PaneBounds{}, chartcore.PaneBounds{}, 0, false
+	}
+	vis := g.VisiblePanes()
+	for i := 0; i < len(vis)-1; i++ {
+		if p.Y >= vis[i].Bottom-2 && p.Y <= vis[i+1].Top+2 {
+			return vis[i], vis[i+1], (vis[i].Bottom + vis[i+1].Top) / 2, true
+		}
+	}
+	return chartcore.PaneBounds{}, chartcore.PaneBounds{}, 0, false
+}
+
+func (c *Chart) prepareDividerDrag(p PlotPoint) bool {
+	c.dividerDrag = nil
+	g := c.geometry(c.bounds)
+	upper, lower, _, ok := c.dividerAt(g, p)
+	if !ok {
+		return false
+	}
+	uID, lID := PaneID(upper.ID), PaneID(lower.ID)
+	uW, ok1 := c.paneWeightRaw(uID)
+	lW, ok2 := c.paneWeightRaw(lID)
+	if !ok1 || !ok2 {
+		return false
+	}
+	c.dividerDrag = &dividerDragState{
+		upperID:         uID,
+		lowerID:         lID,
+		startY:          p.Y,
+		origUpperBot:    upper.Bottom,
+		upperNet:        max(0, (upper.Bottom-upper.Top)-paneMinHeight(uID)),
+		lowerNet:        max(0, (lower.Bottom-lower.Top)-paneMinHeight(lID)),
+		origUpperWeight: uW,
+		origLowerWeight: lW,
+	}
+	return true
+}
+
+func (c *Chart) dragDivider(e core.PanEvent) bool {
+	p := plotPoint(e.Position)
+	if e.Phase == core.GestureBegan && c.dividerDrag == nil {
+		c.prepareDividerDrag(PlotPoint{p.X - float64(e.Translation.X), p.Y - float64(e.Translation.Y)})
+	}
+	d := c.dividerDrag
+	if d == nil {
+		return false
+	}
+	switch e.Phase {
+	case core.GestureBegan:
+		d.active = true
+	case core.GestureCancelled:
+		if d.active {
+			c.setPaneWeightRaw(d.upperID, d.origUpperWeight)
+			c.setPaneWeightRaw(d.lowerID, d.origLowerWeight)
+			c.dividerGuide.Set(dividerGuideFrame{})
+			c.invalidate()
+		}
+		c.dividerDrag = nil
+		return true
+	case core.GestureEnded:
+		defer func() {
+			c.dividerDrag = nil
+			c.dividerGuide.Set(dividerGuideFrame{})
+		}()
+	}
+	if !d.active {
+		return false
+	}
+	dy := min(d.lowerNet, max(-d.upperNet, p.Y-d.startY))
+	sumNet := d.upperNet + d.lowerNet
+	sumW := d.origUpperWeight + d.origLowerWeight
+	if sumNet > 0 && sumW > 0 {
+		wMin := min(0.1, sumW/2)
+		lo := max(wMin, sumW-10.0)
+		hi := min(10.0, sumW-wMin)
+		var newUpperW, newLowerW float64
+		if lo <= hi {
+			newUpperW = min(hi, max(lo, sumW*(d.upperNet+dy)/sumNet))
+			newLowerW = sumW - newUpperW
 		} else {
-			raw[VolumePane] = paddedRange(cur.Low, max(volume, cur.High), 1e-6)
+			newUpperW = min(10.0, max(wMin, sumW*(d.upperNet+dy)/sumNet))
+			newLowerW = min(10.0, max(wMin, sumW-newUpperW))
 		}
+		c.setPaneWeightRaw(d.upperID, newUpperW)
+		c.setPaneWeightRaw(d.lowerID, newLowerW)
 	}
-	return paddedRange(base.Low, base.High, precision), volume, raw
+	g := c.geometry(c.bounds)
+	if e.Phase != core.GestureEnded {
+		guideY := d.origUpperBot + dy + chartcore.PaneGap/2
+		if upperB, ok := g.Bounds(string(d.upperID)); ok {
+			guideY = upperB.Bottom + chartcore.PaneGap/2
+		}
+		c.dividerGuide.Set(dividerGuideFrame{shown: true, y: guideY, width: g.Width})
+	}
+	c.invalidate()
+	return true
 }

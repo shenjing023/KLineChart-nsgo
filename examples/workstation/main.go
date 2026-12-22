@@ -52,7 +52,7 @@ func main() {
 	symbol := flag.String("symbol", "", "可选 CSV 品种代码（默认取文件名）")
 	interval := flag.String("interval", "source", "可选 CSV 周期元信息")
 	live := flag.Bool("live-stdin", false, "先加载完整 CSV 历史，再从标准输入逐行接收实时 OHLCV")
-	styles := flag.String("style", "candle", "主图形态: candle, hollow, ohlc 或 line")
+	styles := flag.String("style", "candle", "主图形态: candle, hollow, ohlc, line 或 area")
 	extra := flag.String("indicator", "", "可选附图指标: "+strings.Join(extraIndicators[1:], ", "))
 	skinFlag := flag.String("skin", string(skinObsidian), "界面皮肤: obsidian, paper, studio 或 terminal")
 	flag.Parse()
@@ -152,6 +152,7 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 	skinSig := core.NewSignal(cx, initialSkin)
 	inspectorOpen := core.NewSignal(cx, true)
 	maVisible := core.NewSignal(cx, c.DefaultAveragesVisible())
+	vwapVisible := core.NewSignal(cx, c.AveragePriceLineVisible())
 	extraInd := core.NewSignal(cx, o.indicator)
 	replaying := core.NewSignal(cx, false)
 	activeTool := core.NewSignal(cx, chart.DrawingKind(""))
@@ -446,6 +447,8 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 			return "OHLC"
 		case chart.PriceLine:
 			return "折线"
+		case chart.PriceArea:
+			return "分时"
 		default:
 			return "实体"
 		}
@@ -458,9 +461,31 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 			chart.PriceCandles: chart.PriceHollow,
 			chart.PriceHollow:  chart.PriceOHLC,
 			chart.PriceOHLC:    chart.PriceLine,
-			chart.PriceLine:    chart.PriceCandles,
+			chart.PriceLine:    chart.PriceArea,
+			chart.PriceArea:    chart.PriceCandles,
 		}
 		setPriceStyle(m[c.PriceStyle()])
+	}
+	scaleNameZH := func(m chart.PriceScaleMode) string {
+		switch m {
+		case chart.ScaleLog:
+			return "对数"
+		case chart.ScalePercent:
+			return "百分"
+		default:
+			return "线性"
+		}
+	}
+	setScaleMode := func(next chart.PriceScaleMode) {
+		notify("价格坐标: "+scaleNameZH(next), c.SetPriceScaleMode(next))
+	}
+	cycleScaleMode := func() {
+		m := map[chart.PriceScaleMode]chart.PriceScaleMode{
+			chart.ScaleLinear:  chart.ScaleLog,
+			chart.ScaleLog:     chart.ScalePercent,
+			chart.ScalePercent: chart.ScaleLinear,
+		}
+		setScaleMode(m[c.PriceScaleMode()])
 	}
 	toggleMA := func() {
 		next := !c.DefaultAveragesVisible()
@@ -473,6 +498,42 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 				status.Set("已隐藏均线")
 			}
 		})
+	}
+	toggleVWAP := func() {
+		next := !c.AveragePriceLineVisible()
+		cx.Batch(func() {
+			c.SetAveragePriceLineVisible(next)
+			vwapVisible.Set(next)
+			if next {
+				status.Set("已开启分时均价线")
+			} else {
+				status.Set("已关闭分时均价线")
+			}
+		})
+	}
+	toggleBoxZoom := func() {
+		if c.BoxZoomActive() {
+			c.CancelBoxZoom()
+			status.Set("已取消框选放大")
+			return
+		}
+		activeTool.Set("")
+		c.BeginBoxZoom()
+		status.Set("拖拽框选区间放大 [Esc 取消]")
+	}
+	toggleMaximizePrice := func() {
+		if c.MaximizedPane() != "" {
+			notify("已恢复多窗格", c.SetMaximizedPane(""))
+			return
+		}
+		notify("主图已最大化", c.SetMaximizedPane(chart.PricePane))
+	}
+	resetYScales := func() {
+		if c.ResetAllPaneScales() {
+			status.Set("已重置全部 Y 轴缩放")
+		} else {
+			status.Set("所有窗格均为自动 Y 轴")
+		}
 	}
 	isToolActive := func(kind chart.DrawingKind) bool {
 		if activeTool.Get() != kind {
@@ -637,7 +698,7 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 	viewGroup := func(sc *core.Scope, s skinSpec, v btnVariant) []core.Node {
 		return []core.Node{
 			flatButton(sc, btnOpts{
-				id: "indicator-select", w: 54, h: 26, variant: v, skin: s,
+				id: "indicator-select", w: 46, h: 26, variant: v, skin: s,
 				active: func() bool { return extraInd.Get() != "" },
 				labelFunc: func() string {
 					if cur := extraInd.Get(); cur != "" {
@@ -651,14 +712,46 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 				onClick: cycleIndicator,
 			}),
 			flatButton(sc, btnOpts{
-				id: "style", w: 40, h: 26, variant: v, skin: s,
+				id: "style", w: 36, h: 26, variant: v, skin: s,
 				labelFunc: func() string { return styleNameZH(c.PriceStyle()) },
 				onClick:   cyclePriceStyle,
 			}),
 			flatButton(sc, btnOpts{
-				id: "ma-toggle", label: "均线", w: 36, h: 26, variant: v, skin: s,
+				id: "scale-mode", w: 34, h: 26, variant: v, skin: s,
+				active:    func() bool { return c.PriceScaleMode() != chart.ScaleLinear },
+				labelFunc: func() string { return scaleNameZH(c.PriceScaleMode()) },
+				onClick:   cycleScaleMode,
+			}),
+			flatButton(sc, btnOpts{
+				id: "ma-toggle", label: "均线", w: 34, h: 26, variant: v, skin: s,
 				active:  func() bool { return maVisible.Get() },
 				onClick: toggleMA,
+			}),
+			flatButton(sc, btnOpts{
+				id: "vwap-toggle", label: "均价", w: 34, h: 26, variant: v, skin: s,
+				active:  func() bool { return vwapVisible.Get() },
+				onClick: toggleVWAP,
+			}),
+			flatButton(sc, btnOpts{
+				id: "box-zoom", label: "框选", w: 34, h: 26, variant: v, skin: s,
+				active:  func() bool { return c.BoxZoomActive() },
+				onClick: toggleBoxZoom,
+			}),
+			flatButton(sc, btnOpts{
+				id: "pane-max", w: 34, h: 26, variant: v, skin: s,
+				active: func() bool { return c.MaximizedPane() != "" },
+				labelFunc: func() string {
+					if c.MaximizedPane() != "" {
+						return "还原"
+					}
+					return "全屏"
+				},
+				onClick: toggleMaximizePrice,
+			}),
+			flatButton(sc, btnOpts{
+				id: "reset-y", label: "重置Y", w: 40, h: 26, variant: v, skin: s,
+				active:  func() bool { return !c.PaneAutoScale(chart.PricePane) || !c.PaneAutoScale(chart.VolumePane) },
+				onClick: resetYScales,
 			}),
 		}
 	}
@@ -1127,7 +1220,7 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 					})
 					playbackRow := core.View{Style: core.Style{Direction: core.Row, Gap: 4, Wrap: core.Wrap}, Children: navGroup(sc, s, btnCard)}
 
-					// Card 2: Direct price styles + indicators
+					// Card 2: Direct price styles + scale mode + indicators
 					styleChoices := []struct {
 						id, label string
 						style     chart.PriceStyle
@@ -1136,17 +1229,37 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 						{"style-hollow", "空心", chart.PriceHollow},
 						{"style-ohlc", "OHLC", chart.PriceOHLC},
 						{"style-line", "折线", chart.PriceLine},
+						{"style-area", "分时", chart.PriceArea},
 					}
 					styleBtns := make([]core.Node, 0, len(styleChoices))
 					for _, scItem := range styleChoices {
 						item := scItem
 						styleBtns = append(styleBtns, flatButton(sc, btnOpts{
-							id: item.id, label: item.label, w: 54, h: 24, variant: btnSegment, skin: s,
+							id: item.id, label: item.label, w: 43, h: 24, variant: btnSegment, skin: s,
 							active:  func() bool { return c.PriceStyle() == item.style },
 							onClick: func() { setPriceStyle(item.style) },
 						}))
 					}
 					styleBar := segmentedTrack(s, 232, 28, styleBtns)
+
+					scaleChoices := []struct {
+						id, label string
+						mode      chart.PriceScaleMode
+					}{
+						{"scale-linear", "线性坐标", chart.ScaleLinear},
+						{"scale-log", "对数坐标", chart.ScaleLog},
+						{"scale-percent", "百分比", chart.ScalePercent},
+					}
+					scaleBtns := make([]core.Node, 0, len(scaleChoices))
+					for _, sm := range scaleChoices {
+						item := sm
+						scaleBtns = append(scaleBtns, flatButton(sc, btnOpts{
+							id: item.id, label: item.label, w: 74, h: 24, variant: btnSegment, skin: s,
+							active:  func() bool { return c.PriceScaleMode() == item.mode },
+							onClick: func() { setScaleMode(item.mode) },
+						}))
+					}
+					scaleBar := segmentedTrack(s, 232, 28, scaleBtns)
 
 					indGrid := make([]core.Node, 0, len(extraIndicators))
 					for _, indID := range extraIndicators {
@@ -1228,7 +1341,7 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 										Style: core.Style{Width: core.Pct(100), Padding: core.All(10), Gap: 10},
 										Children: []core.Node{
 											cardBox(s, "行情与回放", []core.Node{summary, playbackRow}),
-											cardBox(s, "视图与指标", []core.Node{styleBar, quickViewRow, indRow}),
+											cardBox(s, "视图与指标", []core.Node{styleBar, scaleBar, quickViewRow, indRow}),
 											cardBox(s, "画线管理", []core.Node{persistRow, drawingList}),
 										},
 									},
@@ -1275,9 +1388,9 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 						controls = append(controls, toolbarSep(26, s.border))
 						controls = append(controls, persistGroup(sc, s, btnGhost)...)
 
-						dockW := min(w-24, 796.0)
+						dockW := min(w-24, 980.0)
 						if id == skinStudio {
-							dockW = min(w-24, 540.0)
+							dockW = min(w-24, 720.0)
 						}
 						dockH := 38.0
 						if f.narrow {

@@ -70,6 +70,7 @@ func (c *Chart) SetTimezone(tz *time.Location) {
 	}
 	if c.options.Timezone != tz {
 		c.options.Timezone = tz
+		c.vwap.reset()
 		c.appearance.Update(func(x uint64) uint64 { return x + 1 })
 		c.invalidate()
 	}

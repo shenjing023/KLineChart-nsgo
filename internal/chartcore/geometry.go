@@ -28,53 +28,151 @@ func PlotWidth(w, h float64, precision int) float64 {
 	return max(0, w-(70+5*float64(max(0, precision-2))))
 }
 
+const (
+	DefaultPriceWeight  = 3.6
+	DefaultVolumeWeight = 1.1
+	PaneMinPrice        = 40.0
+	PaneMinVolume       = 24.0
+	PaneMinExtra        = 33.0
+	PaneGap             = 10.0
+)
+
+type LayoutConfig struct {
+	PriceWeight     float64
+	VolumeWeight    float64
+	VolumeCollapsed bool
+	Maximized       string
+	Extra           []Pane
+}
+
 func Layout(w, h float64, precision int, view Viewport) Geometry {
 	return LayoutPanes(w, h, precision, view, nil)
 }
 
 func LayoutPanes(w, h float64, precision int, view Viewport, extra []Pane) Geometry {
+	return LayoutPanesConfig(w, h, precision, view, LayoutConfig{
+		PriceWeight:  DefaultPriceWeight,
+		VolumeWeight: DefaultVolumeWeight,
+		Extra:        extra,
+	})
+}
+
+func LayoutPanesConfig(w, h float64, precision int, view Viewport, cfg LayoutConfig) Geometry {
 	width := PlotWidth(w, h, precision)
 	if width == 0 {
 		return Geometry{}
 	}
-	g := Geometry{Width: width, PriceTop: 43, VolumeBottom: h - 27, Time: view.Projection(width)}
-	g.VolumeTop = g.VolumeBottom - max(24, (g.VolumeBottom-g.PriceTop)*.20)
-	g.PriceBottom = g.VolumeTop - 10
+	const top = 43.0
+	bottom := h - 27.0
+	g := Geometry{Width: width, Time: view.Projection(width)}
+
+	if cfg.Maximized != "" {
+		switch cfg.Maximized {
+		case PricePane:
+			g.PriceTop, g.PriceBottom = top, bottom
+			return g
+		case VolumePane:
+			g.VolumeTop, g.VolumeBottom = top, bottom
+			return g
+		default:
+			for _, p := range cfg.Extra {
+				if p.ID == cfg.Maximized {
+					g.Extra = []PaneBounds{{ID: p.ID, Top: top, Bottom: bottom}}
+					return g
+				}
+			}
+		}
+	}
+
+	pw := cfg.PriceWeight
+	if !Finite(pw) || pw <= 0 {
+		pw = DefaultPriceWeight
+	}
+	vw := cfg.VolumeWeight
+	if !Finite(vw) || vw <= 0 {
+		vw = DefaultVolumeWeight
+	}
+
+	baseMin := 144.0
+	if cfg.VolumeCollapsed {
+		baseMin = 110.0
+	}
+	count := min(len(cfg.Extra), max(0, int((h-baseMin)/43)))
+	extra := cfg.Extra[:count]
+
 	if len(extra) == 0 {
+		if cfg.VolumeCollapsed {
+			g.PriceTop, g.PriceBottom = top, bottom
+			return g
+		}
+		g.PriceTop = top
+		g.VolumeBottom = bottom
+		if pw == DefaultPriceWeight && vw == DefaultVolumeWeight {
+			g.VolumeTop = g.VolumeBottom - max(PaneMinVolume, (g.VolumeBottom-g.PriceTop)*.20)
+			g.PriceBottom = g.VolumeTop - PaneGap
+			return g
+		}
+		remaining := max(0, bottom-top-PaneGap-PaneMinPrice-PaneMinVolume)
+		g.PriceBottom = top + PaneMinPrice + remaining*pw/(pw+vw)
+		g.VolumeTop = g.PriceBottom + PaneGap
 		return g
 	}
-	count := min(len(extra), max(0, int((h-144)/43)))
-	if count == 0 {
-		return g
+
+	fixed := PaneMinPrice + float64(count)*(PaneGap+PaneMinExtra)
+	totalWeight := pw
+	if !cfg.VolumeCollapsed {
+		fixed += PaneGap + PaneMinVolume
+		totalWeight += vw
 	}
-	extra = extra[:count]
-	remaining := g.VolumeBottom - g.PriceTop - 10*float64(count+1) - 40 - 24 - 33*float64(count)
-	totalWeight := 4.7
 	for _, p := range extra {
 		totalWeight += p.Weight
 	}
-	g.PriceBottom = g.PriceTop + 40 + remaining*3.6/totalWeight
-	g.VolumeTop = g.PriceBottom + 10
-	g.VolumeBottom = g.VolumeTop + 24 + remaining*1.1/totalWeight
+	remaining := max(0, bottom-top-fixed)
+	g.PriceTop = top
+	g.PriceBottom = top + PaneMinPrice + remaining*pw/totalWeight
+	last := g.PriceBottom
+	if !cfg.VolumeCollapsed {
+		g.VolumeTop = last + PaneGap
+		g.VolumeBottom = g.VolumeTop + PaneMinVolume + remaining*vw/totalWeight
+		last = g.VolumeBottom
+	}
 	g.Extra = make([]PaneBounds, 0, count)
-	last := g.VolumeBottom
 	for _, p := range extra {
-		top := last + 10
-		last = top + 33 + remaining*p.Weight/totalWeight
-		g.Extra = append(g.Extra, PaneBounds{p.ID, top, last})
+		etop := last + PaneGap
+		last = etop + PaneMinExtra + remaining*p.Weight/totalWeight
+		g.Extra = append(g.Extra, PaneBounds{p.ID, etop, last})
 	}
 	return g
 }
 
+func (g Geometry) VisiblePanes() []PaneBounds {
+	if g.Width <= 0 {
+		return nil
+	}
+	out := make([]PaneBounds, 0, 2+len(g.Extra))
+	if g.PriceBottom > g.PriceTop {
+		out = append(out, PaneBounds{PricePane, g.PriceTop, g.PriceBottom})
+	}
+	if g.VolumeBottom > g.VolumeTop {
+		out = append(out, PaneBounds{VolumePane, g.VolumeTop, g.VolumeBottom})
+	}
+	for _, p := range g.Extra {
+		if p.Bottom > p.Top {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 func (g Geometry) Pane(y float64) string {
-	if y >= g.PriceTop && y < g.PriceBottom {
+	if g.PriceBottom > g.PriceTop && y >= g.PriceTop && y < g.PriceBottom {
 		return PricePane
 	}
-	if y >= g.VolumeTop && y < g.VolumeBottom {
+	if g.VolumeBottom > g.VolumeTop && y >= g.VolumeTop && y < g.VolumeBottom {
 		return VolumePane
 	}
 	for _, p := range g.Extra {
-		if y >= p.Top && y < p.Bottom {
+		if p.Bottom > p.Top && y >= p.Top && y < p.Bottom {
 			return p.ID
 		}
 	}
@@ -83,32 +181,68 @@ func (g Geometry) Pane(y float64) string {
 func (g Geometry) Bounds(id string) (PaneBounds, bool) {
 	switch id {
 	case PricePane:
-		return PaneBounds{PricePane, g.PriceTop, g.PriceBottom}, g.Width > 0
+		return PaneBounds{PricePane, g.PriceTop, g.PriceBottom}, g.Width > 0 && g.PriceBottom > g.PriceTop
 	case VolumePane:
-		return PaneBounds{VolumePane, g.VolumeTop, g.VolumeBottom}, g.Width > 0
+		return PaneBounds{VolumePane, g.VolumeTop, g.VolumeBottom}, g.Width > 0 && g.VolumeBottom > g.VolumeTop
 	}
 	for _, p := range g.Extra {
-		if p.ID == id {
+		if p.ID == id && p.Bottom > p.Top {
 			return p, true
 		}
 	}
 	return PaneBounds{}, false
 }
+func (g Geometry) Top() float64 {
+	if g.PriceBottom > g.PriceTop {
+		return g.PriceTop
+	}
+	if g.VolumeBottom > g.VolumeTop {
+		return g.VolumeTop
+	}
+	if len(g.Extra) > 0 {
+		return g.Extra[0].Top
+	}
+	return 0
+}
 func (g Geometry) Bottom() float64 {
 	if n := len(g.Extra); n > 0 {
 		return g.Extra[n-1].Bottom
 	}
-	return g.VolumeBottom
+	if g.VolumeBottom > g.VolumeTop {
+		return g.VolumeBottom
+	}
+	if g.PriceBottom > g.PriceTop {
+		return g.PriceBottom
+	}
+	return 0
 }
 
-type PriceScale struct{ Low, High float64 }
+const (
+	ScaleModeLinear  uint8 = 0
+	ScaleModeLog     uint8 = 1
+	ScaleModePercent uint8 = 2
+)
+
+type PriceScale struct {
+	Low, High float64
+	Mode      uint8
+	Base      float64
+}
+
+func (p PriceScale) isLog() bool {
+	return p.Mode == ScaleModeLog && p.Low > 0 && p.High > p.Low && Finite(p.Low) && Finite(p.High)
+}
+
+func (p PriceScale) isPercent() bool {
+	return p.Mode == ScaleModePercent && p.Base > 0 && Finite(p.Base)
+}
 
 func RawPriceScale(s *Store, r Range) PriceScale {
 	p, _ := VisibleScales(s, r, true)
 	return p
 }
 func VisibleScales(s *Store, r Range, averages bool) (PriceScale, float64) {
-	p := PriceScale{math.Inf(1), math.Inf(-1)}
+	p := PriceScale{Low: math.Inf(1), High: math.Inf(-1)}
 	volume := 0.0
 	for i := r.From; i < r.To; i++ {
 		b := s.Bar(i)
@@ -127,7 +261,7 @@ func VisibleScales(s *Store, r Range, averages bool) (PriceScale, float64) {
 func ScaleFor(s *Store, r Range, precision int) (p PriceScale, volume float64) {
 	p, volume = VisibleScales(s, r, true)
 	if !Finite(p.Low) {
-		return PriceScale{0, 1}, 0
+		return PriceScale{Low: 0, High: 1}, 0
 	}
 	pad := (p.High - p.Low) * .08
 	if pad == 0 {
@@ -138,8 +272,23 @@ func ScaleFor(s *Store, r Range, precision int) (p PriceScale, volume float64) {
 }
 
 func (p PriceScale) Y(v, top, bottom float64) float64 {
+	if p.isLog() {
+		if v <= 0 {
+			v = p.Low * 1e-6
+			if v <= 0 {
+				v = math.SmallestNonzeroFloat64
+			}
+		}
+		logLow, logHigh := math.Log10(p.Low), math.Log10(p.High)
+		return top + ((logHigh-math.Log10(v))/(logHigh-logLow))*(bottom-top)
+	}
 	return top + ((p.High-v)/(p.High-p.Low))*(bottom-top)
 }
 func (p PriceScale) ValueAt(y, top, bottom float64) float64 {
+	if p.isLog() {
+		logLow, logHigh := math.Log10(p.Low), math.Log10(p.High)
+		logV := logHigh - ((y-top)/(bottom-top))*(logHigh-logLow)
+		return math.Pow(10, logV)
+	}
 	return p.High - ((y-top)/(bottom-top))*(p.High-p.Low)
 }

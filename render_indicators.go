@@ -10,7 +10,7 @@ import (
 func shortNumber(v float64) string { return strconv.FormatFloat(v, 'g', 4, 64) }
 
 func volumeScale(volume float64, scales map[PaneID]chartcore.PriceScale) chartcore.PriceScale {
-	if custom, ok := scales[VolumePane]; ok && custom.Low < 0 {
+	if custom, ok := scales[VolumePane]; ok {
 		return custom
 	}
 	if volume == 0 {

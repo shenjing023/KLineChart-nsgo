@@ -96,4 +96,40 @@ func TestStudioInspectorDirectControlsAndTimeframes(t *testing.T) {
 	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "已显示均线") {
 		t.Fatalf("expected MA shown, got %q", st)
 	}
+
+	// v0.3 controls: PriceArea, scale modes, VWAP, box zoom, pane maximize, reset Y.
+	app.Press("id:style-area")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "主图形态: 分时") {
+		t.Fatalf("expected area style, got %q", st)
+	}
+	app.Press("id:scale-log")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "价格坐标: 对数") {
+		t.Fatalf("expected log scale, got %q", st)
+	}
+	app.Press("id:scale-percent")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "价格坐标: 百分") {
+		t.Fatalf("expected percent scale, got %q", st)
+	}
+	app.Press("id:scale-linear")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "价格坐标: 线性") {
+		t.Fatalf("expected linear scale, got %q", st)
+	}
+	app.Press("id:vwap-toggle")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "已开启分时均价线") {
+		t.Fatalf("expected VWAP enabled, got %q", st)
+	}
+	app.Press("id:box-zoom")
+	if st := app.Find("id:work-state").Text; !strings.Contains(st, "框选") {
+		t.Fatalf("expected box zoom armed, got %q", st)
+	}
+	app.Press("id:box-zoom")
+	app.Press("id:pane-max")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "主图已最大化") {
+		t.Fatalf("expected maximized price pane, got %q", st)
+	}
+	app.Press("id:pane-max")
+	if st := app.Find("id:work-state").Text; !strings.HasSuffix(st, "已恢复多窗格") {
+		t.Fatalf("expected restored multi-pane, got %q", st)
+	}
+	app.Press("id:reset-y")
 }

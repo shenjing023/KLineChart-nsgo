@@ -89,7 +89,7 @@ Series、绘图 ID、形状和时间戳/值/窗格 ID。不持久化像素、数
 
 ## 原生价格样式和扩展画线
 
-`SetPriceStyle` 接受 `PriceCandles`、`PriceHollow`、`PriceOHLC` 或 `PriceLine`。只切换价格绘制方式；不改变数据、均线、指针读到的 OHLCV、跟随状态或时间/价格锚点。末根图块与底图采用同一形态，收盘折线跨图块保持连续。
+`SetPriceStyle` 接受 `PriceCandles`、`PriceHollow`、`PriceOHLC`、`PriceLine` 或 `PriceArea`。只切换价格绘制方式；不改变数据、均线、指针读到的 OHLCV、跟随状态或时间/价格锚点。末根图块与底图采用同一形态，收盘折线与分时面积跨图块保持连续且无二次透明叠乘。
 
 `BeginDrawing(VerticalLine)` 与 `HorizontalLine` 只需一个数据锚点。两点工具为 `TrendLine`、`Rectangle`、`FibonacciRetracement`、`RayLine`、`StraightLine`。斐波那契线显示从第一个锚点价格到第二个价格的 0/23.6/38.2/50/61.8/78.6/100%，方向可反转。所有图形共用呈现和命中的裁剪几何，离屏数据不会污染轴范围。两点工具可编辑任一端点或平移整体。水平线只改变值，垂直线只改变时间戳。JSON 仍为 v1 结构；旧应用只识别旧的 kind，遇到未知 kind 会拒绝恢复而不改变已有图形。
 
@@ -120,3 +120,10 @@ Series、绘图 ID、形状和时间戳/值/窗格 ID。不持久化像素、数
   `FailHistory(req.RequestID)`，直到下一次用户操作或显式请求才重试。
   过期的令牌返回 `ErrHistoryRequest`，不会写数据。更换序列、设置新处理器或独立
   `PrependSeries` 成功都会使旧令牌失效，宿主可同时取消自己的后台取数。
+
+## v0.3 坐标轴、多窗格与分时框选交互
+
+- **价格坐标模式**：`SetPriceScaleMode(ScaleLinear | ScaleLog | ScalePercent)` / `PriceScaleMode()` 切换主图纵轴映射，不修改已存储的 OHLCV 或画线 JSON 原始价格。可见区含 `<= 0` 价格时对数模式自动安全回退线性；百分比模式以可见区首根收盘价为 `0%` 基准（拖动条带期间锁定基准防重建，松手刷新）。
+- **右侧 Y 轴手势缩放与复位**：拖拽任意窗格右轴区域可独立拉伸/压缩该窗格纵轴（成交量固定底边 `0`）；双击右轴（`<= 350 ms`、`<= 6 pt`）或调用 `ResetPaneScale(pane)` / `ResetAllPaneScales()` 恢复自动贴合，`PaneAutoScale(pane)` 查询状态。
+- **多窗格拖拽调高、折叠与最大化**：拖拽相邻窗格间隙可等和调整两者权重并受最小高度保护；提供 `PaneWeight` / `SetPaneWeight`、`PaneCollapsed` / `SetPaneCollapsed`（主图不可折叠）及 `MaximizedPane` / `SetMaximizedPane`（传 `""` 恢复），折叠或最大化期间保留全部指标缓存与画线。
+- **分时面积图、惰性均价线与框选放大**：`SetPriceStyle(PriceArea)` 启用分时面积图；`SetAveragePriceLineVisible(true)` 按当前时区自然日惰性计算分时 VWAP（关闭时释放缓冲、零分配）；`BeginBoxZoom()` / `CancelBoxZoom()` / `BoxZoomActive()` 或 `Shift + 拖动` 支持框选区间放大；`SetWheelZoomSensitivity(factor)` 调整滚轮灵敏度（默认 `1.0`，范围 `[0.25, 4.0]`）。

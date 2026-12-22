@@ -127,6 +127,20 @@ func (v *Viewport) Zoom(space, x float64) bool {
 	return true
 }
 
+// FocusRange zooms to display bars [from, to] inclusive and exits follow mode.
+func (v *Viewport) FocusRange(from, to int) bool {
+	if v.width <= 0 || v.count == 0 || from < 0 || to >= v.count || to <= from {
+		return false
+	}
+	old := *v
+	span := float64(to - from + 1)
+	v.space = min(maxSpace, max(minSpace, v.width/span))
+	v.left = float64(from)
+	v.follow = false
+	v.clamp()
+	return *v != old
+}
+
 func (v Viewport) limits() (lo, hi float64) {
 	if v.count == 0 || v.space <= 0 {
 		return 0, 0

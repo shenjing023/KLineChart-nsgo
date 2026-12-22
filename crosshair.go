@@ -87,7 +87,8 @@ func (c *Chart) makeCursorFrame() cursorFrame {
 	}
 	tx = max(4, min(width-boxW-4, tx))
 	bar := c.data.Bar(i)
-	tipY := g.PriceTop + 4
+	top := g.Top()
+	tipY := top + 4
 	boxH := min(84.0, g.Bottom()-tipY)
 	change, hasChange := 0.0, false
 	if i > 0 {
@@ -110,7 +111,7 @@ func (c *Chart) makeCursorFrame() cursorFrame {
 		}
 	}
 	return cursorFrame{
-		shown: true, pane: PaneID(pane), index: i, x: x, y: cur.y, plotWidth: g.Width, top: g.PriceTop, bottom: g.Bottom(),
+		shown: true, pane: PaneID(pane), index: i, x: x, y: cur.y, plotWidth: g.Width, top: top, bottom: g.Bottom(),
 		tipX: tx, tipY: tipY,
 		content: cursorContent{true, bar, change, hasChange, boxW, boxH},
 		readout: readout, readoutY: readoutY,

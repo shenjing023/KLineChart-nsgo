@@ -10,6 +10,101 @@ func PriceTicks(scale PriceScale, limit int, minStep float64) (ticks [5]float64,
 	if limit <= 0 || !Finite(low) || !Finite(high) || low > high {
 		return
 	}
+	if scale.isLog() {
+		return logPriceTicks(low, high, min(limit, len(ticks)), minStep)
+	}
+	if scale.isPercent() {
+		return percentPriceTicks(low, high, scale.Base, min(limit, len(ticks)))
+	}
+	return linearPriceTicks(low, high, limit, minStep)
+}
+
+func logPriceTicks(low, high float64, limit int, minStep float64) (ticks [5]float64, count int) {
+	if limit == 1 || low == high {
+		ticks[0] = math.Pow(10, (math.Log10(low)+math.Log10(high))/2)
+		return ticks, 1
+	}
+	logLow, logHigh := math.Log10(low), math.Log10(high)
+	span := logHigh - logLow
+	if span < 0.6 {
+		return linearPriceTicks(low, high, limit, minStep)
+	}
+	minExp := int(math.Floor(logLow))
+	maxExp := int(math.Ceil(logHigh))
+	// Choose nice multipliers based on decade span so ticks fit comfortably.
+	multipliers := []float64{1, 2, 5}
+	if span > 2.5 {
+		multipliers = []float64{1}
+	}
+	var cands []float64
+	for exp := minExp; exp <= maxExp && len(cands) < 64; exp++ {
+		decade := math.Pow10(exp)
+		for _, m := range multipliers {
+			v := m * decade
+			if v >= low && v <= high && Finite(v) {
+				cands = append(cands, v)
+			}
+		}
+	}
+	if len(cands) >= 2 {
+		if len(cands) <= limit {
+			for _, v := range cands {
+				ticks[count] = v
+				count++
+			}
+			return
+		}
+		for i := range limit {
+			idx := i * (len(cands) - 1) / (limit - 1)
+			v := cands[idx]
+			if count == 0 || v > ticks[count-1] {
+				ticks[count] = v
+				count++
+			}
+		}
+		return
+	}
+	// Fallback: evenly spaced in log10 space.
+	for i := range limit {
+		frac := float64(i+1) / float64(limit+1)
+		v := math.Pow(10, logLow+span*frac)
+		if Finite(v) && v >= low && v <= high {
+			ticks[count] = v
+			count++
+		}
+	}
+	if count == 0 {
+		ticks[0] = math.Pow(10, (logLow+logHigh)/2)
+		return ticks, 1
+	}
+	return
+}
+
+func percentPriceTicks(low, high, base float64, limit int) (ticks [5]float64, count int) {
+	pLow := (low/base - 1) * 100
+	pHigh := (high/base - 1) * 100
+	if !Finite(pLow) || !Finite(pHigh) || pLow > pHigh {
+		return linearPriceTicks(low, high, limit, 0)
+	}
+	pTicks, n := linearPriceTicks(pLow, pHigh, limit, 0)
+	for i := range n {
+		v := base * (1 + pTicks[i]/100)
+		if Finite(v) {
+			v = min(high, max(low, v))
+			if count == 0 || v > ticks[count-1] {
+				ticks[count] = v
+				count++
+			}
+		}
+	}
+	if count == 0 {
+		ticks[0] = min(high, max(low, base))
+		return ticks, 1
+	}
+	return
+}
+
+func linearPriceTicks(low, high float64, limit int, minStep float64) (ticks [5]float64, count int) {
 	center := 0 + min(high, max(low, low/2+high/2))
 	if limit == 1 || low == high {
 		ticks[0] = center

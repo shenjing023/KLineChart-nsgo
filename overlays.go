@@ -192,6 +192,7 @@ func (c *Chart) BeginDrawing(kind DrawingKind) error {
 	if !kind.valid() {
 		return ErrDrawing
 	}
+	c.CancelBoxZoom()
 	c.drawing.cancel()
 	c.drawing.tool = kind
 	return nil
@@ -426,11 +427,11 @@ func (c *Chart) dragDrawing(e core.PanEvent) bool {
 		}
 		dx := int(math.Round((p.X - d.start.X) / f.geometry.Time.Space()))
 		dx = max(-min(first, second), min(c.data.Len()-1-max(first, second), dx))
-		dy := (d.start.Y - p.Y) / (axis.Bottom - axis.Top) * (scale.High - scale.Low)
+		shiftY := p.Y - d.start.Y
 		result.Start.Timestamp = c.data.Bar(first + dx).Timestamp
 		result.End.Timestamp = c.data.Bar(second + dx).Timestamp
-		result.Start.Value += dy
-		result.End.Value += dy
+		result.Start.Value = scale.ValueAt(scale.Y(d.orig.Start.Value, axis.Top, axis.Bottom)+shiftY, axis.Top, axis.Bottom)
+		result.End.Value = scale.ValueAt(scale.Y(d.orig.End.Value, axis.Top, axis.Bottom)+shiftY, axis.Top, axis.Bottom)
 	}
 	if i := c.drawingIndex(d.orig.ID); i >= 0 && c.validatesDrawing(result) {
 		s.items[i] = result

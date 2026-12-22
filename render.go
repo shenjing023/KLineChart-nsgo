@@ -125,12 +125,19 @@ func (c *Chart) recordBase(d *core.Drawing, size core.Size, separateTail bool, t
 	}
 	if tile == nil {
 		c.drawTimeAxis(d, g, g.Bottom(), r)
+		priceR := r
+		priceClipW := g.Width
 		if separateTail {
-			if _, ok := c.tailRegion(g); ok {
+			if tail, ok := c.tailRegion(g); ok {
 				r.To--
+				if c.priceStyle == PriceArea {
+					priceClipW = tail.left
+				} else {
+					priceR = r
+				}
 			}
 		}
-		c.recordPriceAndVolume(d, g, r, p, vol, scales)
+		c.recordPriceAndVolumeClipped(d, g, priceR, r, priceClipW, p, vol, scales)
 	}
 	if !c.paneLegendsVisible() && !c.hideDefaultAverages && g.Width >= 166 {
 		d.SetTextAlign(core.TextAlignStart)
@@ -141,41 +148,72 @@ func (c *Chart) recordBase(d *core.Drawing, size core.Size, separateTail bool, t
 	}
 }
 func (c *Chart) recordPriceAndVolume(d *core.Drawing, g chartcore.Geometry, r Range, p chartcore.PriceScale, vol float64, scales map[PaneID]chartcore.PriceScale) {
+	c.recordPriceAndVolumeClipped(d, g, r, r, g.Width, p, vol, scales)
+}
+func (c *Chart) recordPriceAndVolumeClipped(d *core.Drawing, g chartcore.Geometry, priceR, r Range, priceClipW float64, p chartcore.PriceScale, vol float64, scales map[PaneID]chartcore.PriceScale) {
 	t := c.theme
 	body := candleWidth(g.Time.Space())
 	py := func(value float64) float64 { return p.Y(value, g.PriceTop, g.PriceBottom) }
 	colors := [...]core.Color{t.Rising, t.Falling, t.Unchanged}
 
-	clip(d, 0, g.PriceTop, g.Width, g.PriceBottom-g.PriceTop)
-	if c.priceStyle == "" || c.priceStyle == PriceCandles {
-		recordCandles(d, &c.data, g.Time, r, body, py, colors)
-	} else {
-		c.recordStyledPrice(d, g, r, body, py, colors, 0, false)
-	}
-	if !c.hideDefaultAverages {
-		for k := range chartcore.AveragePeriods() {
-			d.SetStrokeColor(t.Average[k]).SetLineWidth(1.3).BeginPath()
-			started := false
-			for i := r.From; i < r.To; i++ {
-				a := c.data.Average(i)[k]
-				if math.IsNaN(a) {
-					started = false
-					continue
-				}
-				x, y := float32(g.Time.Center(i)), float32(py(a))
-				if started {
-					d.LineTo(x, y)
-				} else {
-					d.MoveTo(x, y)
-					started = true
+	if g.PriceBottom > g.PriceTop {
+		if priceClipW > 0 {
+			clip(d, 0, g.PriceTop, priceClipW, g.PriceBottom-g.PriceTop)
+			if c.priceStyle == "" || c.priceStyle == PriceCandles {
+				recordCandles(d, &c.data, g.Time, priceR, body, py, colors)
+			} else {
+				c.recordStyledPrice(d, g, priceR, body, py, colors, 0, false)
+			}
+			d.Restore()
+		}
+		if !c.hideDefaultAverages || c.averagePriceLineVisible {
+			clip(d, 0, g.PriceTop, g.Width, g.PriceBottom-g.PriceTop)
+			if !c.hideDefaultAverages {
+				for k := range chartcore.AveragePeriods() {
+					d.SetStrokeColor(t.Average[k]).SetLineWidth(1.3).BeginPath()
+					started := false
+					for i := r.From; i < r.To; i++ {
+						a := c.data.Average(i)[k]
+						if math.IsNaN(a) {
+							started = false
+							continue
+						}
+						x, y := float32(g.Time.Center(i)), float32(py(a))
+						if started {
+							d.LineTo(x, y)
+						} else {
+							d.MoveTo(x, y)
+							started = true
+						}
+					}
+					d.Stroke()
 				}
 			}
-			d.Stroke()
+			if c.averagePriceLineVisible {
+				c.vwap.ensure(&c.data, c.options.Timezone)
+				d.SetStrokeColor(t.Average[0]).SetLineWidth(1.3).SetLineDash(5, 3).BeginPath()
+				started := false
+				for i := r.From; i < r.To; i++ {
+					v, ok := c.vwap.value(i)
+					if !ok {
+						started = false
+						continue
+					}
+					x, y := float32(g.Time.Center(i)), float32(py(v))
+					if started {
+						d.LineTo(x, y)
+					} else {
+						d.MoveTo(x, y)
+						started = true
+					}
+				}
+				d.Stroke().SetLineDash()
+			}
+			d.Restore()
 		}
 	}
-	d.Restore()
 
-	if vol > 0 {
+	if vol > 0 && g.VolumeBottom > g.VolumeTop {
 		clip(d, 0, g.VolumeTop, g.Width, g.VolumeBottom-g.VolumeTop)
 		recordVolume(d, &c.data, g, r, body, volumeScale(vol, scales), colors)
 		d.Restore()
@@ -280,29 +318,44 @@ func (c *Chart) drawTail(d *core.Drawing, size core.Size) {
 	b := c.data.Bar(last)
 	ink := colors[paintFor(b)]
 
-	clip(d, 0, g.PriceTop, tile.width, g.PriceBottom-g.PriceTop)
-	if c.priceStyle == "" || c.priceStyle == PriceCandles {
-		d.SetFillColor(ink)
-		if high, low := py(b.High), py(b.Low); low > high {
-			fill(d, localX-.5, high, 1, low-high)
-		}
-		yo, yc := py(b.Open), py(b.Close)
-		fill(d, localX-body/2, min(yo, yc), body, max(1, math.Abs(yc-yo)))
-	} else {
-		c.recordStyledPrice(d, g, Range{From: last, To: last + 1}, body, py, colors, tile.left, last > r.From)
-	}
-	if !c.hideDefaultAverages && last > r.From {
-		prev, current := c.data.Average(last-1), c.data.Average(last)
-		for k, value := range current {
-			if math.IsNaN(value) || math.IsNaN(prev[k]) {
-				continue
+	if g.PriceBottom > g.PriceTop {
+		clip(d, 0, g.PriceTop, tile.width, g.PriceBottom-g.PriceTop)
+		if c.priceStyle == "" || c.priceStyle == PriceCandles {
+			d.SetFillColor(ink)
+			if high, low := py(b.High), py(b.Low); low > high {
+				fill(d, localX-.5, high, 1, low-high)
 			}
-			d.SetStrokeColor(c.theme.Average[k]).SetLineWidth(1.3)
-			line(d, g.Time.Center(last-1)-tile.left, py(prev[k]), localX, py(value))
+			yo, yc := py(b.Open), py(b.Close)
+			fill(d, localX-body/2, min(yo, yc), body, max(1, math.Abs(yc-yo)))
+		} else if c.priceStyle == PriceArea {
+			areaFrom := max(r.From, min(last-1, int(math.Floor(g.Time.U(tile.left)))))
+			c.recordStyledPrice(d, g, Range{From: areaFrom, To: last + 1}, body, py, colors, tile.left, areaFrom > r.From)
+		} else {
+			c.recordStyledPrice(d, g, Range{From: last, To: last + 1}, body, py, colors, tile.left, last > r.From)
 		}
+		if !c.hideDefaultAverages && last > r.From {
+			prev, current := c.data.Average(last-1), c.data.Average(last)
+			for k, value := range current {
+				if math.IsNaN(value) || math.IsNaN(prev[k]) {
+					continue
+				}
+				d.SetStrokeColor(c.theme.Average[k]).SetLineWidth(1.3)
+				line(d, g.Time.Center(last-1)-tile.left, py(prev[k]), localX, py(value))
+			}
+		}
+		if c.averagePriceLineVisible && last > r.From {
+			c.vwap.ensure(&c.data, c.options.Timezone)
+			if prev, ok1 := c.vwap.value(last - 1); ok1 {
+				if cur, ok2 := c.vwap.value(last); ok2 {
+					d.SetStrokeColor(c.theme.Average[0]).SetLineWidth(1.3).SetLineDash(5, 3)
+					line(d, g.Time.Center(last-1)-tile.left, py(prev), localX, py(cur))
+					d.SetLineDash()
+				}
+			}
+		}
+		d.Restore()
 	}
-	d.Restore()
-	if volume > 0 && b.Volume > 0 {
+	if volume > 0 && b.Volume > 0 && g.VolumeBottom > g.VolumeTop {
 		clip(d, 0, g.VolumeTop, tile.width, g.VolumeBottom-g.VolumeTop)
 		d.SetAlpha(.68).SetFillColor(ink)
 		scale := volumeScale(volume, scales)
@@ -316,28 +369,28 @@ func (c *Chart) drawTail(d *core.Drawing, size core.Size) {
 
 func (c *Chart) drawAxes(d *core.Drawing, g chartcore.Geometry, p chartcore.PriceScale, volume float64, scales map[PaneID]chartcore.PriceScale) {
 	d.SetStrokeColor(c.theme.Grid).SetLineWidth(1).SetTextAlign(core.TextAlignStart).SetFillColor(c.theme.Muted)
-	n := min(5, max(2, int((g.PriceBottom-g.PriceTop)/20)))
-	values, count := chartcore.PriceTicks(p, n, math.Pow10(-c.precision))
-	lastLabel := ""
-	for _, value := range values[:count] {
-		if label := c.price(value); label != lastLabel {
-			y := p.Y(value, g.PriceTop, g.PriceBottom)
-			line(d, 0, y, g.Width, y)
-			text(d, label, g.Width+5, y)
-			lastLabel = label
+	if g.PriceBottom > g.PriceTop {
+		n := min(5, max(2, int((g.PriceBottom-g.PriceTop)/20)))
+		values, count := chartcore.PriceTicks(p, n, math.Pow10(-c.precision))
+		lastLabel := ""
+		for _, value := range values[:count] {
+			if label := c.axisPriceLabel(p, value); label != lastLabel {
+				y := p.Y(value, g.PriceTop, g.PriceBottom)
+				line(d, 0, y, g.Width, y)
+				text(d, label, g.Width+5, y)
+				lastLabel = label
+			}
 		}
 	}
-	line(d, 0, g.VolumeTop, g.Width, g.VolumeTop)
-	line(d, 0, g.VolumeBottom, g.Width, g.VolumeBottom)
-	line(d, g.Width, g.PriceTop, g.Width, g.Bottom())
-	vs := volumeScale(volume, scales)
-	labelMax := volume
-	if vs.Low < 0 {
-		labelMax = vs.High
-	}
-	text(d, briefVolume(labelMax), g.Width+5, g.VolumeTop+8)
-	if vs.Low < 0 {
-		text(d, briefVolume(vs.Low), g.Width+5, g.VolumeBottom-7)
+	line(d, g.Width, g.Top(), g.Width, g.Bottom())
+	if g.VolumeBottom > g.VolumeTop {
+		line(d, 0, g.VolumeTop, g.Width, g.VolumeTop)
+		line(d, 0, g.VolumeBottom, g.Width, g.VolumeBottom)
+		vs := volumeScale(volume, scales)
+		text(d, briefVolume(vs.High), g.Width+5, g.VolumeTop+8)
+		if vs.Low != 0 {
+			text(d, briefVolume(vs.Low), g.Width+5, g.VolumeBottom-7)
+		}
 	}
 	for _, pane := range g.Extra {
 		scale := scaleForPane(PaneID(pane.ID), p, volume, scales)

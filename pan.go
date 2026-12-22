@@ -20,7 +20,7 @@ type panSlab struct {
 }
 
 func containsScale(old, current chartcore.PriceScale) bool {
-	return current.Low >= old.Low && current.High <= old.High
+	return old.Mode == current.Mode && old.Base == current.Base && current.Low >= old.Low && current.High <= old.High
 }
 
 func (t *panSlab) covers(g chartcore.Geometry) bool {
@@ -64,7 +64,19 @@ func (c *Chart) pointerPan(delta float64) {
 	p, v, axes := c.paneScales(g, current)
 	if tile == nil || !tile.reusable(g, p, v, axes) {
 		union := func(a, b chartcore.PriceScale) chartcore.PriceScale {
-			return chartcore.PriceScale{Low: min(a.Low, b.Low), High: max(a.High, b.High)}
+			if a.Mode != b.Mode {
+				return a
+			}
+			out := a
+			out.Low = min(a.Low, b.Low)
+			out.High = max(a.High, b.High)
+			if out.Mode == chartcore.ScaleModeLog && out.Low <= 0 {
+				if a.Low > 0 {
+					return a
+				}
+				out.Mode = chartcore.ScaleModeLinear
+			}
+			return out
 		}
 		// Start with the dimensions just displayed; expand to admit entering
 		// extrema without oscillating between two ranges in the same strip.

@@ -67,9 +67,13 @@ type Chart struct {
 	scope                             *core.Scope
 	options                           Options
 	priceStyle                        PriceStyle
+	priceScaleMode                    PriceScaleMode
 	theme                             Theme
 	precision                         int
 	hideDefaultAverages               bool
+	averagePriceLineVisible           bool
+	vwap                              vwapState
+	wheelSensitivity                  float64
 	data                              chartcore.Store
 	window                            chartcore.Viewport
 	revision                          *core.Signal[uint64]
@@ -89,6 +93,19 @@ type Chart struct {
 	registry                          map[string]IndicatorDefinition
 	indicators                        []indicatorInstance
 	panes                             []PaneOptions
+	priceWeight, volumeWeight         float64
+	collapsed                         map[PaneID]bool
+	maximized                         PaneID
+	manualScales                      map[PaneID]chartcore.PriceScale
+	axisDrag                          *axisDragState
+	axisClick                         axisClickState
+	dividerDrag                       *dividerDragState
+	dividerGuide                      *core.Signal[dividerGuideFrame]
+	shiftHeld                         bool
+	boxZoomArmed                      bool
+	boxZoomDrag                       *boxZoomDragState
+	boxZoomActive                     *core.Signal[bool]
+	boxZoomOverlay                    *core.Signal[boxZoomFrame]
 	drawing                           drawingState
 	series                            Series
 	generation                        uint64
@@ -117,11 +134,15 @@ func New(cx *core.Scope, options Options) *Chart {
 		precision = min(12, max(0, *options.PriceDecimals))
 	}
 	c := &Chart{scope: cx, options: options, theme: theme, precision: precision,
+		priceWeight: chartcore.DefaultPriceWeight, volumeWeight: chartcore.DefaultVolumeWeight,
 		revision: core.NewSignal(cx, uint64(0)), tailRevision: core.NewSignal(cx, uint64(0)), cursor: core.NewSignal(cx, cursor{})}
 	c.plotRevision = core.NewSignal(cx, uint64(0))
 	c.layoutRevision = core.NewSignal(cx, uint64(0))
 	c.dataRevision = core.NewSignal(cx, uint64(0))
 	c.drawing.revision = core.NewSignal(cx, uint64(0))
+	c.dividerGuide = core.NewSignal(cx, dividerGuideFrame{})
+	c.boxZoomActive = core.NewSignal(cx, false)
+	c.boxZoomOverlay = core.NewSignal(cx, boxZoomFrame{})
 	c.slide = core.NewSignal[*panSlab](cx, nil)
 	c.env = cx.Env()
 	c.cursorInk = core.NewSignal(cx, c.theme.Cursor)
@@ -187,6 +208,8 @@ func (c *Chart) replaceData(meta Series, bars []Bar) error {
 		c.window.Reset(c.data.Len())
 		c.generation++
 		c.resetHistory()
+		c.vwap.reset()
+		c.clearAllManualScales()
 		if changedSeries {
 			c.drawing.replace(nil)
 		} else {
@@ -212,6 +235,7 @@ func (c *Chart) PrependHistory(bars []Bar) error {
 		for _, in := range c.indicators {
 			in.series.Prepend(&c.data, len(bars))
 		}
+		c.vwap.reset()
 		c.window.Prepend(len(bars))
 		c.resetHistory()
 		c.dataChanged()
@@ -246,6 +270,9 @@ func (c *Chart) UpdateBar(b Bar) error {
 	}
 	for _, in := range c.indicators {
 		in.series.Update(&c.data)
+	}
+	if c.averagePriceLineVisible {
+		c.vwap.updateLast(&c.data, c.options.Timezone, appended)
 	}
 	if appended {
 		c.window.Append()
@@ -316,6 +343,22 @@ func (c *Chart) zoom(space, x float64) {
 	}
 }
 
+// WheelZoomSensitivity returns the mouse wheel zoom sensitivity multiplier.
+func (c *Chart) WheelZoomSensitivity() float64 {
+	if c.wheelSensitivity <= 0 {
+		return 1.0
+	}
+	return c.wheelSensitivity
+}
+
+// SetWheelZoomSensitivity sets the wheel zoom sensitivity multiplier, clamped to [0.25, 4.0].
+func (c *Chart) SetWheelZoomSensitivity(factor float64) {
+	if !chartcore.Finite(factor) {
+		return
+	}
+	c.wheelSensitivity = min(4.0, max(0.25, factor))
+}
+
 // RightOffsetBars returns the requested trailing space in bar slots.
 func (c *Chart) RightOffsetBars() float64 { c.revision.Get(); return c.window.RightOffset() }
 
@@ -336,14 +379,22 @@ func (c *Chart) ScrollToLatest() {
 }
 
 func (c *Chart) geometry(size core.Size) chartcore.Geometry {
-	if len(c.panes) == 0 {
-		return chartcore.Layout(float64(size.Width), float64(size.Height), c.precision, c.window)
-	}
 	var panes [8]chartcore.Pane
-	for i, p := range c.panes {
-		panes[i] = chartcore.Pane{ID: string(p.ID), Weight: p.Weight}
+	n := 0
+	for _, p := range c.panes {
+		if c.collapsed[p.ID] && c.maximized != p.ID {
+			continue
+		}
+		panes[n] = chartcore.Pane{ID: string(p.ID), Weight: p.Weight}
+		n++
 	}
-	return chartcore.LayoutPanes(float64(size.Width), float64(size.Height), c.precision, c.window, panes[:len(c.panes)])
+	return chartcore.LayoutPanesConfig(float64(size.Width), float64(size.Height), c.precision, c.window, chartcore.LayoutConfig{
+		PriceWeight:     c.priceWeight,
+		VolumeWeight:    c.volumeWeight,
+		VolumeCollapsed: c.collapsed[VolumePane],
+		Maximized:       string(c.maximized),
+		Extra:           panes[:n],
+	})
 }
 
 // View returns the native chart node. Mount it once per Chart.
@@ -376,16 +427,37 @@ func (c *Chart) View() core.Node {
 				c.previewOverlay(plotPoint(e.Position))
 			}
 		},
-		OnMouseLeave: func(core.MouseEvent) { hide() },
+		OnMouseLeave: func(core.MouseEvent) {
+			c.shiftHeld = false
+			hide()
+		},
 		OnPress: func(e core.PressEvent) {
 			if !e.Keyboard && !suppressPanPress {
+				p := plotPoint(e.Position)
+				if c.pressAxis(p, time.Now()) {
+					return
+				}
+				if _, _, _, ok := c.dividerAt(c.geometry(c.bounds), p); ok {
+					c.dividerDrag = nil
+					return
+				}
+				if c.boxZoomArmed {
+					c.boxZoomDrag = nil
+					return
+				}
 				point(e.Position)
-				c.pressOverlay(plotPoint(e.Position))
+				c.pressOverlay(p)
 			}
 		},
 		OnKeyDown: func(e core.KeyEvent) bool {
+			if isShiftKey(e.Key) || e.Modifiers.Shift {
+				c.shiftHeld = true
+			}
 			switch e.Key {
-			case "Escape":
+			case "Escape", "escape":
+				if c.CancelBoxZoom() {
+					return true
+				}
 				return c.CancelDrawing()
 			case "Delete", "Backspace":
 				return c.DeleteSelectedDrawing()
@@ -401,10 +473,25 @@ func (c *Chart) View() core.Node {
 			}
 			return false
 		},
+		OnKeyUp: func(e core.KeyEvent) {
+			if isShiftKey(e.Key) || !e.Modifiers.Shift {
+				c.shiftHeld = false
+			}
+		},
 		OnPressDown: func(e core.PressEvent) {
 			if !e.Keyboard {
 				suppressPanPress = false
-				c.prepareDrawingDrag(plotPoint(e.Position))
+				p := plotPoint(e.Position)
+				if c.prepareAxisDrag(p) {
+					return
+				}
+				if c.prepareDividerDrag(p) {
+					return
+				}
+				if c.prepareBoxZoom(p) {
+					return
+				}
+				c.prepareDrawingDrag(p)
 			}
 		},
 		PanActivation: core.PanActivation{ActiveOffsetX: 6, ActiveOffsetY: 6},
@@ -417,6 +504,15 @@ func (c *Chart) View() core.Node {
 					// sees the same release. Only a new down re-arms press.
 					suppressPanPress = true
 					hide()
+				}
+				if c.dragAxis(e) {
+					return
+				}
+				if c.dragDivider(e) {
+					return
+				}
+				if c.dragBoxZoom(e) {
+					return
 				}
 				if c.dragDrawing(e) {
 					return
@@ -477,7 +573,8 @@ func (c *Chart) View() core.Node {
 			if e.Delta.Y == 0 {
 				return
 			}
-			factor := math.Exp(min(2, max(-2, -float64(e.Delta.Y)/240)))
+			sens := c.WheelZoomSensitivity()
+			factor := math.Exp(min(2, max(-2, -float64(e.Delta.Y)*sens/240)))
 			c.zoom(c.window.Space()*factor, x)
 		},
 		Children: []core.Node{
@@ -527,6 +624,51 @@ func (c *Chart) View() core.Node {
 					c.badgeLayer(id+"-cursor-price", c.cursorValueBadge),
 					c.badgeLayer(id+"-cursor-time", c.cursorTimeBadge),
 				}}
+			}),
+			core.Dynamic(func(_ *core.Scope) core.Node {
+				g := c.dividerGuide.Get()
+				if !g.shown || g.width <= 0 {
+					return nil
+				}
+				return core.Canvas{
+					TestID: id + "-divider-guide",
+					Style: core.Style{
+						PointerEvents: core.PointerEventsNone,
+						Position:      core.Absolute,
+						Left:          core.Pt(0),
+						Top:           core.Pt(core.Points(g.y - 1)),
+						Width:         core.Pt(core.Points(g.width)),
+						Height:        core.Pt(2),
+					},
+					Draw: func(d *core.Drawing, size core.Size) {
+						d.SetFillColor(c.theme.Average[1])
+						fill(d, 0, 0, float64(size.Width), float64(size.Height))
+					},
+				}
+			}),
+			core.Dynamic(func(_ *core.Scope) core.Node {
+				b := c.boxZoomOverlay.Get()
+				if !b.shown || b.w <= 0 || b.h <= 0 {
+					return nil
+				}
+				return core.Canvas{
+					TestID: id + "-box-zoom",
+					Style: core.Style{
+						PointerEvents: core.PointerEventsNone,
+						Position:      core.Absolute,
+						Left:          core.Pt(core.Points(b.left)),
+						Top:           core.Pt(core.Points(b.top)),
+						Width:         core.Pt(core.Points(b.w)),
+						Height:        core.Pt(core.Points(b.h)),
+					},
+					Draw: func(d *core.Drawing, size core.Size) {
+						w, h := float64(size.Width), float64(size.Height)
+						d.Save().SetFillColor(c.theme.Average[1]).SetAlpha(.16)
+						fill(d, 0, 0, w, h)
+						d.Restore()
+						d.SetStrokeColor(c.theme.Average[1]).SetLineWidth(1).BeginPath().Rect(.5, .5, float32(max(0, w-1)), float32(max(0, h-1))).Stroke()
+					},
+				}
 			}),
 		},
 	}

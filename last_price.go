@@ -54,7 +54,7 @@ func (c *Chart) makeLastPrice() lastPriceFrame {
 			ink = c.theme.Falling
 		}
 	}
-	return lastPriceFrame{y, lastPriceInk{w, ink}, c.rightBadge(w, axis, y, c.price(last), ink, c.theme.Background)}
+	return lastPriceFrame{y, lastPriceInk{w, ink}, c.rightBadge(w, axis, y, c.axisPriceLabel(scale, last), ink, c.theme.Background)}
 }
 
 func (c *Chart) makeLastPriceBadge() displayBadge {

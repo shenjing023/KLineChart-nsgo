@@ -17,10 +17,11 @@ const (
 	PriceHollow  PriceStyle = "hollow"
 	PriceOHLC    PriceStyle = "ohlc"
 	PriceLine    PriceStyle = "line"
+	PriceArea    PriceStyle = "area"
 )
 
 func (s PriceStyle) Valid() bool {
-	return s == PriceCandles || s == PriceHollow || s == PriceOHLC || s == PriceLine
+	return s == PriceCandles || s == PriceHollow || s == PriceOHLC || s == PriceLine || s == PriceArea
 }
 func (c *Chart) PriceStyle() PriceStyle {
 	c.revision.Get()
@@ -47,10 +48,22 @@ func (c *Chart) recordStyledPrice(d *core.Drawing, g chartcore.Geometry, r Range
 		return
 	}
 	x := func(i int) float64 { return g.Time.Center(i) - offset }
-	if c.priceStyle == PriceLine {
+	if c.priceStyle == PriceLine || c.priceStyle == PriceArea {
 		start := r.From
 		if connect && r.From > 0 {
 			start--
+		}
+		if c.priceStyle == PriceArea && r.To-start >= 2 {
+			d.Save()
+			d.SetFillColor(c.theme.Average[1]).SetAlpha(.16).BeginPath()
+			bottom := float32(g.PriceBottom)
+			d.MoveTo(float32(x(start)), bottom)
+			for i := start; i < r.To; i++ {
+				d.LineTo(float32(x(i)), float32(py(c.data.Bar(i).Close)))
+			}
+			d.LineTo(float32(x(r.To-1)), bottom)
+			d.ClosePath().Fill()
+			d.Restore()
 		}
 		d.SetStrokeColor(c.theme.Average[1]).SetLineWidth(1.5).BeginPath()
 		for i := start; i < r.To; i++ {

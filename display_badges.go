@@ -66,7 +66,7 @@ func (c *Chart) makeCursorValueBadge() displayBadge {
 	var label string
 	switch f.pane {
 	case PricePane:
-		label = c.price(value)
+		label = c.axisPriceLabel(scale, value)
 	case VolumePane:
 		label = briefVolume(value)
 	default:
