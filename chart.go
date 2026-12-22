@@ -55,34 +55,37 @@ type cursor struct {
 // Call its methods on the NSGo engine thread (Scope.Post for background feeds).
 // A host that changes symbol or period must stop or discard the old feed.
 type Chart struct {
-	scope               *core.Scope
-	options             Options
-	priceStyle          PriceStyle
-	theme               Theme
-	precision           int
-	hideDefaultAverages bool
-	data                chartcore.Store
-	window              chartcore.Viewport
-	revision            *core.Signal[uint64]
-	plotRevision        *core.Signal[uint64]
-	tailRevision        *core.Signal[uint64]
-	cursor              *core.Signal[cursor]
-	cursorFrame         *core.Memo[cursorFrame]
-	cursorDetails       *core.Memo[cursorContent]
-	cursorReadout       *core.Memo[indicatorReadout]
-	cursorInk           *core.Signal[core.Color]
-	appearance          *core.Signal[uint64]
-	slide               *core.Signal[*panSlab]
-	env                 *core.Env
-	bounds              core.Size
-	layoutRevision      *core.Signal[uint64]
-	dataRevision        *core.Signal[uint64]
-	registry            map[string]IndicatorDefinition
-	indicators          []indicatorInstance
-	panes               []PaneOptions
-	drawing             drawingState
-	series              Series
-	generation          uint64
+	baseDisplay                       *core.Memo[coordinateFrame]
+	cursorBadges                      *core.Signal[bool]
+	cursorValueBadge, cursorTimeBadge *core.Memo[displayBadge]
+	scope                             *core.Scope
+	options                           Options
+	priceStyle                        PriceStyle
+	theme                             Theme
+	precision                         int
+	hideDefaultAverages               bool
+	data                              chartcore.Store
+	window                            chartcore.Viewport
+	revision                          *core.Signal[uint64]
+	plotRevision                      *core.Signal[uint64]
+	tailRevision                      *core.Signal[uint64]
+	cursor                            *core.Signal[cursor]
+	cursorFrame                       *core.Memo[cursorFrame]
+	cursorDetails                     *core.Memo[cursorContent]
+	cursorReadout                     *core.Memo[indicatorReadout]
+	cursorInk                         *core.Signal[core.Color]
+	appearance                        *core.Signal[uint64]
+	slide                             *core.Signal[*panSlab]
+	env                               *core.Env
+	bounds                            core.Size
+	layoutRevision                    *core.Signal[uint64]
+	dataRevision                      *core.Signal[uint64]
+	registry                          map[string]IndicatorDefinition
+	indicators                        []indicatorInstance
+	panes                             []PaneOptions
+	drawing                           drawingState
+	series                            Series
+	generation                        uint64
 }
 
 // New creates a chart tied to the supplied NSGo scope.
@@ -117,7 +120,14 @@ func New(cx *core.Scope, options Options) *Chart {
 	c.env = cx.Env()
 	c.cursorInk = core.NewSignal(cx, c.theme.Cursor)
 	c.appearance = core.NewSignal(cx, uint64(0))
+	c.baseDisplay = core.NewMemoFunc(cx, func() coordinateFrame {
+		c.plotRevision.Get()
+		return c.normalDisplayFrame(c.bounds)
+	}, nil)
 	c.cursorFrame = core.NewMemo(cx, c.makeCursorFrame)
+	c.cursorBadges = core.NewSignal(cx, false)
+	c.cursorValueBadge = core.NewMemo(cx, c.makeCursorValueBadge)
+	c.cursorTimeBadge = core.NewMemo(cx, c.makeCursorTimeBadge)
 	c.cursorDetails = core.NewMemo(cx, func() cursorContent { return c.cursorFrame.Get().content })
 	c.cursorReadout = core.NewMemo(cx, func() indicatorReadout { return c.cursorFrame.Get().readout })
 	c.registry = make(map[string]IndicatorDefinition)
@@ -439,6 +449,8 @@ func (c *Chart) View() core.Node {
 			c.cursorLayer(id+"-crosshair-y", cursorHorizontal),
 			c.cursorLayer(id+"-cursor", cursorTooltip),
 			c.cursorLayer(id+"-cursor-indicators", cursorIndicatorReadout),
+			c.badgeLayer(id+"-cursor-price", c.cursorValueBadge),
+			c.badgeLayer(id+"-cursor-time", c.cursorTimeBadge),
 		},
 	}
 }

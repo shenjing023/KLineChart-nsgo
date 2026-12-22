@@ -54,6 +54,7 @@ type cursorContent struct {
 }
 
 type cursorFrame struct {
+	pane                                     PaneID
 	shown                                    bool
 	x, y, plotWidth, top, bottom, tipX, tipY float64
 	content                                  cursorContent
@@ -108,7 +109,7 @@ func (c *Chart) makeCursorFrame() cursorFrame {
 		}
 	}
 	return cursorFrame{
-		shown: true, x: x, y: cur.y, plotWidth: g.Width, top: g.PriceTop, bottom: g.Bottom(),
+		shown: true, pane: PaneID(pane), x: x, y: cur.y, plotWidth: g.Width, top: g.PriceTop, bottom: g.Bottom(),
 		tipX: tx, tipY: tipY,
 		content: cursorContent{true, bar, change, hasChange, boxW, boxH},
 		readout: readout, readoutY: readoutY,

@@ -96,7 +96,12 @@ func (c *Chart) recordBase(d *core.Drawing, size core.Size, separateTail bool, t
 	var vol float64
 	var scales map[PaneID]chartcore.PriceScale
 	if tile == nil {
-		p, vol, scales = c.paneScales(g, r)
+		if separateTail && size == c.bounds {
+			f := c.baseDisplay.Get()
+			p, vol, scales = f.price, f.volume, f.scales
+		} else {
+			p, vol, scales = c.paneScales(g, r)
+		}
 	} else {
 		p, vol, scales = tile.price, tile.volume, tile.panes
 	}

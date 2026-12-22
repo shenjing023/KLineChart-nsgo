@@ -140,6 +140,7 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 		Theme:  &initTheme,
 	})
 	c.SetRightOffsetBars(8)
+	c.SetCursorAxisBadgesVisible(true)
 	if o.style != "" {
 		_ = c.SetPriceStyle(o.style)
 	}
