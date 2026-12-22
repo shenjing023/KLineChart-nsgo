@@ -55,6 +55,7 @@ type cursor struct {
 // Call its methods on the NSGo engine thread (Scope.Post for background feeds).
 // A host that changes symbol or period must stop or discard the old feed.
 type Chart struct {
+	history                           historyState
 	legendsEnabled                    *core.Signal[bool]
 	legendIndex                       *core.Memo[int]
 	lastPriceEnabled                  *core.Signal[bool]
@@ -182,6 +183,7 @@ func (c *Chart) replaceData(meta Series, bars []Bar) error {
 		c.series = meta
 		c.window.Reset(c.data.Len())
 		c.generation++
+		c.resetHistory()
 		if changedSeries {
 			c.drawing.replace(nil)
 		} else {
@@ -208,6 +210,7 @@ func (c *Chart) PrependHistory(bars []Bar) error {
 			in.series.Prepend(&c.data, len(bars))
 		}
 		c.window.Prepend(len(bars))
+		c.resetHistory()
 		c.dataChanged()
 		c.invalidate()
 	})
@@ -334,7 +337,8 @@ func (c *Chart) View() core.Node {
 	point := func(p core.Point) { c.cursor.Set(cursor{float64(p.X), float64(p.Y), true}) }
 	hide := func() { c.cursor.Set(cursor{}) }
 	var panLast, pinchSpace float64
-	var suppressPanPress bool
+	var suppressPanPress, requestedDuringPan, requestedDuringWheel bool
+	var lastWheel time.Time
 	absolute := core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Width: core.Pct(100), Height: core.Pct(100)}
 	canvasSize := core.Style{Width: core.Pct(100), Height: core.Pct(100)}
 	return core.View{
@@ -392,6 +396,7 @@ func (c *Chart) View() core.Node {
 		OnPan: func(e core.PanEvent) {
 			if e.Phase == core.GestureBegan {
 				panLast = 0
+				requestedDuringPan = false
 				// GTK can report drag-end before the click recognizer
 				// sees the same release. Only a new down re-arms press.
 				suppressPanPress = true
@@ -410,12 +415,17 @@ func (c *Chart) View() core.Node {
 			if e.Phase == core.GestureEnded {
 				if c.window.Pan(delta) {
 					c.invalidate()
-					return
+				} else {
+					c.finishPan()
 				}
-				c.finishPan()
-				return
+			} else {
+				c.pointerPan(delta)
 			}
-			c.pointerPan(delta)
+			// Check deliberate older motion even when the range is already
+			// clamped at the first bar and its numerical delta is zero.
+			if delta < 0 && !requestedDuringPan {
+				requestedDuringPan = c.requestHistory(true)
+			}
 		},
 		OnPinch: func(e core.GestureEvent) {
 			if e.Phase == core.GestureBegan || pinchSpace == 0 {
@@ -433,7 +443,18 @@ func (c *Chart) View() core.Node {
 				return
 			}
 			if e.Touchpad {
-				c.pan(float64(e.Delta.X) / g.Time.Space())
+				delta := float64(e.Delta.X) / g.Time.Space()
+				c.pan(delta)
+				if delta != 0 {
+					now := time.Now()
+					if now.Sub(lastWheel) > 200*time.Millisecond {
+						requestedDuringWheel = false
+					}
+					lastWheel = now
+					if delta < 0 && !requestedDuringWheel {
+						requestedDuringWheel = c.requestHistory(true)
+					}
+				}
 				return
 			}
 			if e.Delta.Y == 0 {
