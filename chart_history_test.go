@@ -2,7 +2,6 @@ package klinechart
 
 import (
 	"errors"
-	"maps"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -172,11 +171,11 @@ func TestStableLastBarRepaintsOnlyTailAndSelectedTooltip(t *testing.T) {
 type effectiveFrameSnapshot struct {
 	price  chartcore.PriceScale
 	volume float64
-	scales map[PaneID]chartcore.PriceScale
+	scales paneScaleSet
 }
 
 func (s effectiveFrameSnapshot) equal(other effectiveFrameSnapshot) bool {
-	return s.price == other.price && s.volume == other.volume && maps.Equal(s.scales, other.scales)
+	return s.price == other.price && s.volume == other.volume && s.scales == other.scales
 }
 
 func snapshotEffectiveFrame(t *testing.T, app *nsgotest.App, c *Chart) effectiveFrameSnapshot {
@@ -184,7 +183,7 @@ func snapshotEffectiveFrame(t *testing.T, app *nsgotest.App, c *Chart) effective
 	var snap effectiveFrameSnapshot
 	app.Post(func() {
 		f := c.displayFrame()
-		snap = effectiveFrameSnapshot{price: f.price, volume: f.volume, scales: maps.Clone(f.scales)}
+		snap = effectiveFrameSnapshot{price: f.price, volume: f.volume, scales: f.scales}
 	})
 	app.Settle()
 	return snap
@@ -344,8 +343,10 @@ func TestTailUpdateUsesEffectivePaneScales(t *testing.T) {
 			t.Fatal("MACD sub-pane range change did not record the tail")
 		}
 		after := snapshotEffectiveFrame(t, tc.app, tc.chart)
-		if before.scales["macd"] == after.scales["macd"] {
-			t.Fatalf("MACD sub-pane scale did not change: %+v", after.scales["macd"])
+		beforeMacd, _ := before.scales.get("macd")
+		afterMacd, _ := after.scales.get("macd")
+		if beforeMacd == afterMacd {
+			t.Fatalf("MACD sub-pane scale did not change: %+v", afterMacd)
 		}
 	})
 
@@ -360,8 +361,8 @@ func TestTailUpdateUsesEffectivePaneScales(t *testing.T) {
 			return c.SetPaneCollapsed("macd", true)
 		})
 		assertSameRangeTailUpdate(t, tc)
-		if scales := snapshotEffectiveFrame(t, tc.app, tc.chart).scales; len(scales) != 0 {
-			t.Fatalf("collapsed sub-pane scale still participates: %v", scales)
+		if scales := snapshotEffectiveFrame(t, tc.app, tc.chart).scales; scales.n != 0 {
+			t.Fatalf("collapsed sub-pane scale still participates: %+v", scales)
 		}
 	})
 
@@ -376,8 +377,8 @@ func TestTailUpdateUsesEffectivePaneScales(t *testing.T) {
 			return c.SetMaximizedPane(PricePane)
 		})
 		assertSameRangeTailUpdate(t, tc)
-		if scales := snapshotEffectiveFrame(t, tc.app, tc.chart).scales; len(scales) != 0 {
-			t.Fatalf("hidden sub-pane scale still participates: %v", scales)
+		if scales := snapshotEffectiveFrame(t, tc.app, tc.chart).scales; scales.n != 0 {
+			t.Fatalf("hidden sub-pane scale still participates: %+v", scales)
 		}
 	})
 
@@ -443,16 +444,18 @@ func TestTailUpdateUsesEffectivePaneScales(t *testing.T) {
 		tc.hoverLatest(t)
 		plot := tc.app.Find("id:klinechart-plot").Drawing
 		before := snapshotEffectiveFrame(t, tc.app, tc.chart)
-		if before.scales[VolumePane].Low >= 0 {
-			t.Fatalf("signed volume scale should cross zero: %+v", before.scales[VolumePane])
+		beforeVolume, ok := before.scales.get(VolumePane)
+		if !ok || beforeVolume.Low >= 0 {
+			t.Fatalf("signed volume scale should cross zero: %+v", beforeVolume)
 		}
 		tc.update(t, func(b *Bar) { b.Close = 150.4 })
 		if got := tc.app.Find("id:klinechart-plot").Drawing; got == plot {
 			t.Fatal("signed volume scale change did not re-record the base plot")
 		}
 		after := snapshotEffectiveFrame(t, tc.app, tc.chart)
-		if after.scales[VolumePane] == before.scales[VolumePane] {
-			t.Fatalf("signed volume scale did not change: %+v", after.scales[VolumePane])
+		afterVolume, _ := after.scales.get(VolumePane)
+		if afterVolume == beforeVolume {
+			t.Fatalf("signed volume scale did not change: %+v", afterVolume)
 		}
 	})
 

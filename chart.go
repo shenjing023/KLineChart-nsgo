@@ -2,7 +2,6 @@
 package klinechart
 
 import (
-	"maps"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -283,7 +282,7 @@ func (c *Chart) UpdateBar(b Bar) error {
 	var patchGeo chartcore.Geometry
 	var limits chartcore.PriceScale
 	var volume float64
-	var scales map[PaneID]chartcore.PriceScale
+	var scales paneScaleSet
 	var patchTail bool
 	if c.slide.Get() == nil && n > 0 && r.To == n && b.Timestamp == c.data.Bar(n-1).Timestamp && b != c.data.Bar(n-1) {
 		// Same-period ticks that don't change either axis can repaint only
@@ -328,7 +327,7 @@ func (c *Chart) UpdateBar(b Bar) error {
 	}
 	if patchTail {
 		nextLimits, nextVolume, nextScales := c.paneScales(patchGeo, r)
-		if nextLimits == limits && nextVolume == volume && maps.Equal(nextScales, scales) {
+		if nextLimits == limits && nextVolume == volume && nextScales == scales {
 			c.scope.Batch(func() {
 				c.dataChanged()
 				c.tailRevision.Update(func(version uint64) uint64 { return version + 1 })

@@ -105,7 +105,7 @@ func (c *Chart) recordBase(d *core.Drawing, size core.Size, separateTail bool, t
 	r := g.Time.Visible()
 	var p chartcore.PriceScale
 	var vol float64
-	var scales map[PaneID]chartcore.PriceScale
+	var scales paneScaleSet
 	if r.To > r.From {
 		if tile == nil {
 			if separateTail && size == c.bounds {
@@ -121,7 +121,7 @@ func (c *Chart) recordBase(d *core.Drawing, size core.Size, separateTail bool, t
 	c.recordBaseFrame(d, size, g, r, p, vol, scales, separateTail, tile)
 }
 
-func (c *Chart) recordBaseFrame(d *core.Drawing, size core.Size, g chartcore.Geometry, r Range, p chartcore.PriceScale, vol float64, scales map[PaneID]chartcore.PriceScale, separateTail bool, tile *panSlab) {
+func (c *Chart) recordBaseFrame(d *core.Drawing, size core.Size, g chartcore.Geometry, r Range, p chartcore.PriceScale, vol float64, scales paneScaleSet, separateTail bool, tile *panSlab) {
 	w, h := float64(size.Width), float64(size.Height)
 	t := c.theme
 	d.SetFillColor(t.Background)
@@ -166,10 +166,10 @@ func (c *Chart) recordBaseFrame(d *core.Drawing, size core.Size, g chartcore.Geo
 		}
 	}
 }
-func (c *Chart) recordPriceAndVolume(d *core.Drawing, g chartcore.Geometry, r Range, p chartcore.PriceScale, vol float64, scales map[PaneID]chartcore.PriceScale) {
+func (c *Chart) recordPriceAndVolume(d *core.Drawing, g chartcore.Geometry, r Range, p chartcore.PriceScale, vol float64, scales paneScaleSet) {
 	c.recordPriceAndVolumeClipped(d, g, r, r, g.Width, p, vol, scales)
 }
-func (c *Chart) recordPriceAndVolumeClipped(d *core.Drawing, g chartcore.Geometry, priceR, r Range, priceClipW float64, p chartcore.PriceScale, vol float64, scales map[PaneID]chartcore.PriceScale) {
+func (c *Chart) recordPriceAndVolumeClipped(d *core.Drawing, g chartcore.Geometry, priceR, r Range, priceClipW float64, p chartcore.PriceScale, vol float64, scales paneScaleSet) {
 	t := c.theme
 	body := candleWidth(g.Time.Space())
 	py := func(value float64) float64 { return p.Y(value, g.PriceTop, g.PriceBottom) }
@@ -395,7 +395,7 @@ func (c *Chart) drawTail(d *core.Drawing, size core.Size) {
 	c.drawTailIndicators(d, g, r, tile, limits, volume, scales)
 }
 
-func (c *Chart) drawAxes(d *core.Drawing, g chartcore.Geometry, p chartcore.PriceScale, volume float64, scales map[PaneID]chartcore.PriceScale) {
+func (c *Chart) drawAxes(d *core.Drawing, g chartcore.Geometry, p chartcore.PriceScale, volume float64, scales paneScaleSet) {
 	d.SetStrokeColor(c.theme.Grid).SetLineWidth(1).SetTextAlign(core.TextAlignStart).SetFillColor(c.theme.Muted)
 	if g.PriceBottom > g.PriceTop {
 		n := min(5, max(2, int((g.PriceBottom-g.PriceTop)/20)))

@@ -453,7 +453,7 @@ type coordinateFrame struct {
 	geometry chartcore.Geometry
 	price    chartcore.PriceScale
 	volume   float64
-	scales   map[PaneID]chartcore.PriceScale
+	scales   paneScaleSet
 }
 
 func (c *Chart) coordinateFrameFor(size core.Size) coordinateFrame {

@@ -9,8 +9,8 @@ import (
 
 func shortNumber(v float64) string { return strconv.FormatFloat(v, 'g', 4, 64) }
 
-func volumeScale(volume float64, scales map[PaneID]chartcore.PriceScale) chartcore.PriceScale {
-	if custom, ok := scales[VolumePane]; ok {
+func volumeScale(volume float64, scales paneScaleSet) chartcore.PriceScale {
+	if custom, ok := scales.get(VolumePane); ok {
 		return custom
 	}
 	if volume == 0 {
@@ -18,14 +18,14 @@ func volumeScale(volume float64, scales map[PaneID]chartcore.PriceScale) chartco
 	}
 	return chartcore.PriceScale{Low: 0, High: volume}
 }
-func scaleForPane(pane PaneID, price chartcore.PriceScale, volume float64, scales map[PaneID]chartcore.PriceScale) chartcore.PriceScale {
+func scaleForPane(pane PaneID, price chartcore.PriceScale, volume float64, scales paneScaleSet) chartcore.PriceScale {
 	switch pane {
 	case PricePane:
 		return price
 	case VolumePane:
 		return volumeScale(volume, scales)
 	default:
-		if result, ok := scales[pane]; ok {
+		if result, ok := scales.get(pane); ok {
 			return result
 		}
 		return chartcore.PriceScale{Low: 0, High: 1}
@@ -62,7 +62,7 @@ func plotDotSize(space, lineWidth float64) float64 {
 	return base
 }
 
-func (c *Chart) drawIndicators(d *core.Drawing, g chartcore.Geometry, r Range, price chartcore.PriceScale, volume float64, scales map[PaneID]chartcore.PriceScale) {
+func (c *Chart) drawIndicators(d *core.Drawing, g chartcore.Geometry, r Range, price chartcore.PriceScale, volume float64, scales paneScaleSet) {
 	space := g.Time.Space()
 	body := candleWidth(space)
 	for _, in := range c.indicators {
@@ -189,7 +189,7 @@ func (c *Chart) cursorIndicators(pane PaneID, index, available int, width float6
 	return result
 }
 
-func (c *Chart) drawTailIndicators(d *core.Drawing, g chartcore.Geometry, r Range, tile tailRegion, price chartcore.PriceScale, volume float64, scales map[PaneID]chartcore.PriceScale) {
+func (c *Chart) drawTailIndicators(d *core.Drawing, g chartcore.Geometry, r Range, tile tailRegion, price chartcore.PriceScale, volume float64, scales paneScaleSet) {
 	i := r.To - 1
 	space := g.Time.Space()
 	body := candleWidth(space)

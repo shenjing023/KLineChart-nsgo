@@ -117,52 +117,109 @@ func (c *Chart) percentBaseFor(r Range) float64 {
 	return 0
 }
 
-func (c *Chart) paneScales(g chartcore.Geometry, r Range) (chartcore.PriceScale, float64, map[PaneID]chartcore.PriceScale) {
+const maxPaneScales = 9
+
+type paneScaleEntry struct {
+	id    PaneID
+	scale chartcore.PriceScale
+}
+
+// paneScaleSet stores the special volume axis and up to eight custom pane axes
+// by stable slot. Its zero value is empty, value copies isolate snapshots, and
+// a slot holds a real zero scale distinct from an empty slot.
+type paneScaleSet struct {
+	n     int
+	items [maxPaneScales]paneScaleEntry
+}
+
+func (s paneScaleSet) get(id PaneID) (chartcore.PriceScale, bool) {
+	for i := 0; i < s.n; i++ {
+		if s.items[i].id == id {
+			return s.items[i].scale, true
+		}
+	}
+	return chartcore.PriceScale{}, false
+}
+
+func (s *paneScaleSet) set(id PaneID, scale chartcore.PriceScale) {
+	for i := 0; i < s.n; i++ {
+		if s.items[i].id == id {
+			s.items[i].scale = scale
+			return
+		}
+	}
+	if s.n < len(s.items) {
+		s.items[s.n] = paneScaleEntry{id: id, scale: scale}
+		s.n++
+	}
+}
+
+func (s *paneScaleSet) remove(id PaneID) {
+	for i := 0; i < s.n; i++ {
+		if s.items[i].id == id {
+			copy(s.items[i:s.n-1], s.items[i+1:s.n])
+			s.n--
+			s.items[s.n] = paneScaleEntry{}
+			return
+		}
+	}
+}
+
+func indicatorExtents(in indicatorInstance, r Range) (low, high float64) {
+	low, high = math.Inf(1), math.Inf(-1)
+	for k, plot := range in.def.Plots {
+		if plot.Kind == PlotHistogram {
+			low, high = min(0, low), max(0, high)
+		}
+		for i := r.From; i < r.To; i++ {
+			if v := in.series.Value(i, k); chartcore.Finite(v) {
+				low, high = min(low, v), max(high, v)
+			}
+		}
+	}
+	return low, high
+}
+
+func (c *Chart) paneScales(g chartcore.Geometry, r Range) (chartcore.PriceScale, float64, paneScaleSet) {
 	base, volume := chartcore.VisibleScales(&c.data, r, !c.hideDefaultAverages)
 	precision := math.Pow10(-c.precision)
 	percentBase := c.percentBaseFor(r)
-	var raw map[PaneID]chartcore.PriceScale
+	var raw paneScaleSet
 	if len(c.indicators) > 0 {
-		raw = make(map[PaneID]chartcore.PriceScale)
+		// Main-pane extrema merge into base directly: the fixed set keeps only
+		// the signed volume axis and up to eight custom panes.
+		mainLow, mainHigh := math.Inf(1), math.Inf(-1)
 		for _, in := range c.indicators {
 			if _, ok := g.Bounds(string(in.pane)); !ok {
 				continue
 			}
-			cur, ok := raw[in.pane]
+			low, high := indicatorExtents(in, r)
+			if in.pane == PricePane {
+				mainLow, mainHigh = min(mainLow, low), max(mainHigh, high)
+				continue
+			}
+			cur, ok := raw.get(in.pane)
 			if !ok {
-				cur = chartcore.PriceScale{Low: math.Inf(1), High: math.Inf(-1)}
+				cur = chartcore.PriceScale{Low: low, High: high}
+			} else {
+				cur.Low, cur.High = min(cur.Low, low), max(cur.High, high)
 			}
-			for k, plot := range in.def.Plots {
-				if plot.Kind == PlotHistogram {
-					cur.Low = min(0, cur.Low)
-					cur.High = max(0, cur.High)
-				}
-				for i := r.From; i < r.To; i++ {
-					if v := in.series.Value(i, k); chartcore.Finite(v) {
-						cur.Low = min(cur.Low, v)
-						cur.High = max(cur.High, v)
-					}
-				}
-			}
-			raw[in.pane] = cur
+			raw.set(in.pane, cur)
 		}
-		if cur, ok := raw[PricePane]; ok {
-			base = chartcore.PriceScale{Low: min(cur.Low, base.Low), High: max(cur.High, base.High)}
-			// Main-pane indicators are drawn on the effective price axis, so the
-			// raw extrema must not participate in tail and slab comparisons.
-			delete(raw, PricePane)
+		if mainLow <= mainHigh {
+			base = chartcore.PriceScale{Low: min(mainLow, base.Low), High: max(mainHigh, base.High)}
 		}
 		for _, p := range c.panes {
-			if cur, ok := raw[p.ID]; ok {
-				raw[p.ID] = paddedRange(cur.Low, cur.High, 1e-6)
+			if cur, ok := raw.get(p.ID); ok {
+				raw.set(p.ID, paddedRange(cur.Low, cur.High, 1e-6))
 			}
 		}
-		if cur, ok := raw[VolumePane]; ok {
+		if cur, ok := raw.get(VolumePane); ok {
 			if cur.Low >= 0 {
 				volume = max(volume, cur.High)
-				delete(raw, VolumePane)
+				raw.remove(VolumePane)
 			} else {
-				raw[VolumePane] = paddedRange(cur.Low, max(volume, cur.High), 1e-6)
+				raw.set(VolumePane, paddedRange(cur.Low, max(volume, cur.High), 1e-6))
 			}
 		}
 	}
@@ -182,21 +239,15 @@ func (c *Chart) paneScales(g chartcore.Geometry, r Range) (chartcore.PriceScale,
 		if ms, ok := c.manualScales[VolumePane]; ok {
 			if ms.Low == 0 {
 				volume = ms.High
-				delete(raw, VolumePane)
+				raw.remove(VolumePane)
 			} else {
-				if raw == nil {
-					raw = make(map[PaneID]chartcore.PriceScale)
-				}
-				raw[VolumePane] = ms
+				raw.set(VolumePane, ms)
 				volume = max(1e-9, math.Abs(ms.High))
 			}
 		}
 		for _, p := range c.panes {
 			if ms, ok := c.manualScales[p.ID]; ok {
-				if raw == nil {
-					raw = make(map[PaneID]chartcore.PriceScale)
-				}
-				raw[p.ID] = ms
+				raw.set(p.ID, ms)
 			}
 		}
 	}

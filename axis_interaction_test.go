@@ -113,14 +113,15 @@ func TestAxisDragScalesPanesIndependentlyAndLocksDuringPan(t *testing.T) {
 		if !ok {
 			t.Fatal("missing macd bounds")
 		}
-		origMacd := f2.scales["macd"]
+		origMacd, _ := f2.scales.get("macd")
 		dragRightAxis((macdBounds.Top+macdBounds.Bottom)/2, 70)
 		if c.PaneAutoScale("macd") {
 			t.Error("macd pane should be manual after drag")
 		}
 		f3 := c.displayFrame()
-		if f3.scales["macd"].High-f3.scales["macd"].Low <= origMacd.High-origMacd.Low {
-			t.Errorf("macd span did not expand: before=%+v after=%+v", origMacd, f3.scales["macd"])
+		afterMacd, _ := f3.scales.get("macd")
+		if afterMacd.High-afterMacd.Low <= origMacd.High-origMacd.Low {
+			t.Errorf("macd span did not expand: before=%+v after=%+v", origMacd, afterMacd)
 		}
 
 		// ResetPaneScale resets only one pane; ResetAllPaneScales resets the rest.

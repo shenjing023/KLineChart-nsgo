@@ -16,7 +16,7 @@ type panSlab struct {
 	first, end float64
 	price      chartcore.PriceScale
 	volume     float64
-	panes      map[PaneID]chartcore.PriceScale
+	panes      paneScaleSet
 }
 
 func containsScale(old, current chartcore.PriceScale) bool {
@@ -27,13 +27,14 @@ func (t *panSlab) covers(g chartcore.Geometry) bool {
 	return g.Time.Space() == t.geometry.Time.Space() && g.Time.U(0) >= t.first && g.Time.U(g.Width) <= t.end
 }
 
-func (t *panSlab) reusable(g chartcore.Geometry, price chartcore.PriceScale, volume float64, panes map[PaneID]chartcore.PriceScale) bool {
-	if !t.covers(g) || !containsScale(t.price, price) || volume > t.volume || len(panes) != len(t.panes) {
+func (t *panSlab) reusable(g chartcore.Geometry, price chartcore.PriceScale, volume float64, panes paneScaleSet) bool {
+	if !t.covers(g) || !containsScale(t.price, price) || volume > t.volume || panes.n != t.panes.n {
 		return false
 	}
-	for id, current := range panes {
-		old, ok := t.panes[id]
-		if !ok || !containsScale(old, current) {
+	for i := 0; i < panes.n; i++ {
+		current := panes.items[i]
+		old, ok := t.panes.get(current.id)
+		if !ok || !containsScale(old, current.scale) {
 			return false
 		}
 	}
@@ -85,24 +86,26 @@ func (c *Chart) pointerPan(delta float64) {
 			}
 			return out
 		}
+		merge := func(next, old paneScaleSet) paneScaleSet {
+			out := next
+			for i := 0; i < old.n; i++ {
+				entry := old.items[i]
+				if cur, ok := out.get(entry.id); ok {
+					out.set(entry.id, union(cur, entry.scale))
+				}
+			}
+			return out
+		}
 		// Start with the dimensions just displayed; expand to admit entering
 		// extrema without oscillating between two ranges in the same strip.
 		// A refill after long travel and gesture release fit the new view.
 		if tile == nil {
 			oldP, oldV, oldAxes := c.paneScales(before, before.Time.Visible())
 			p, v = union(p, oldP), max(v, oldV)
-			for id, s := range oldAxes {
-				if next, ok := axes[id]; ok {
-					axes[id] = union(next, s)
-				}
-			}
+			axes = merge(axes, oldAxes)
 		} else if tile.covers(g) {
 			p, v = union(p, tile.price), max(v, tile.volume)
-			for id, s := range tile.panes {
-				if next, ok := axes[id]; ok {
-					axes[id] = union(next, s)
-				}
-			}
+			axes = merge(axes, tile.panes)
 		}
 		origin := g.Time.U(-guard)
 		end := g.Time.U(g.Width + guard)
