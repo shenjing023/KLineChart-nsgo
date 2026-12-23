@@ -151,7 +151,8 @@ func buildDemoMarkers(sl []chart.Bar) []chart.BarMarker {
 	upRun, dnRun := 0, 0
 	for i := 4; i < len(sl); i++ {
 		b := sl[i]
-		if b.Close > sl[i-4].Close {
+		switch {
+		case b.Close > sl[i-4].Close:
 			upRun++
 			dnRun = 0
 			if upRun <= 9 {
@@ -173,7 +174,7 @@ func buildDemoMarkers(sl []chart.Bar) []chart.BarMarker {
 				})
 				upRun = 0
 			}
-		} else if b.Close < sl[i-4].Close {
+		case b.Close < sl[i-4].Close:
 			dnRun++
 			upRun = 0
 			if dnRun <= 9 {
@@ -195,7 +196,7 @@ func buildDemoMarkers(sl []chart.Bar) []chart.BarMarker {
 				})
 				dnRun = 0
 			}
-		} else {
+		default:
 			upRun, dnRun = 0, 0
 		}
 	}
@@ -238,11 +239,11 @@ func demoBarsFor(interval string) []chart.Bar {
 		step, scale, volScale, phase = 0, 1.0, 1.0, 0.0
 	}
 
-	close := 104.0
+	lastClose := 104.0
 	for i := range out {
 		f := float64(i) + phase
-		open := close + math.Sin(f*2.23)*1.4*scale
-		close = open + (math.Sin(f*.285)*2.7+math.Cos(f*1.7)*1.9+.20)*scale
+		open := lastClose + math.Sin(f*2.23)*1.4*scale
+		lastClose = open + (math.Sin(f*.285)*2.7+math.Cos(f*1.7)*1.9+.20)*scale
 		if i > 0 {
 			if step == 0 {
 				for {
@@ -258,10 +259,10 @@ func demoBarsFor(interval string) []chart.Bar {
 		out[i] = chart.Bar{
 			Timestamp: start.UnixMilli(),
 			Open:      open,
-			High:      max(open, close) + (.8+math.Abs(math.Sin(f*1.3)))*scale,
-			Low:       min(open, close) - (.8+math.Abs(math.Cos(f*.9)))*scale,
-			Close:     close,
-			Volume:    (85000 + 28000*math.Abs(close-open)/max(0.2, scale) + 50000*math.Abs(math.Sin(f*.81))) * volScale,
+			High:      max(open, lastClose) + (.8+math.Abs(math.Sin(f*1.3)))*scale,
+			Low:       min(open, lastClose) - (.8+math.Abs(math.Cos(f*.9)))*scale,
+			Close:     lastClose,
+			Volume:    (85000 + 28000*math.Abs(lastClose-open)/max(0.2, scale) + 50000*math.Abs(math.Sin(f*.81))) * volScale,
 		}
 	}
 	return out

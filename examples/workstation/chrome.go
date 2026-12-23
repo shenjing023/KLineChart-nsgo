@@ -427,19 +427,21 @@ func symbolHeader(c *chart.Chart, s skinSpec, latest *core.Signal[quoteSnap], w,
 			if q.valid {
 				ink := s.theme.Unchanged
 				pctStr := ""
-				if q.hasPrev && q.prevClose > 0 {
+				switch {
+				case q.hasPrev && q.prevClose > 0:
 					pct := 100 * (q.bar.Close - q.prevClose) / q.prevClose
 					if !math.IsNaN(pct) && !math.IsInf(pct, 0) {
-						if pct > 0 {
+						switch {
+						case pct > 0:
 							ink = s.theme.Rising
-						} else if pct < 0 {
+						case pct < 0:
 							ink = s.theme.Falling
 						}
 						pctStr = fmt.Sprintf("%+.2f%%", pct)
 					}
-				} else if q.bar.Close > q.bar.Open {
+				case q.bar.Close > q.bar.Open:
 					ink = s.theme.Rising
-				} else if q.bar.Close < q.bar.Open {
+				case q.bar.Close < q.bar.Open:
 					ink = s.theme.Falling
 				}
 
@@ -611,6 +613,8 @@ func inlineLabel(w, h float64, font core.Font, color core.Color, align core.Text
 				x = float32(cw / 2)
 			case core.TextAlignEnd:
 				x = float32(cw)
+			default:
+				// Start, Left, Right and Justify anchor at x = 0 here.
 			}
 			d.SetFillColor(color).
 				SetTextBaseline(core.BaselineMiddle).

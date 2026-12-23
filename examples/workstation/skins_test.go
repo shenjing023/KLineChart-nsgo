@@ -17,7 +17,7 @@ func TestParseSkinID(t *testing.T) {
 	for input, want := range map[string]skinID{
 		"":         skinObsidian,
 		"obsidian": skinObsidian,
-		" PAPER ":  skinPaper,
+		" PAPER ":  skinPaper, //nolint:gocritic // padded input verifies trimming and lower-casing.
 		"Studio":   skinStudio,
 		"terminal": skinTerminal,
 	} {
@@ -336,7 +336,7 @@ func TestWorkstationTooltipSplitAndExport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("open exported png: %v", err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	img, err := png.Decode(f)
 	if err != nil {
 		t.Fatalf("png.Decode failed: %v", err)

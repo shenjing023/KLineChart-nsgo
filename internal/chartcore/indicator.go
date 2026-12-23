@@ -14,13 +14,18 @@ type IndicatorInput struct {
 	state   []float64
 }
 
+// Len returns the number of available history bars.
 func (i IndicatorInput) Len() int { return min(i.end, i.maxBars) }
+
+// Bar returns the n-th available input, oldest first.
 func (i IndicatorInput) Bar(n int) Bar {
 	if n < 0 || n >= i.Len() {
 		panic("indicator bar index out of bounds")
 	}
 	return i.store.Bar(i.end - i.Len() + n)
 }
+
+// Current returns the latest input bar.
 func (i IndicatorInput) Current() Bar { return i.Bar(i.Len() - 1) }
 
 // PreviousState returns the preceding row's state, or NaN on the first row.
@@ -29,6 +34,7 @@ func (i IndicatorInput) PreviousState(index int) float64 { return i.state[index]
 // Calculator writes values and optional next-row state into NaN-filled slices.
 type Calculator func(input IndicatorInput, values, state []float64)
 
+// IndicatorSeries caches computed plot values and recursive state.
 type IndicatorSeries struct {
 	plots, state, lookback int
 	calculate              Calculator
@@ -36,6 +42,7 @@ type IndicatorSeries struct {
 	head                   int // reserved rows before row zero (only stateless)
 }
 
+// NewIndicatorSeries creates an empty series for a definition.
 func NewIndicatorSeries(plots, state, lookback int, calculate Calculator) *IndicatorSeries {
 	s := &IndicatorSeries{plots: plots, state: state, lookback: lookback, calculate: calculate, initial: make([]float64, state)}
 	for i := range s.initial {
@@ -48,10 +55,12 @@ func (s *IndicatorSeries) active() []float64 {
 	return s.points[s.head*(s.plots+s.state):]
 }
 
+// Value returns the cached plot output for a row.
 func (s *IndicatorSeries) Value(row, plot int) float64 {
 	return s.active()[row*(s.plots+s.state)+plot]
 }
 
+// Reset recalculates every row from store.
 func (s *IndicatorSeries) Reset(store *Store) {
 	stride := s.plots + s.state
 	n := store.Len() * stride
@@ -84,6 +93,7 @@ func (s *IndicatorSeries) Reset(store *Store) {
 	}
 }
 
+// Update recalculates the latest row after a tail change or append.
 func (s *IndicatorSeries) Update(store *Store) {
 	i := store.Len() - 1
 	stride := s.plots + s.state
@@ -92,6 +102,7 @@ func (s *IndicatorSeries) Update(store *Store) {
 	s.row(store, i)
 }
 
+// Prepend recalculates rows affected by newly inserted history.
 func (s *IndicatorSeries) Prepend(store *Store, added int) {
 	if s.state > 0 {
 		// Recursive indicators depend on the new starting point.

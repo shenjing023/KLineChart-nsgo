@@ -1,5 +1,6 @@
 //go:build windows
 
+// Command winbench runs the Windows end-to-end chart benchmark harness.
 package main
 
 import (
@@ -52,7 +53,7 @@ var (
 	winmm                        = syscall.NewLazyDLL("winmm.dll")
 	procEnumWindows              = user32.NewProc("EnumWindows")
 	procIsWindowVisible          = user32.NewProc("IsWindowVisible")
-	procGetWindowThreadProcessId = user32.NewProc("GetWindowThreadProcessId")
+	procGetWindowThreadProcessID = user32.NewProc("GetWindowThreadProcessId")
 	procGetClientRect            = user32.NewProc("GetClientRect")
 	procGetWindowRect            = user32.NewProc("GetWindowRect")
 	procClientToScreen           = user32.NewProc("ClientToScreen")
@@ -258,7 +259,7 @@ func findProcessWindow(timeout time.Duration) (uintptr, error) {
 			return 1
 		}
 		var pid uint32
-		_, _, _ = procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+		_, _, _ = procGetWindowThreadProcessID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
 		if pid != selfPID {
 			return 1
 		}
@@ -366,7 +367,7 @@ func main() {
 
 	// Improve Windows sleep precision from ~15.6ms to ~1ms during measurement.
 	_, _, _ = procTimeBeginPeriod.Call(1)
-	defer procTimeEndPeriod.Call(1)
+	defer func() { _, _, _ = procTimeEndPeriod.Call(1) }()
 
 	// Prepare all 100,000 bars in memory before starting the UI window so
 	// generation time is excluded from first-frame latency (per PROJECT-SPEC).

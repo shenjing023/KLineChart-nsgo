@@ -722,6 +722,8 @@ func (a *workstationApp) bottomBarNode() core.Node {
 						Style:    core.Style{Position: core.Absolute, Left: core.Pt(core.Points(max(12, w-240-12))), Top: core.Pt(core.Points(statusY - 4))},
 						Children: []core.Node{inlineLabel(240, 22, core.Font{Size: 10, Weight: 400}, s.muted, core.TextAlignEnd, func() string { return "纸墨工作台 · 拖拽浏览 · 滚轮缩放" })},
 					})
+				case skinStudio:
+					// Studio 的行情读数位于右侧检视面板。
 				}
 			}
 

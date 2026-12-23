@@ -20,6 +20,7 @@ type Viewport struct {
 	follow                          bool
 }
 
+// Reset initializes the viewport to follow count bars at default spacing.
 func (v *Viewport) Reset(count int) {
 	v.count, v.space, v.follow = count, defaultSpace, true
 	v.clamp()
@@ -39,8 +40,10 @@ func (v *Viewport) SetRightOffset(bars float64) bool {
 	return true
 }
 
+// RightOffset returns the configured trailing blank slots.
 func (v Viewport) RightOffset() float64 { return v.rightOffset }
 
+// Latest pins the viewport to the newest bar and resumes following.
 func (v *Viewport) Latest() bool {
 	old := *v
 	v.follow = true
@@ -48,6 +51,7 @@ func (v *Viewport) Latest() bool {
 	return *v != old
 }
 
+// Prepend shifts history anchors after older bars are inserted.
 func (v *Viewport) Prepend(added int) {
 	if added <= 0 {
 		return
@@ -61,6 +65,7 @@ func (v *Viewport) Prepend(added int) {
 	v.clamp()
 }
 
+// Append extends the series by one bar.
 func (v *Viewport) Append() {
 	if v.count == 0 {
 		v.Reset(1)
@@ -70,6 +75,7 @@ func (v *Viewport) Append() {
 	v.clamp()
 }
 
+// Resize updates the plot width while preserving the center.
 func (v *Viewport) Resize(width float64) bool {
 	if !Finite(width) || width < 0 {
 		return false
@@ -87,6 +93,7 @@ func (v *Viewport) Resize(width float64) bool {
 	return true
 }
 
+// Pan moves the viewport by bars and updates following state.
 func (v *Viewport) Pan(bars float64) bool {
 	if !Finite(bars) || bars == 0 || v.count == 0 || v.width <= 0 {
 		return false
@@ -100,6 +107,7 @@ func (v *Viewport) Pan(bars float64) bool {
 	return true
 }
 
+// Zoom sets bar spacing anchored at logical x.
 func (v *Viewport) Zoom(space, x float64) bool {
 	if v.width <= 0 || v.count == 0 || !Finite(space) || !Finite(x) {
 		return false
@@ -173,10 +181,16 @@ func (v *Viewport) clamp() {
 	}
 }
 
+// Following reports whether new bars stay pinned to the right edge.
 func (v Viewport) Following() bool { return v.follow }
-func (v Viewport) Space() float64  { return v.space }
-func (v Viewport) Width() float64  { return v.width }
 
+// Space returns the logical points per bar.
+func (v Viewport) Space() float64 { return v.space }
+
+// Width returns the plot width.
+func (v Viewport) Width() float64 { return v.width }
+
+// Projection returns a read-only projection for width.
 func (v Viewport) Projection(width float64) Projection {
 	v.Resize(width)
 	return Projection{left: v.left, space: v.space, width: v.width, count: v.count}
@@ -189,11 +203,19 @@ type Projection struct {
 	count              int
 }
 
-func (p Projection) Space() float64           { return p.space }
-func (p Projection) Center(index int) float64 { return p.X(float64(index) + .5) }
-func (p Projection) X(u float64) float64      { return (u - p.left) * p.space }
-func (p Projection) U(x float64) float64      { return p.left + x/p.space }
+// Space returns the bar spacing.
+func (p Projection) Space() float64 { return p.space }
 
+// Center returns the logical x of bar index center.
+func (p Projection) Center(index int) float64 { return p.X(float64(index) + .5) }
+
+// X maps a continuous series coordinate to logical x.
+func (p Projection) X(u float64) float64 { return (u - p.left) * p.space }
+
+// U maps logical x to a continuous series coordinate.
+func (p Projection) U(x float64) float64 { return p.left + x/p.space }
+
+// Visible returns the full and partial bars intersecting the plot.
 func (p Projection) Visible() Range {
 	if p.width <= 0 || p.space <= 0 || p.count == 0 {
 		return Range{}
@@ -203,6 +225,7 @@ func (p Projection) Visible() Range {
 	return Range{start, end}
 }
 
+// Pick returns the bar index under logical x.
 func (p Projection) Pick(x float64) (int, bool) {
 	if !Finite(x) || p.space <= 0 || x < 0 || x >= p.width {
 		return 0, false

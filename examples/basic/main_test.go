@@ -63,7 +63,7 @@ func writePreview(t *testing.T, filename string, base *nsgotest.View, layers ...
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	if err := png.Encode(f, background); err != nil {
 		t.Fatal(err)
 	}

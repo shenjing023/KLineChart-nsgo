@@ -2,25 +2,32 @@ package chartcore
 
 import "math"
 
+// Built-in pane IDs.
 const (
 	PricePane  = "price"
 	VolumePane = "volume"
 )
 
+// Pane describes one custom pane by stable ID and weight.
 type Pane struct {
 	ID     string
 	Weight float64
 }
+
+// PaneBounds is the vertical extent of one visible pane.
 type PaneBounds struct {
 	ID          string
 	Top, Bottom float64
 }
+
+// Geometry is the laid-out plot width, pane bounds and time projection.
 type Geometry struct {
 	Width, PriceTop, PriceBottom, VolumeTop, VolumeBottom float64
 	Time                                                  Projection
 	Extra                                                 []PaneBounds
 }
 
+// PlotWidth returns the usable plot width after the right gutter.
 func PlotWidth(w, h float64, precision int) float64 {
 	if !Finite(w) || !Finite(h) || w < 136 || h < 140 {
 		return 0
@@ -28,6 +35,7 @@ func PlotWidth(w, h float64, precision int) float64 {
 	return max(0, w-(70+5*float64(max(0, precision-2))))
 }
 
+// Default pane weights and minimum heights.
 const (
 	DefaultPriceWeight  = 3.6
 	DefaultVolumeWeight = 1.1
@@ -37,6 +45,7 @@ const (
 	PaneGap             = 10.0
 )
 
+// LayoutConfig customizes pane weights, collapsing and maximization.
 type LayoutConfig struct {
 	PriceWeight     float64
 	VolumeWeight    float64
@@ -45,10 +54,12 @@ type LayoutConfig struct {
 	Extra           []Pane
 }
 
+// Layout positions multi-pane geometry with default configuration.
 func Layout(w, h float64, precision int, view Viewport) Geometry {
 	return LayoutPanes(w, h, precision, view, nil)
 }
 
+// LayoutPanes positions geometry with extra custom panes.
 func LayoutPanes(w, h float64, precision int, view Viewport, extra []Pane) Geometry {
 	return LayoutPanesConfig(w, h, precision, view, LayoutConfig{
 		PriceWeight:  DefaultPriceWeight,
@@ -57,6 +68,7 @@ func LayoutPanes(w, h float64, precision int, view Viewport, extra []Pane) Geome
 	})
 }
 
+// LayoutPanesConfig positions geometry using cfg.
 func LayoutPanesConfig(w, h float64, precision int, view Viewport, cfg LayoutConfig) Geometry {
 	width := PlotWidth(w, h, precision)
 	if width == 0 {
@@ -145,6 +157,7 @@ func LayoutPanesConfig(w, h float64, precision int, view Viewport, cfg LayoutCon
 	return g
 }
 
+// VisiblePanes returns visible panes in top-to-bottom order.
 func (g Geometry) VisiblePanes() []PaneBounds {
 	if g.Width <= 0 {
 		return nil
@@ -164,6 +177,7 @@ func (g Geometry) VisiblePanes() []PaneBounds {
 	return out
 }
 
+// Pane returns the pane ID covering logical y, or "".
 func (g Geometry) Pane(y float64) string {
 	if g.PriceBottom > g.PriceTop && y >= g.PriceTop && y < g.PriceBottom {
 		return PricePane
@@ -178,6 +192,8 @@ func (g Geometry) Pane(y float64) string {
 	}
 	return ""
 }
+
+// Bounds returns the vertical extent of pane id when visible.
 func (g Geometry) Bounds(id string) (PaneBounds, bool) {
 	switch id {
 	case PricePane:
@@ -192,6 +208,8 @@ func (g Geometry) Bounds(id string) (PaneBounds, bool) {
 	}
 	return PaneBounds{}, false
 }
+
+// Top returns the top of the plot area.
 func (g Geometry) Top() float64 {
 	if g.PriceBottom > g.PriceTop {
 		return g.PriceTop
@@ -204,6 +222,8 @@ func (g Geometry) Top() float64 {
 	}
 	return 0
 }
+
+// Bottom returns the bottom of the plot area.
 func (g Geometry) Bottom() float64 {
 	if n := len(g.Extra); n > 0 {
 		return g.Extra[n-1].Bottom
@@ -217,12 +237,14 @@ func (g Geometry) Bottom() float64 {
 	return 0
 }
 
+// Price axis scale modes.
 const (
 	ScaleModeLinear  uint8 = 0
 	ScaleModeLog     uint8 = 1
 	ScaleModePercent uint8 = 2
 )
 
+// PriceScale maps prices into a pane and back.
 type PriceScale struct {
 	Low, High float64
 	Mode      uint8
@@ -237,10 +259,13 @@ func (p PriceScale) isPercent() bool {
 	return p.Mode == ScaleModePercent && p.Base > 0 && Finite(p.Base)
 }
 
+// RawPriceScale returns the unpadded visible price extrema.
 func RawPriceScale(s *Store, r Range) PriceScale {
 	p, _ := VisibleScales(s, r, true)
 	return p
 }
+
+// VisibleScales returns visible price extrema and maximum volume.
 func VisibleScales(s *Store, r Range, averages bool) (PriceScale, float64) {
 	p := PriceScale{Low: math.Inf(1), High: math.Inf(-1)}
 	volume := 0.0
@@ -258,6 +283,8 @@ func VisibleScales(s *Store, r Range, averages bool) (PriceScale, float64) {
 	}
 	return p, volume
 }
+
+// ScaleFor returns the padded automatic scale and maximum volume.
 func ScaleFor(s *Store, r Range, precision int) (p PriceScale, volume float64) {
 	p, volume = VisibleScales(s, r, true)
 	if !Finite(p.Low) {
@@ -271,6 +298,7 @@ func ScaleFor(s *Store, r Range, precision int) (p PriceScale, volume float64) {
 	return p, volume
 }
 
+// Y maps value to a logical y coordinate between top and bottom.
 func (p PriceScale) Y(v, top, bottom float64) float64 {
 	if p.isLog() {
 		if v <= 0 {
@@ -284,6 +312,8 @@ func (p PriceScale) Y(v, top, bottom float64) float64 {
 	}
 	return top + ((p.High-v)/(p.High-p.Low))*(bottom-top)
 }
+
+// ValueAt maps a logical y coordinate between top and bottom to a value.
 func (p PriceScale) ValueAt(y, top, bottom float64) float64 {
 	if p.isLog() {
 		logLow, logHigh := math.Log10(p.Low), math.Log10(p.High)

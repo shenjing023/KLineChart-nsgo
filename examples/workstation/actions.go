@@ -471,6 +471,8 @@ func (a *workstationApp) cycleMagnet() {
 		next = chart.MagnetStrong
 	case chart.MagnetStrong:
 		next = chart.MagnetOff
+	case chart.MagnetOff:
+	default:
 	}
 	if err := a.c.SetMagnetMode(next); err != nil {
 		a.notify("", err)

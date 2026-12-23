@@ -31,7 +31,7 @@ var (
 	user32                       = syscall.NewLazyDLL("user32.dll")
 	procEnumWindows              = user32.NewProc("EnumWindows")
 	procIsWindowVisible          = user32.NewProc("IsWindowVisible")
-	procGetWindowThreadProcessId = user32.NewProc("GetWindowThreadProcessId")
+	procGetWindowThreadProcessID = user32.NewProc("GetWindowThreadProcessId")
 	procSetWindowTextW           = user32.NewProc("SetWindowTextW")
 	procSendMessageW             = user32.NewProc("SendMessageW")
 	procCreateIconFromResourceEx = user32.NewProc("CreateIconFromResourceEx")
@@ -86,7 +86,7 @@ func applyWindowBranding(title string) {
 				return 1
 			}
 			var pid uint32
-			_, _, _ = procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+			_, _, _ = procGetWindowThreadProcessID.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
 			if pid == selfPID {
 				found = append(found, hwnd)
 			}

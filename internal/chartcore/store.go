@@ -15,11 +15,13 @@ type Bar struct {
 	Open, High, Low, Close, Volume float64
 }
 
+// Validation errors.
 var (
 	ErrInvalidBar = errors.New("invalid OHLCV bar")
 	ErrBarOrder   = errors.New("bar timestamps must strictly increase without overlap")
 )
 
+// Default moving-average configuration.
 const (
 	AverageCount   = 3
 	longestAverage = 20
@@ -28,8 +30,11 @@ const (
 	maxMagnitude = 1e100
 )
 
+// AveragePeriods returns the built-in moving-average periods.
 func AveragePeriods() [AverageCount]int { return [AverageCount]int{5, 10, longestAverage} }
-func Finite(v float64) bool             { return !math.IsNaN(v) && !math.IsInf(v, 0) }
+
+// Finite reports whether v is neither NaN nor infinite.
+func Finite(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) }
 
 func (b Bar) validate() error {
 	for _, v := range [...]float64{b.Open, b.High, b.Low, b.Close, b.Volume} {
@@ -63,10 +68,16 @@ type Store struct {
 	head     int // unused slots before logical bar 0
 }
 
-func (s *Store) Len() int                            { return len(s.bars) - s.head }
-func (s *Store) Bar(i int) Bar                       { return s.bars[s.head:][i] }
+// Len returns the number of stored bars.
+func (s *Store) Len() int { return len(s.bars) - s.head }
+
+// Bar returns the i-th stored bar.
+func (s *Store) Bar(i int) Bar { return s.bars[s.head:][i] }
+
+// Average returns the built-in moving averages for bar i.
 func (s *Store) Average(i int) [AverageCount]float64 { return s.averages[s.head:][i] }
 
+// Replace validates and replaces the full history atomically.
 func (s *Store) Replace(bars []Bar) error {
 	if err := validateBatch(bars); err != nil {
 		return err
@@ -91,6 +102,7 @@ func (s *Store) Replace(bars []Bar) error {
 // small floor for demo-sized histories. Unused head slots are never exposed.
 func historyReserve(rows int) int { return max(256, rows/8) }
 
+// Prepend validates and inserts an older page atomically.
 func (s *Store) Prepend(bars []Bar) error {
 	if len(bars) == 0 {
 		return nil

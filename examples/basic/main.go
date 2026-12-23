@@ -1,3 +1,4 @@
+// Command basic is the minimal KLineChart-nsgo embedding example.
 package main
 
 import (
@@ -73,11 +74,11 @@ func sampleBars() []klinechart.Bar {
 	const count = 205
 	out := make([]klinechart.Bar, count)
 	start := time.Date(2026, time.January, 5, 0, 0, 0, 0, time.UTC)
-	close := 104.0
+	lastClose := 104.0
 	for i := range out {
 		f := float64(i)
-		open := close + math.Sin(f*2.23)*1.4
-		close = open + math.Sin(f*.285)*2.7 + math.Cos(f*1.7)*1.9 + 0.20
+		open := lastClose + math.Sin(f*2.23)*1.4
+		lastClose = open + math.Sin(f*.285)*2.7 + math.Cos(f*1.7)*1.9 + 0.20
 		if i > 0 {
 			start = start.AddDate(0, 0, 1)
 			for start.Weekday() == time.Saturday || start.Weekday() == time.Sunday {
@@ -85,9 +86,9 @@ func sampleBars() []klinechart.Bar {
 			}
 		}
 		out[i] = klinechart.Bar{Timestamp: start.UnixMilli(),
-			Open: open, High: max(open, close) + .8 + math.Abs(math.Sin(f*1.3)),
-			Low: min(open, close) - .8 - math.Abs(math.Cos(f*.9)), Close: close,
-			Volume: 85000 + 28000*math.Abs(close-open) + 50000*math.Abs(math.Sin(f*.81))}
+			Open: open, High: max(open, lastClose) + .8 + math.Abs(math.Sin(f*1.3)),
+			Low: min(open, lastClose) - .8 - math.Abs(math.Cos(f*.9)), Close: lastClose,
+			Volume: 85000 + 28000*math.Abs(lastClose-open) + 50000*math.Abs(math.Sin(f*.81))}
 	}
 	return out
 }

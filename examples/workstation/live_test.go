@@ -43,7 +43,7 @@ func TestExternalCSVFeed(t *testing.T) {
 }
 func TestBlockedReaderStopsOnWindowClose(t *testing.T) {
 	r, w := io.Pipe()
-	defer w.Close()
+	defer func() { _ = w.Close() }()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {

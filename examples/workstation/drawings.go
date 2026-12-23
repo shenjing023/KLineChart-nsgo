@@ -18,7 +18,7 @@ func readDrawings(path string) (chart.DrawingDocument, error) {
 	if err != nil {
 		return doc, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	const maxFile int64 = 512 * 1024
 	raw, err := io.ReadAll(io.LimitReader(f, maxFile+1))
 	if err != nil {
@@ -36,7 +36,7 @@ func writeDrawings(path string, doc chart.DrawingDocument) error {
 	if err != nil {
 		return err
 	}
-	defer os.Remove(f.Name())
+	defer func() { _ = os.Remove(f.Name()) }()
 	encoder := json.NewEncoder(f)
 	encoder.SetIndent("", "  ")
 	err = encoder.Encode(doc)
