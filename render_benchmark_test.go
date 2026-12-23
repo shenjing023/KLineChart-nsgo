@@ -2,7 +2,6 @@ package klinechart
 
 import (
 	"fmt"
-	"maps"
 	"math"
 	"testing"
 	"time"
@@ -216,7 +215,7 @@ var benchmarkScenarios = []struct {
 var (
 	benchmarkScaleSink  chartcore.PriceScale
 	benchmarkVolumeSink float64
-	benchmarkScalesSink map[PaneID]chartcore.PriceScale
+	benchmarkScalesSink paneScaleSet
 )
 
 func benchmarkChart(b *testing.B, setup func(*testing.B, *Chart)) (*nsgotest.App, *Chart, []Bar) {
@@ -277,18 +276,18 @@ func BenchmarkPaneScales(b *testing.B) {
 type scaleSnapshot struct {
 	price  chartcore.PriceScale
 	volume float64
-	scales map[PaneID]chartcore.PriceScale
+	scales paneScaleSet
 }
 
 func snapshotScales(c *Chart) scaleSnapshot {
 	g := c.geometry(c.bounds)
 	p, v, scales := c.paneScales(g, g.Time.Visible())
-	delete(scales, PricePane)
+	scales.remove(PricePane)
 	return scaleSnapshot{price: p, volume: v, scales: scales}
 }
 
 func (s scaleSnapshot) equal(other scaleSnapshot) bool {
-	return s.price == other.price && s.volume == other.volume && maps.Equal(s.scales, other.scales)
+	return s.price == other.price && s.volume == other.volume && s.scales == other.scales
 }
 
 func applyTail(b *testing.B, app *nsgotest.App, c *Chart, bar Bar) {
@@ -452,6 +451,57 @@ func BenchmarkPanSlabReuse(b *testing.B) {
 					b.Fatal("out-of-range panning reused a stale retained slab")
 				}
 			})
+		})
+	}
+}
+
+var benchmarkStringSink string
+
+// BenchmarkFormatting covers price decimals, scientific notation and the
+// K/M/B/T display thresholds without changing the canvas text ownership.
+func BenchmarkFormatting(b *testing.B) {
+	b.Run("price", func(b *testing.B) {
+		for _, decimals := range []int{0, 2, 8} {
+			c := &Chart{precision: decimals}
+			b.Run(fmt.Sprintf("fixed_%d", decimals), func(b *testing.B) {
+				for b.Loop() {
+					benchmarkStringSink = c.price(1234.5678)
+				}
+			})
+		}
+		for _, tc := range []struct {
+			name  string
+			value float64
+		}{{"scientific_large", 1.2345e9}, {"scientific_small", 1.2345e-7}} {
+			c := &Chart{precision: 2}
+			b.Run(tc.name, func(b *testing.B) {
+				for b.Loop() {
+					benchmarkStringSink = c.price(tc.value)
+				}
+			})
+		}
+	})
+	b.Run("short_number", func(b *testing.B) {
+		for b.Loop() {
+			benchmarkStringSink = shortNumber(12345.6789)
+		}
+	})
+	for _, tc := range []struct {
+		name  string
+		value float64
+	}{
+		{"below_k", 999.9},
+		{"k_boundary", 1e3},
+		{"below_m", 999_949},
+		{"m_boundary", 1e6},
+		{"b_boundary", 1e9},
+		{"t_boundary", 1e12},
+		{"beyond_t", 1e15},
+	} {
+		b.Run("brief_volume_"+tc.name, func(b *testing.B) {
+			for b.Loop() {
+				benchmarkStringSink = briefVolume(tc.value)
+			}
 		})
 	}
 }
