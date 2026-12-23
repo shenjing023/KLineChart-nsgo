@@ -88,7 +88,7 @@ func (fs *FrameState) Commit(mask gfx.DirtyMask, in CommitInput) FrameSnapshot {
 		l := in.Model.Layout(in.Width, in.Height, in.VP)
 		fs.layout = &l
 	}
-	needScales := fs.scales == nil || needLayout || mask.Has(gfx.DirtyScale|gfx.DirtyTail)
+	needScales := fs.scales == nil || needLayout || mask.Has(gfx.DirtyScale)
 	if needScales && in.Model != nil && fs.layout != nil {
 		vis := fs.layout.Time.Visible()
 		scales := in.Model.ComputeScales(in.Primary, in.Compute, *fs.layout, vis)

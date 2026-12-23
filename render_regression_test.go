@@ -1,290 +1,249 @@
 package klinechart
 
 import (
-	"fmt"
 	"math"
 	"testing"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
-	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
 )
 
-func TestPlotRecordingStaysWithin2000CommandsAt250VisibleBars(t *testing.T) {
-	chart := plotFixture(t)
-	d := core.NewDrawing(nil)
-	chart.recordPlot(d, core.Size{Width: 1280, Height: 640})
-	// Candle and volume batches reduce the former 4,872 commands.
-	// Use a budget, rather than pinning unrelated grid or font details.
-	if n := len(d.Ops); n == 0 || n > 2000 {
-		t.Fatalf("250-bar command budget: got %d, want 1–2000", n)
-	}
-}
-
-func hasLineWidth(d *core.Drawing, width float64) bool {
-	if d == nil {
-		return false
-	}
-	for _, op := range d.Ops {
-		if op.Kind == core.DrawLineWidth && math.Abs(float64(op.W)-width) < 1e-5 {
-			return true
-		}
-	}
-	return false
-}
-
-func isHalfPixel(v float64) bool {
-	return math.Abs(v-math.Floor(v)-0.5) < 1e-4
-}
-
-func alignedRect(ratio, x, w, y0, y1 float64) (left, top, rw, rh float64) {
-	edge := func(v float64) float64 { return math.Round(v*ratio) / ratio }
-	left = edge(x)
-	right := edge(x + w)
-	if right <= left {
-		right = left + 1/ratio
-	}
-	top = edge(math.Min(y0, y1))
-	bottom := edge(math.Max(y0, y1))
-	if bottom <= top {
-		bottom = top + 1/ratio
-	}
-	return left, top, right - left, bottom - top
-}
-
-func hasRectOp(d *core.Drawing, x, y, w, h float64) bool {
-	if d == nil {
-		return false
-	}
-	for _, op := range d.Ops {
-		if op.Kind != core.DrawRect {
-			continue
-		}
-		if math.Abs(float64(op.X)-x) < 1e-3 && math.Abs(float64(op.Y)-y) < 1e-3 &&
-			math.Abs(float64(op.W)-w) < 1e-3 && math.Abs(float64(op.H)-h) < 1e-3 {
-			return true
-		}
-	}
-	return false
-}
-
-func horizontalGridLines(d *core.Drawing, width float64) []float64 {
-	var ys []float64
-	if d == nil {
-		return nil
-	}
-	for i := 1; i+1 < len(d.Ops); i++ {
-		m, l := d.Ops[i], d.Ops[i+1]
-		if m.Kind == core.DrawMoveTo && l.Kind == core.DrawLineTo &&
-			float64(m.X) == 0 && math.Abs(float64(l.X)-width) < 0.6 && m.Y == l.Y {
-			ys = append(ys, float64(m.Y))
-		}
-	}
-	return ys
-}
-
-func verticalAxisLines(d *core.Drawing, width float64) []float64 {
-	var xs []float64
-	if d == nil {
-		return nil
-	}
-	for i := 1; i+1 < len(d.Ops); i++ {
-		m, l := d.Ops[i], d.Ops[i+1]
-		if m.Kind == core.DrawMoveTo && l.Kind == core.DrawLineTo &&
-			m.X == l.X && math.Abs(float64(m.X)-width) < 0.6 {
-			xs = append(xs, float64(m.X))
-		}
-	}
-	return xs
-}
-
-func TestPixelAlignmentAcrossDPIRatios(t *testing.T) {
-	bars := historyBars(80)
+func makeTestBars(n int) []Bar {
+	bars := make([]Bar, n)
+	start := time.Date(2026, time.January, 5, 9, 30, 0, 0, time.UTC)
 	for i := range bars {
-		bars[i].High += 0.5
+		p := 100.0 + math.Sin(float64(i)/12.0)*6.0
+		cl := p + float64(i%3-1)*0.5
+		bars[i] = Bar{
+			Timestamp: start.Add(time.Duration(i) * time.Minute).UnixMilli(),
+			Open:      p,
+			High:      max(p, cl) + 1.2,
+			Low:       min(p, cl) - 1.2,
+			Close:     cl,
+			Volume:    50_000 + float64(i%11)*1000,
+		}
 	}
-	for _, ratio := range []float64{1, 1.25, 1.5} {
-		t.Run(fmt.Sprintf("screen_%gx", ratio), func(t *testing.T) {
-			var c *Chart
-			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-				c = New(cx, Options{Height: 420})
-				if err := c.SetData(bars); err != nil {
-					t.Error(err)
-				}
-				return c.View()
-			}, nsgotest.Size(900, 420), nsgotest.Environment(core.Environment{PixelRatio: float32(ratio)}))
-			app.Settle()
-			app.Post(func() { c.SetLastPriceLineVisible(true) })
-			app.Settle()
+	return bars
+}
 
-			var g chartcore.Geometry
-			var p chartcore.PriceScale
-			var tile tailRegion
-			app.Post(func() {
-				f := c.displayFrame()
-				g, p = f.geometry, f.price
-				tile, _ = c.tailRegion(g)
-				c.BeginMeasure()
-				p1, _ := c.screenAt(f, DataPoint{Pane: PricePane, Timestamp: bars[len(bars)-15].Timestamp, Value: bars[len(bars)-15].Low})
-				p2, _ := c.screenAt(f, DataPoint{Pane: PricePane, Timestamp: bars[len(bars)-5].Timestamp, Value: bars[len(bars)-5].High})
-				c.pressMeasure(p1)
-				c.pressMeasure(p2)
-			})
-			app.Settle()
-
-			body := app.Find("id:klinechart-plot").Drawing
-			if body == nil {
-				t.Fatal("missing plot recording")
-			}
-			if !hasLineWidth(body, 1/ratio) {
-				t.Fatalf("plot has no %.3f pt stroke for one physical pixel", 1/ratio)
-			}
-			grid := horizontalGridLines(body, g.Width)
-			if len(grid) == 0 {
-				t.Fatal("no horizontal grid lines recorded")
-			}
-			for _, y := range grid {
-				if !isHalfPixel(y * ratio) {
-					t.Fatalf("grid line y=%g is not on a half pixel at ratio %g", y, ratio)
-				}
-			}
-			axes := verticalAxisLines(body, g.Width)
-			if len(axes) == 0 {
-				t.Fatal("no vertical axis line recorded")
-			}
-			for _, x := range axes {
-				if !isHalfPixel(x * ratio) {
-					t.Fatalf("axis line x=%g is not on a half pixel at ratio %g", x, ratio)
-				}
-			}
-
-			py := func(v float64) float64 { return p.Y(v, g.PriceTop, g.PriceBottom) }
-			bodyWidth := candleWidth(g.Time.Space())
-			plotBar := bars[len(bars)-2]
-			plotX := g.Time.Center(len(bars) - 2)
-			wx, wy, ww, wh := alignedRect(ratio, plotX-1/(2*ratio), 1/ratio, py(plotBar.High), py(plotBar.Low))
-			if !hasRectOp(body, wx, wy, ww, wh) {
-				t.Fatalf("wick rectangle for x=%g not aligned: want %g,%g %gx%g", plotX, wx, wy, ww, wh)
-			}
-			bx, by, bw, bh := alignedRect(ratio, plotX-bodyWidth/2, bodyWidth, py(plotBar.Open), py(plotBar.Close))
-			if !hasRectOp(body, bx, by, bw, bh) {
-				t.Fatalf("body rectangle for x=%g not aligned: want %g,%g %gx%g", plotX, bx, by, bw, bh)
-			}
-
-			tail := app.Find("id:klinechart-tail").Drawing
-			if tail == nil {
-				t.Fatal("missing tail recording")
-			}
-			lastBar := bars[len(bars)-1]
-			lastX := g.Time.Center(len(bars) - 1)
-			wx, wy, ww, wh = alignedRect(ratio, lastX-1/(2*ratio), 1/ratio, py(lastBar.High), py(lastBar.Low))
-			if !hasRectOp(tail, wx-tile.left, wy, ww, wh) {
-				t.Fatalf("tail wick is not aligned with the plot origin: want local x=%g", wx-tile.left)
-			}
-
-			measure := app.Find("id:klinechart-measure").Drawing
-			if measure == nil {
-				t.Fatal("missing measure recording")
-			}
-			if !hasLineWidth(measure, 1/ratio) {
-				t.Fatalf("measure has no %.3f pt stroke", 1/ratio)
-			}
-			alignedSelection := false
-			for _, op := range measure.Ops {
-				if op.Kind == core.DrawRect && isHalfPixel(float64(op.X)*ratio) && isHalfPixel(float64(op.Y)*ratio) {
-					alignedSelection = true
-					break
-				}
-			}
-			if !alignedSelection {
-				t.Fatal("measure selection border is not stroke aligned")
-			}
-
-			app.HoverAt("id:klinechart", core.Point{X: core.Points(g.Time.Center(len(bars) - 10)), Y: 140})
-			cross := app.Find("id:klinechart-crosshair-x")
-			if cross == nil || cross.Drawing == nil {
-				t.Fatal("missing crosshair strip")
-			}
-			if !hasLineWidth(cross.Drawing, 1/ratio) {
-				t.Fatalf("crosshair has no %.3f pt stroke", 1/ratio)
-			}
-			if center := float64(cross.Style.Transform.TranslateX) + 2; !isHalfPixel(center * ratio) {
-				t.Fatalf("crosshair center x=%g is not on a half pixel at ratio %g", center, ratio)
-			}
-
-			lastPrice := app.Find("id:klinechart-last-price")
-			if lastPrice == nil || lastPrice.Drawing == nil {
-				t.Fatal("missing last price strip")
-			}
-			if !hasLineWidth(lastPrice.Drawing, 1/ratio) {
-				t.Fatalf("last price has no %.3f pt stroke", 1/ratio)
-			}
-			if center := float64(lastPrice.Style.Transform.TranslateY) + 1.5; !isHalfPixel(center * ratio) {
-				t.Fatalf("last price center y=%g is not on a half pixel at ratio %g", center, ratio)
-			}
+func TestZeroRerecordInvariants(t *testing.T) {
+	bars := makeTestBars(300)
+	var c *Chart
+	var toolReads, metaReads int
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = New(cx, Options{Height: 600, TestID: "zrr"})
+		if err := c.SetData(bars); err != nil {
+			t.Fatal(err)
+		}
+		c.SetLastPriceLineVisible(true)
+		c.SetPaneLegendsVisible(true)
+		cx.Effect(func() {
+			_ = c.ActiveTool()
+			toolReads++
 		})
-
-		t.Run(fmt.Sprintf("export_%gx", ratio), func(t *testing.T) {
-			app, c := withChart(t, bars)
-			app.Post(func() { c.SetLastPriceLineVisible(true) })
-			app.Settle()
-			const w, h = 900, 420
-			d := core.NewDrawing(nil)
-			c.recordExport(d, w, h, ExportOptions{Width: w, Height: h, PixelRatio: ratio})
-			if !hasLineWidth(d, 1/ratio) {
-				t.Fatalf("export has no %.3f pt stroke", 1/ratio)
-			}
-			viewCopy := c.window
-			viewCopy.Resize(chartcore.PlotWidth(float64(w), float64(h), c.precision))
-			g := c.geometryForViewport(core.Size{Width: w, Height: h}, viewCopy)
-			grid := horizontalGridLines(d, g.Width)
-			if len(grid) == 0 {
-				t.Fatal("export has no horizontal grid lines")
-			}
-			for _, y := range grid {
-				if !isHalfPixel(y * ratio) {
-					t.Fatalf("export grid y=%g is not on a half pixel at ratio %g", y, ratio)
-				}
-			}
+		cx.Effect(func() {
+			_ = c.SelectedOverlay()
+			_ = c.CanUndo()
+			metaReads++
 		})
+		return c.View()
+	}, nsgotest.Size(1280, 600))
+	app.Settle()
+
+	plotBefore := app.Find("id:zrr-plot").Drawing
+	drawingsBefore := app.Find("id:zrr-drawings").Drawing
+	measureBefore := app.Find("id:zrr-measure").Drawing
+	toolReadsBefore := toolReads
+	metaReadsBefore := metaReads
+
+	// 1. Moving crosshair must NOT re-record -plot, -drawings, -measure, or fire toolRev/overlayMetaRev.
+	app.HoverAt("id:zrr", core.Point{X: 400, Y: 200})
+	app.HoverAt("id:zrr", core.Point{X: 460, Y: 220})
+	if app.Find("id:zrr-plot").Drawing != plotBefore {
+		t.Fatal("crosshair hover re-recorded -plot")
+	}
+	if app.Find("id:zrr-drawings").Drawing != drawingsBefore {
+		t.Fatal("crosshair hover re-recorded -drawings")
+	}
+	if app.Find("id:zrr-measure").Drawing != measureBefore {
+		t.Fatal("crosshair hover re-recorded -measure")
+	}
+	if toolReads != toolReadsBefore || metaReads != metaReadsBefore {
+		t.Fatalf("high-frequency hover triggered low-frequency metadata signals: tool=%d->%d meta=%d->%d",
+			toolReadsBefore, toolReads, metaReadsBefore, metaReads)
+	}
+
+	// 2. Measure ruler preview must NOT re-record -plot or -drawings.
+	app.Post(func() { c.SetTool(ToolMeasure, "") })
+	app.Settle()
+	plotBefore = app.Find("id:zrr-plot").Drawing
+	drawingsBefore = app.Find("id:zrr-drawings").Drawing
+	click := func(sel string, pt core.Point) {
+		app.MouseDownAt(sel, pt, core.MouseButtonLeft)
+		app.MouseUpAt(sel, pt, core.MouseButtonLeft)
+	}
+	click("id:zrr", core.Point{X: 350, Y: 200})
+	app.HoverAt("id:zrr", core.Point{X: 500, Y: 180})
+	if app.Find("id:zrr-plot").Drawing != plotBefore {
+		t.Fatal("measure preview re-recorded -plot")
+	}
+	if app.Find("id:zrr-drawings").Drawing != drawingsBefore {
+		t.Fatal("measure preview re-recorded -drawings")
+	}
+	// Settle measure ruler, then hover idly -> settled -measure must NOT re-record!
+	click("id:zrr", core.Point{X: 500, Y: 180})
+	settledMeasure := app.Find("id:zrr-measure").Drawing
+	app.HoverAt("id:zrr", core.Point{X: 600, Y: 240})
+	if app.Find("id:zrr-measure").Drawing != settledMeasure {
+		t.Fatal("idle hover re-recorded settled -measure")
 	}
 }
 
-func TestHollowCandleStrokeAlignsToPixelCenters(t *testing.T) {
-	bars := []Bar{{Timestamp: 60_000, Open: 10, High: 20, Low: 10, Close: 20, Volume: 100}}
-	for _, ratio := range []float64{1, 1.25, 1.5} {
-		t.Run(fmt.Sprintf("%gx", ratio), func(t *testing.T) {
-			c := &Chart{options: Options{Timezone: time.UTC}, precision: 2, theme: DarkTheme(), priceStyle: PriceHollow}
-			if err := c.data.Replace(bars); err != nil {
-				t.Fatal(err)
-			}
-			c.window.Reset(1)
-			size := core.Size{Width: 270, Height: 200}
-			g := c.geometry(size)
-			r := g.Time.Visible()
-			if r.From >= r.To {
-				t.Fatal("fixture has no visible bar")
-			}
-			p, _, _ := c.paneScales(g, r)
-			px := newPixelAlign(ratio, 0)
-			py := func(v float64) float64 { return p.Y(v, g.PriceTop, g.PriceBottom) }
-			body := candleWidth(g.Time.Space())
-			colors := [3]core.Color{core.RGBA(0xff0000, 1), core.RGBA(0x00ff00, 1), core.RGBA(0x0000ff, 1)}
-			d := core.NewDrawing(nil)
-			c.recordStyledPrice(d, g, r, body, py, colors, 0, false, px)
+func TestDirtyTailFiveSynchronizedReadouts(t *testing.T) {
+	bars := makeTestBars(300)
+	var c *Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = New(cx, Options{Height: 600, TestID: "tail5"})
+		if err := c.SetData(bars); err != nil {
+			t.Fatal(err)
+		}
+		c.SetLastPriceLineVisible(true)
+		c.SetPaneLegendsVisible(true)
+		_ = c.SetTooltipMode(TooltipFixed)
+		return c.View()
+	}, nsgotest.Size(1280, 600))
+	app.Settle()
 
-			x := g.Time.Center(r.From)
-			leftCol := int(math.Floor(px.strokeX(x-body/2) * ratio))
-			midY := px.strokeY((py(bars[0].Open) + py(bars[0].Close)) / 2)
-			midRow := int(math.Floor(midY * ratio))
-			img := rasterizeDrawing(d, int(size.Width), int(size.Height), ratio, newExportFontEngine(nil))
-			if px := img.RGBAAt(leftCol, midRow); px.R < 250 || px.A < 250 {
-				t.Fatalf("left body edge pixel = %+v, want full red at pixel center", px)
-			}
-			if px := img.RGBAAt(leftCol-1, midRow); px.A != 0 {
-				t.Fatalf("stroke leaked into the adjacent column: %+v", px)
-			}
-		})
+	last := bars[len(bars)-1]
+	plotBefore := app.Find("id:tail5-plot").Drawing
+	tailBefore := app.Find("id:tail5-tail").Drawing
+	lastPriceBefore := app.Find("id:tail5-last-price").Drawing
+	chromeBefore := app.Find("id:tail5-chrome").Drawing
+	fixedTipBefore := app.Find("id:tail5-tooltip-fixed").Drawing
+	drawingsBefore := app.Find("id:tail5-drawings").Drawing
+
+	// Same-range update (within existing High/Low envelope) with NO marker on last bar.
+	sameBar := last
+	sameBar.Close = last.Open + 0.1
+	app.Post(func() {
+		if err := c.UpdateBar(sameBar); err != nil {
+			t.Fatal(err)
+		}
+	})
+	app.Settle()
+
+	// Contract 1: -plot untouched, -tail and -last-price refreshed.
+	if app.Find("id:tail5-plot").Drawing != plotBefore {
+		t.Fatal("same-range DirtyTail re-recorded -plot")
+	}
+	if app.Find("id:tail5-tail").Drawing == tailBefore {
+		t.Fatal("DirtyTail did not refresh -tail")
+	}
+	if app.Find("id:tail5-last-price").Drawing == lastPriceBefore {
+		t.Fatal("DirtyTail did not refresh -last-price")
+	}
+	// Contract 2: legends (-chrome) and fixed tooltip refreshed even without moving cursor.
+	if app.Find("id:tail5-chrome").Drawing == chromeBefore {
+		t.Fatal("DirtyTail did not refresh -chrome legends reading latest bar")
+	}
+	if app.Find("id:tail5-tooltip-fixed").Drawing == fixedTipBefore {
+		t.Fatal("DirtyTail did not refresh -tooltip-fixed reading latest bar")
+	}
+	// Contract 4 (negative): without a marker on latest bar, -drawings stays untouched.
+	if app.Find("id:tail5-drawings").Drawing != drawingsBefore {
+		t.Fatal("DirtyTail unnecessarily re-recorded -drawings when no marker sits on latest bar")
+	}
+
+	// Contract 4 (positive): attach marker on latest bar -> DirtyTail refreshes -drawings!
+	app.Post(func() {
+		c.SetMarkers([]BarMarker{{
+			Pane: PricePane, Timestamp: last.Timestamp, Position: MarkerAboveBar, Shape: MarkerArrowDown, Text: "S",
+		}})
+	})
+	app.Settle()
+	drawingsWithMarker := app.Find("id:tail5-drawings").Drawing
+	sameBar2 := sameBar
+	sameBar2.Close = last.Open - 0.1
+	app.Post(func() { _ = c.UpdateBar(sameBar2) })
+	app.Settle()
+	if app.Find("id:tail5-drawings").Drawing == drawingsWithMarker {
+		t.Fatal("DirtyTail did not refresh -drawings when a marker is attached to the latest bar")
+	}
+
+	// Contract 3: settled measure covering latest bar refreshes -measure on DirtyTail!
+	app.Post(func() {
+		c.SetTool(ToolMeasure, "")
+	})
+	app.Settle()
+	var pStart, pEnd PlotPoint
+	app.Post(func() {
+		pStart, _ = c.DataToScreen(DataPoint{Pane: PricePane, Timestamp: bars[len(bars)-10].Timestamp, Value: bars[len(bars)-10].Close})
+		pEnd, _ = c.DataToScreen(DataPoint{Pane: PricePane, Timestamp: last.Timestamp, Value: sameBar2.Close})
+	})
+	app.Settle()
+	app.MouseDownAt("id:tail5", core.Point{X: core.Points(pStart.X), Y: core.Points(pStart.Y)}, core.MouseButtonLeft)
+	app.MouseUpAt("id:tail5", core.Point{X: core.Points(pStart.X), Y: core.Points(pStart.Y)}, core.MouseButtonLeft)
+	app.MouseDownAt("id:tail5", core.Point{X: core.Points(pEnd.X), Y: core.Points(pEnd.Y)}, core.MouseButtonLeft)
+	app.MouseUpAt("id:tail5", core.Point{X: core.Points(pEnd.X), Y: core.Points(pEnd.Y)}, core.MouseButtonLeft)
+	measureBefore := app.Find("id:tail5-measure").Drawing
+	plotBefore = app.Find("id:tail5-plot").Drawing
+	sameBar3 := sameBar2
+	sameBar3.Close = last.Open + 0.15
+	app.Post(func() { _ = c.UpdateBar(sameBar3) })
+	app.Settle()
+	if app.Find("id:tail5-measure").Drawing == measureBefore {
+		t.Fatal("DirtyTail did not refresh -measure covering latest bar")
+	}
+	if app.Find("id:tail5-plot").Drawing != plotBefore {
+		t.Fatal("DirtyTail with measure unexpectedly re-recorded -plot")
+	}
+
+	// Contract 5: FitAll mode refreshes -plot on latest bar update!
+	app.Post(func() { c.SetFitAll(true) })
+	app.Settle()
+	fitPlotBefore := app.Find("id:tail5-plot").Drawing
+	sameBar4 := sameBar3
+	sameBar4.Close = last.Open - 0.2
+	app.Post(func() { _ = c.UpdateBar(sameBar4) })
+	app.Settle()
+	if app.Find("id:tail5-plot").Drawing == fitPlotBefore {
+		t.Fatal("FitAll latest bar update did not refresh -plot")
+	}
+}
+
+func TestCollapsedPaneAndDualAxisLayout(t *testing.T) {
+	bars := makeTestBars(200)
+	var c *Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = New(cx, Options{Height: 600, TestID: "dual"})
+		if err := c.SetData(bars); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.AddAxis(PricePane, AxisOptions{ID: "left", Side: AxisLeft, Mode: ScaleLinear, Precision: 2}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.AddCompareSeries("cmp", PricePane, "left", AlignExact, core.RGBA(0x38bdf8, 1), "CMP", bars); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.SetPaneCollapsed(VolumePane, true); err != nil {
+			t.Fatal(err)
+		}
+		return c.View()
+	}, nsgotest.Size(1280, 600))
+	app.Settle()
+
+	if c.SetPaneCollapsed(PricePane, true) != ErrPane {
+		t.Fatal("collapsing PricePane should fail with ErrPane")
+	}
+	// Verify left axis gutter shifted plotLeft > 0 so DataToScreen maps inside plot area.
+	var pt PlotPoint
+	var ok bool
+	app.Post(func() {
+		pt, ok = c.DataToScreen(DataPoint{Pane: PricePane, Axis: "left", Timestamp: bars[len(bars)-1].Timestamp, Value: bars[len(bars)-1].Close})
+	})
+	app.Settle()
+	if !ok || pt.X < 70 {
+		t.Fatalf("dual-axis DataToScreen = (%+v, %v), expected X >= 70 (left axis gutter)", pt, ok)
 	}
 }

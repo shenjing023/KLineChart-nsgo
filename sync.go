@@ -1,357 +1,300 @@
 package klinechart
 
 import (
-	"errors"
 	"math"
-	"slices"
+	"time"
+
+	"github.com/shenjing023/KLineChart-nsgo/internal/gfx"
+	"github.com/shenjing023/KLineChart-nsgo/internal/render"
 )
 
-const maxSyncCharts = 8
+const (
+	syncPanMinPx       = 4.0
+	syncPanMinInterval = 16 * time.Millisecond
+)
 
-// ErrSync is returned when adding a nil chart, a duplicate chart, a chart
-// already bound to another SyncGroup, or when the group reaches maxSyncCharts.
-var ErrSync = errors.New("invalid or duplicate sync chart")
-
-// SyncOptions configures which interactions are synchronized across a SyncGroup.
+// SyncOptions selects which interactions synchronize across charts in a SyncGroup.
 type SyncOptions struct {
-	Crosshair bool // Sync vertical crosshair line, time badge, legends, and fixed tooltip by timestamp
-	TimeRange bool // Sync horizontal viewport by visible time center and span
+	Crosshair bool
+	TimeRange bool
 }
 
-type syncedCursor struct {
-	ts      int64
-	nextTS  int64
-	hasNext bool
-	step    int64
-	shown   bool
+type syncMemberState struct {
+	group         *SyncGroup
+	disposed      bool
+	latestStart   int64
+	latestEnd     int64
+	syncedTS      int64
+	hasSyncedTS   bool
+	lastPanX      float64
+	lastPanSentAt time.Time
 }
 
-type syncedTimeRange struct {
-	following bool
-	fromTS    int64
-	toTS      int64
-	centerTS  int64
-}
-
-// SyncGroup coordinates crosshair timestamps and/or visible time ranges across
-// multiple Chart instances running on the same NSGo engine thread.
+// SyncGroup synchronizes crosshair timestamps and/or time ranges across mounted Charts.
 type SyncGroup struct {
-	opts         SyncOptions
-	charts       []*Chart
-	syncing      bool
-	cursorSource *Chart
+	opts      SyncOptions
+	charts    []*Chart
+	broadcast bool
 }
 
-// NewSyncGroup creates a new synchronization group with the given options.
+// NewSyncGroup constructs a new chart synchronization group.
 func NewSyncGroup(opts SyncOptions) *SyncGroup {
 	return &SyncGroup{opts: opts}
 }
 
-// Add binds c to g (up to 8 distinct charts). A chart can belong to at most
-// one SyncGroup. When c's Scope is disposed, c is automatically removed.
+// Add registers c in g. A chart may belong to at most one SyncGroup at a time.
 func (g *SyncGroup) Add(c *Chart) error {
-	if g == nil || c == nil || c.syncDisposed || c.syncGroup != nil || len(g.charts) >= maxSyncCharts {
+	if g == nil || c == nil || c.sync.disposed {
 		return ErrSync
 	}
-	if slices.Contains(g.charts, c) {
+	if c.sync.group != nil {
+		if c.sync.group == g {
+			return nil
+		}
 		return ErrSync
 	}
+	c.sync.group = g
 	g.charts = append(g.charts, c)
-	c.syncGroup = g
 	return nil
 }
 
-// Remove detaches c from g and clears any remote synced cursor state on c.
-func (g *SyncGroup) Remove(c *Chart) bool {
-	if g == nil || c == nil {
-		return false
+// Remove detaches c from g and clears its remote synced cursor state.
+func (g *SyncGroup) Remove(c *Chart) {
+	if g == nil || c == nil || c.sync.group != g {
+		return
 	}
-	idx := slices.Index(g.charts, c)
-	if idx < 0 {
-		return false
-	}
-	g.charts = slices.Delete(g.charts, idx, idx+1)
-	if c.syncGroup == g {
-		c.syncGroup = nil
-	}
-	if g.cursorSource == c {
-		g.cursorSource = nil
-		for _, peer := range g.charts {
-			peer.syncedCursor.Set(syncedCursor{})
+	for i, member := range g.charts {
+		if member == c {
+			g.charts = append(g.charts[:i], g.charts[i+1:]...)
+			break
 		}
 	}
-	if c.syncedCursor != nil && !c.syncDisposed {
-		c.syncedCursor.Set(syncedCursor{})
+	c.sync.group = nil
+	c.sync.hasSyncedTS = false
+	if c.cursor.Shown && c.cursor.Remote {
+		c.cursor = render.CursorSnapshot{}
+		if !c.sync.disposed {
+			c.commit(gfx.DirtyCursor)
+		}
 	}
-	return true
 }
 
-// Charts returns a snapshot copy of charts currently in g.
+// Charts returns a defensive slice of active charts currently in g.
 func (g *SyncGroup) Charts() []*Chart {
-	if g == nil || len(g.charts) == 0 {
+	if g == nil {
 		return nil
 	}
-	out := make([]*Chart, len(g.charts))
-	copy(out, g.charts)
-	return out
+	return append([]*Chart(nil), g.charts...)
 }
 
-// SetSyncCrosshair enables or disables crosshair timestamp synchronization.
-func (g *SyncGroup) SetSyncCrosshair(enabled bool) {
-	if g == nil || g.opts.Crosshair == enabled {
+// SetSyncLatestBarEnd configures the explicit end timestamp of the newest bar for
+// cross-interval [ts, nextTS) synchronization.
+func (c *Chart) SetSyncLatestBarEnd(endTS int64) {
+	if c.store.Len() == 0 {
 		return
 	}
-	g.opts.Crosshair = enabled
-	if !enabled {
-		g.cursorSource = nil
-		for _, c := range g.charts {
-			if c.syncedCursor != nil {
-				c.syncedCursor.Set(syncedCursor{})
-			}
-		}
-	}
+	c.sync.latestStart = c.store.Timestamp(c.store.Len() - 1)
+	c.sync.latestEnd = endTS
 }
 
-// SyncCrosshair reports whether crosshair synchronization is enabled.
-func (g *SyncGroup) SyncCrosshair() bool { return g != nil && g.opts.Crosshair }
-
-// SetSyncTimeRange enables or disables horizontal time-range synchronization.
-func (g *SyncGroup) SetSyncTimeRange(enabled bool) {
-	if g == nil {
-		return
-	}
-	g.opts.TimeRange = enabled
-}
-
-// SyncTimeRange reports whether horizontal time-range synchronization is enabled.
-func (g *SyncGroup) SyncTimeRange() bool { return g != nil && g.opts.TimeRange }
-
-// SyncedTimestamp returns the source time of the remote cursor payload.
-// It can remain available when the destination has no unambiguous visible match.
-// Local pointer hover is still reported exclusively by Crosshair().
+// SyncedTimestamp returns the remote synced timestamp received from this chart's SyncGroup.
 func (c *Chart) SyncedTimestamp() (int64, bool) {
-	if c.syncedCursor == nil {
+	c.cursorRev.Get()
+	if !c.sync.hasSyncedTS {
 		return 0, false
 	}
-	sc := c.syncedCursor.Get()
-	if !sc.shown {
-		return 0, false
-	}
-	return sc.ts, true
+	return c.sync.syncedTS, true
 }
 
-func (c *Chart) typicalBarInterval() int64 {
-	n := c.data.Len()
-	if n < 2 {
+func (c *Chart) barIntervalEnd(index int) int64 {
+	n := c.store.Len()
+	if index < 0 || index >= n {
 		return 0
 	}
-	start := max(0, n-32)
-	var minDelta int64
-	for i := start + 1; i < n; i++ {
-		d := c.data.Bar(i).Timestamp - c.data.Bar(i-1).Timestamp
-		if d > 0 && (minDelta == 0 || d < minDelta) {
-			minDelta = d
+	if index+1 < n {
+		return c.store.Timestamp(index + 1)
+	}
+	ts := c.store.Timestamp(index)
+	if c.sync.latestStart == ts && c.sync.latestEnd > ts {
+		return c.sync.latestEnd
+	}
+	if n >= 2 {
+		step := ts - c.store.Timestamp(index-1)
+		if step > 0 {
+			return ts + step
 		}
 	}
-	return minDelta
-}
-
-// SetSyncLatestBarEnd declares the exclusive end of the currently loaded
-// last bar for cursor synchronization. The host supplies an actual session or
-// aggregation bound; no interval string or exchange calendar is inferred.
-// The declaration expires when that bar is replaced as history or a new bar
-// is appended. Pass end == 0 to clear it. Returns false for invalid bounds.
-func (c *Chart) SetSyncLatestBarEnd(end int64) bool {
-	if end != 0 && (c.data.Len() == 0 || end <= c.data.Bar(c.data.Len()-1).Timestamp) {
-		return false
-	}
-	c.syncLatestEnd = end
-	c.syncLatestStart = 0
-	if c.data.Len() > 0 {
-		c.syncLatestStart = c.data.Bar(c.data.Len() - 1).Timestamp
-	}
-	c.refreshSyncCursor()
-	return true
-}
-
-func (c *Chart) resolveSyncedIndex(sc syncedCursor) (int, bool) {
-	if !sc.shown || c.data.Len() == 0 {
-		return 0, false
-	}
-	n := c.data.Len()
-	idx, floor := c.data.FloorIndex(sc.ts)
-	if floor && c.data.Bar(idx).Timestamp == sc.ts {
-		return idx, true
-	}
-	targetStep := c.typicalBarInterval()
-	sourceStep := sc.step
-	if sourceStep <= 0 && sc.hasNext {
-		sourceStep = sc.nextTS - sc.ts
-	}
-	// A source interval containing finer bars maps forward only inside
-	// its known bounds. In particular, never floor the latest daily
-	// midnight to a prior trading session when its end is unknown.
-	if sc.hasNext && (targetStep <= 0 || sourceStep <= 0 || sourceStep > targetStep) {
-		next := 0
-		if floor {
-			next = idx + 1
-		}
-		if next < n && c.data.Bar(next).Timestamp < sc.nextTS {
-			return next, true
-		}
-		return 0, false
-	}
-	if sourceStep <= 0 || targetStep <= 0 || sourceStep > targetStep || !floor {
-		return 0, false
-	}
-	// For a finer point in a coarser bar, use the destination cadence to
-	// avoid mapping a gap into the preceding session.
-	if sc.ts-c.data.Bar(idx).Timestamp >= targetStep {
-		return 0, false
-	}
-	return idx, true
+	return ts + 1
 }
 
 func (c *Chart) broadcastCursor() {
-	g := c.syncGroup
-	if g == nil || !g.opts.Crosshair || g.syncing {
+	g := c.sync.group
+	if g == nil || !g.opts.Crosshair || g.broadcast {
 		return
 	}
-	var payload syncedCursor
-	cur := c.cursor.GetUntracked()
-	if cur.shown && c.data.Len() > 0 {
-		geo := c.geometry(c.bounds)
-		if idx, ok := geo.Time.Pick(cur.x); ok && geo.Pane(cur.y) != "" {
-			payload.shown = true
-			payload.ts = c.data.Bar(idx).Timestamp
-			payload.step = c.typicalBarInterval()
-			if idx+1 < c.data.Len() {
-				payload.nextTS = c.data.Bar(idx + 1).Timestamp
-				payload.hasNext = true
-			} else if payload.ts == c.syncLatestStart && c.syncLatestEnd > payload.ts {
-				payload.nextTS = c.syncLatestEnd
-				payload.hasNext = true
-			}
-		}
+	g.broadcast = true
+	defer func() { g.broadcast = false }()
+
+	shown := c.cursor.Shown && !c.cursor.Remote && c.cursor.Index >= 0 && c.cursor.Index < c.store.Len()
+	var ts, endTS int64
+	if shown {
+		ts = c.store.Timestamp(c.cursor.Index)
+		endTS = c.barIntervalEnd(c.cursor.Index)
 	}
-	if !cur.shown && g.cursorSource != c {
-		return
-	}
-	g.cursorSource = nil
-	if cur.shown {
-		g.cursorSource = c
-	}
-	g.syncing = true
-	defer func() { g.syncing = false }()
 	for _, peer := range g.charts {
-		if peer == c {
-			peer.syncedCursor.Set(syncedCursor{})
+		if peer == c || peer.sync.disposed {
 			continue
 		}
-		if peer.syncedCursor == nil {
-			continue
-		}
-		if peer.syncedCursor.GetUntracked() != payload {
-			peer.syncedCursor.Set(payload)
-		}
+		peer.applySyncedCursor(shown, ts, endTS)
 	}
+}
+
+func (c *Chart) applySyncedCursor(shown bool, ts, endTS int64) {
+	if !shown || c.store.Len() == 0 {
+		changed := c.sync.hasSyncedTS || (c.cursor.Shown && c.cursor.Remote)
+		c.sync.hasSyncedTS = false
+		if c.cursor.Shown && c.cursor.Remote {
+			c.cursor = render.CursorSnapshot{}
+		}
+		if changed {
+			// Remote cursor touches ONLY DirtyCursor (cursorRev/chromeRev), never baseRev.
+			c.commit(gfx.DirtyCursor)
+		}
+		return
+	}
+	idx := c.resolveSyncedBar(ts, endTS)
+	if idx < 0 {
+		c.sync.hasSyncedTS = false
+		if c.cursor.Shown && c.cursor.Remote {
+			c.cursor = render.CursorSnapshot{}
+			c.commit(gfx.DirtyCursor)
+		}
+		return
+	}
+	c.sync.syncedTS = ts
+	c.sync.hasSyncedTS = true
+	next := render.CursorSnapshot{
+		Shown:  true,
+		Remote: true,
+		Index:  idx,
+	}
+	if c.cursor != next {
+		c.cursor = next
+		// Remote cursor NEVER touches baseRev.
+		c.commit(gfx.DirtyCursor)
+	}
+}
+
+func (c *Chart) resolveSyncedBar(ts, endTS int64) int {
+	if idx, ok := c.store.Index(ts); ok {
+		return idx
+	}
+	idx, ok := c.store.FloorIndex(ts)
+	if !ok {
+		return -1
+	}
+	peerEnd := c.barIntervalEnd(idx)
+	if ts >= c.store.Timestamp(idx) && ts < peerEnd {
+		return idx
+	}
+	if endTS > c.store.Timestamp(idx) && idx+1 < c.store.Len() && c.store.Timestamp(idx+1) < endTS {
+		return idx + 1
+	}
+	return idx
 }
 
 func (c *Chart) refreshSyncCursor() {
-	if c.syncGroup != nil && c.syncGroup.cursorSource == c {
-		c.broadcastCursor()
+	if c.sync.hasSyncedTS && c.cursor.Shown && c.cursor.Remote {
+		c.applySyncedCursor(true, c.sync.syncedTS, c.sync.syncedTS+1)
 	}
 }
 
-func (c *Chart) broadcastTimeRange() {
-	defer c.refreshSyncCursor()
-	g := c.syncGroup
-	if g == nil || !g.opts.TimeRange || g.syncing {
+// maybeBroadcastPan throttles pan synchronization by screen pixel displacement (>= 4 pt)
+// or wall time (>= 16 ms), preventing per-frame re-records in FitAll or dense views.
+func (c *Chart) maybeBroadcastPan() {
+	g := c.sync.group
+	if g == nil || !g.opts.TimeRange || g.broadcast {
 		return
 	}
-	n := c.data.Len()
-	if n == 0 || c.window.Width() <= 0 {
+	proj := c.vp.Projection(c.vp.Width())
+	curX := proj.X(0)
+	now := time.Now()
+	if math.Abs(curX-c.sync.lastPanX) < syncPanMinPx && now.Sub(c.sync.lastPanSentAt) < syncPanMinInterval {
 		return
 	}
-	vr := c.window.Projection(c.window.Width()).Visible()
-	if vr.From >= vr.To {
+	c.sync.lastPanX = curX
+	c.sync.lastPanSentAt = now
+	c.broadcastTimeRange(false)
+}
+
+func (c *Chart) broadcastTimeRange(force bool) {
+	g := c.sync.group
+	if g == nil || !g.opts.TimeRange || g.broadcast || c.store.Len() == 0 {
 		return
 	}
-	fromIdx := max(0, min(n-1, vr.From))
-	toIdx := max(fromIdx, min(n-1, vr.To-1))
-	fromTS := c.data.Bar(fromIdx).Timestamp
-	toTS := c.data.Bar(toIdx).Timestamp
-	midIdx := (fromIdx + toIdx) / 2
-	centerTS := c.data.Bar(midIdx).Timestamp
-	payload := syncedTimeRange{
-		following: c.window.Following(),
-		fromTS:    fromTS,
-		toTS:      toTS,
-		centerTS:  centerTS,
+	g.broadcast = true
+	defer func() { g.broadcast = false }()
+
+	vis := c.vp.Projection(c.vp.Width()).Visible()
+	if vis.From >= vis.To {
+		return
 	}
-	g.syncing = true
-	defer func() { g.syncing = false }()
+	startTS := c.store.Timestamp(vis.From)
+	endTS := c.store.Timestamp(vis.To - 1)
+	midTS := c.store.Timestamp((vis.From + vis.To - 1) / 2)
+	srcFitAll := c.vp.FitAll()
+	srcInterval := c.series.Interval
+	_ = force
+
 	for _, peer := range g.charts {
-		if peer == c {
+		if peer == c || peer.sync.disposed || peer.store.Len() == 0 {
 			continue
 		}
-		peer.applySyncedTimeRange(payload)
+		peer.applySyncedTimeRange(startTS, endTS, midTS, srcFitAll, srcInterval)
 	}
 }
 
-func (c *Chart) applySyncedTimeRange(tr syncedTimeRange) {
-	n := c.data.Len()
-	w := c.window.Width()
-	if n == 0 || w <= 0 {
+func (c *Chart) applySyncedTimeRange(startTS, endTS, midTS int64, srcFitAll bool, srcInterval string) {
+	sameInterval := srcInterval != "" && srcInterval == c.series.Interval
+	if srcFitAll && sameInterval {
+		if c.vp.SetFitAll(true) {
+			c.clearPanSlab()
+			c.commit(gfx.DirtyViewport | gfx.DirtyScale)
+		}
 		return
 	}
-	fromIdx, okFrom := c.data.FloorIndex(tr.fromTS)
-	if !okFrom {
+	fromIdx, ok1 := c.store.FloorIndex(startTS)
+	if !ok1 {
 		fromIdx = 0
 	}
-	toIdx, okTo := c.data.FloorIndex(tr.toTS)
-	if !okTo {
-		toIdx = 0
+	toIdx, ok2 := c.store.FloorIndex(endTS)
+	if !ok2 {
+		toIdx = c.store.Len() - 1
 	}
-	if toIdx < fromIdx {
-		toIdx = fromIdx
-	}
-	spanBars := float64(toIdx - fromIdx + 1)
-
-	changed := false
-	if tr.following {
-		if c.window.Latest() {
-			changed = true
-		}
-		if spanBars >= 2 {
-			targetSpace := w / (spanBars + c.window.RightOffset())
-			if targetSpace >= 2.0 && targetSpace <= 36.0 && c.window.Zoom(targetSpace, w) {
-				changed = true
+	if !sameInterval && c.vp.Width() > 0 {
+		// Cross-interval clamp: keep a readable minimum bar spacing and center on midTS
+		// so a coarse-interval chart never crushes a fine-interval chart into solid pixels.
+		const crossMinSpace = 2.0
+		maxReadableBars := max(10, int(c.vp.Width()/crossMinSpace))
+		if toIdx-fromIdx+1 > maxReadableBars {
+			midIdx, ok := c.store.FloorIndex(midTS)
+			if !ok {
+				midIdx = (fromIdx + toIdx) / 2
 			}
+			half := maxReadableBars / 2
+			fromIdx = max(0, midIdx-half)
+			toIdx = min(c.store.Len()-1, fromIdx+maxReadableBars-1)
 		}
-		if changed {
-			c.invalidate()
+	}
+	if toIdx <= fromIdx {
+		if c.vp.CenterHistorical(fromIdx) {
+			c.clearPanSlab()
+			c.commit(gfx.DirtyViewport | gfx.DirtyScale)
 		}
 		return
 	}
-
-	// Historical mode: fit [fromTS, toTS] when span is sane; otherwise keep a
-	// reasonable bar spacing and align the visible center to centerTS.
-	if toIdx-fromIdx+1 >= 2 {
-		targetSpace := w / spanBars
-		clamped := min(36.0, max(2.0, targetSpace))
-		if math.Abs(targetSpace-clamped) < 1e-6 {
-			if c.window.FocusRange(fromIdx, toIdx) {
-				c.invalidate()
-			}
-			return
-		}
-	}
-	centerIdx, okCenter := c.data.FloorIndex(tr.centerTS)
-	if !okCenter {
-		centerIdx = 0
-	}
-	if c.window.CenterHistorical(centerIdx) {
-		c.invalidate()
+	if c.vp.FocusRange(fromIdx, toIdx) {
+		c.clearPanSlab()
+		c.commit(gfx.DirtyViewport | gfx.DirtyScale)
 	}
 }

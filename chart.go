@@ -1,142 +1,117 @@
-// Package klinechart is a native NSGo candlestick chart. It requires no WebView.
 package klinechart
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
-	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
+	"github.com/shenjing023/KLineChart-nsgo/internal/compute"
+	"github.com/shenjing023/KLineChart-nsgo/internal/data"
+	"github.com/shenjing023/KLineChart-nsgo/internal/gfx"
+	"github.com/shenjing023/KLineChart-nsgo/internal/interact"
+	"github.com/shenjing023/KLineChart-nsgo/internal/render"
+	"github.com/shenjing023/KLineChart-nsgo/internal/scene"
 )
 
-// Bar is one OHLCV row. Timestamp is the opening time in Unix milliseconds.
-type Bar = chartcore.Bar
-
-// Range uses zero-based indices, with To excluded.
-type Range = chartcore.Range
-
-var (
-	// ErrInvalidBar reports an OHLCV row that violates finiteness, range, or volume rules.
-	ErrInvalidBar = chartcore.ErrInvalidBar
-	// ErrBarOrder reports bars whose timestamps are not strictly ascending.
-	ErrBarOrder = chartcore.ErrBarOrder
+const (
+	defaultMANodeID   compute.NodeID = "__builtin_default_ma"
+	defaultVWAPNodeID compute.NodeID = "__builtin_default_vwap"
 )
 
-// Options customizes a chart. Height defaults to 380 logical points,
-// Timezone to UTC, and Theme to a dark palette. A nil PriceDecimals uses two.
-type Options struct {
-	Height        core.Points
-	TestID        string
-	Label         string
-	Timezone      *time.Location
-	PriceDecimals *int
-	Theme         *Theme
+type hoverMemoKey struct {
+	kind      interact.HitKind
+	overlayID string
+	handle    int
+	pane      scene.PaneID
+	axis      scene.AxisID
 }
 
-// Theme contains chart colors, including separate rising and falling bars.
-type Theme struct {
-	Background, Grid, Text, Muted, Rising, Falling, Unchanged, Cursor, Tooltip core.Color
-	Average                                                                    [3]core.Color
+type overlayUIMemoKey struct {
+	boxActive  bool
+	boxStartX  float64
+	boxCurX    float64
+	divY       float64
+	magSnapped bool
+	magX       float64
+	magY       float64
 }
 
-// DarkTheme returns the default dark palette with red up and green down.
-func DarkTheme() Theme {
-	c := func(hex uint32) core.Color { return core.RGBA(hex, 1) }
-	return Theme{
-		Background: c(0x101722),
-		Grid:       c(0x283345),
-		Text:       c(0xe8effc),
-		Muted:      c(0xa5b3c8),
-		Rising:     c(0xf47578),
-		Falling:    c(0x38bc95),
-		Unchanged:  c(0x9aaac0),
-		Cursor:     c(0xa5b3c8),
-		Tooltip:    c(0x27364b),
-		Average:    [3]core.Color{c(0xf4bb67), c(0x73b7fa), c(0xc9a4f7)},
-	}
+type indicatorRegistration struct {
+	spec ComputeNodeSpec
 }
 
-type cursor struct {
-	x, y  float64
-	shown bool
+type indicatorAttachment struct {
+	id      string
+	nodeID  compute.NodeID
+	pane    scene.PaneID
+	axis    scene.AxisID
+	series  []scene.SeriesID
+	outputs int
 }
 
-// Chart owns its data and viewport. Create one Chart per mounted View.
-// Call its methods on the NSGo engine thread (Scope.Post for background feeds).
-// A host that changes symbol or period must stop or discard the old feed.
+// Chart is the thin NSGo facade coordinating data, compute DAG, multi-axis scene,
+// orthogonal interaction HSM, single-track render pipeline, and 6+2 revision signals.
+// All methods must be called on the NSGo engine thread (use Scope.Post from background I/O).
 type Chart struct {
-	history                           historyState
-	legendsEnabled                    *core.Signal[bool]
-	legendIndex                       *core.Memo[int]
-	lastPriceEnabled                  *core.Signal[bool]
-	lastPrice                         *core.Memo[lastPriceFrame]
-	lastPriceBadge                    *core.Memo[displayBadge]
-	baseDisplay                       *core.Memo[coordinateFrame]
-	cursorBadges                      *core.Signal[bool]
-	cursorValueBadge, cursorTimeBadge *core.Memo[displayBadge]
-	scope                             *core.Scope
-	options                           Options
-	priceStyle                        PriceStyle
-	priceScaleMode                    PriceScaleMode
-	theme                             Theme
-	precision                         int
-	hideDefaultAverages               bool
-	averagePriceLineVisible           bool
-	vwap                              vwapState
-	wheelSensitivity                  float64
-	data                              chartcore.Store
-	window                            chartcore.Viewport
-	revision                          *core.Signal[uint64]
-	plotRevision                      *core.Signal[uint64]
-	tailRevision                      *core.Signal[uint64]
-	tooltipMode                       *core.Signal[TooltipMode]
-	cursor                            *core.Signal[cursor]
-	cursorFrame                       *core.Memo[cursorFrame]
-	cursorDetails                     *core.Memo[cursorContent]
-	cursorReadout                     *core.Memo[indicatorReadout]
-	cursorInk                         *core.Signal[core.Color]
-	appearance                        *core.Signal[uint64]
-	slide                             *core.Signal[*panSlab]
-	env                               *core.Env
-	bounds                            core.Size
-	layoutRevision                    *core.Signal[uint64]
-	dataRevision                      *core.Signal[uint64]
-	registry                          map[string]IndicatorDefinition
-	indicators                        []indicatorInstance
-	panes                             []PaneOptions
-	priceWeight, volumeWeight         float64
-	collapsed                         map[PaneID]bool
-	maximized                         PaneID
-	manualScales                      map[PaneID]chartcore.PriceScale
-	axisDrag                          *axisDragState
-	axisClick                         axisClickState
-	dividerDrag                       *dividerDragState
-	dividerGuide                      *core.Signal[dividerGuideFrame]
-	shiftHeld                         bool
-	ctrlHeld                          bool
-	magnetMode                        MagnetMode
-	magnetSnap                        *DataPoint
-	boxZoomArmed                      bool
-	boxZoomDrag                       *boxZoomDragState
-	boxZoomActive                     *core.Signal[bool]
-	boxZoomOverlay                    *core.Signal[boxZoomFrame]
-	measure                           measureState
-	volumeStyleFn                     VolumeStyleFunc
-	markers                           markerState
-	drawing                           drawingState
-	hover                             *core.Memo[hoverHit]
-	pressing                          *core.Signal[bool]
-	syncGroup                         *SyncGroup
-	syncDisposed                      bool
-	syncLatestStart, syncLatestEnd    int64
-	syncedCursor                      *core.Signal[syncedCursor]
-	panSyncAccum                      float64
-	series                            Series
-	generation                        uint64
+	scope   *core.Scope
+	env     *core.Env
+	options Options
+	theme   Theme
+	bounds  core.Size
+
+	store    data.Store
+	compute  *compute.Engine
+	scene    *scene.Model
+	vp       scene.Viewport
+	interact *interact.Controller
+	frame    render.FrameState
+	pipeline render.Pipeline
+
+	// Visual & series metadata.
+	precision           int
+	wheelSensitivity    float64
+	priceStyle          PriceStyle
+	tooltipMode         TooltipMode
+	showLastPrice       bool
+	showLegends         bool
+	showCursorBadges    bool
+	hideDefaultAverages bool
+	showVWAP            bool
+	seriesStyles        map[scene.SeriesID]render.SeriesStyle
+	volumeStyleFn       render.VolumeStyleFunc
+	markers             []render.MarkerItem
+	compareStores       map[SeriesID]*data.Store
+	indicatorRegistry   map[string]indicatorRegistration
+	indicators          map[string]*indicatorAttachment
+
+	// Live transient state.
+	panSlab    *render.PanSlab
+	cursor     render.CursorSnapshot
+	measureVer uint64
+	series     Series
+	generation uint64
+	history    historyState
+	sync       syncMemberState
+
+	// 6 canvas revision signals + 2 low-frequency metadata signals.
+	baseRev        *core.Signal[uint64]
+	tailRev        *core.Signal[uint64]
+	chromeRev      *core.Signal[uint64]
+	overlayRev     *core.Signal[uint64]
+	interactRev    *core.Signal[uint64]
+	cursorRev      *core.Signal[uint64]
+	toolRev        *core.Signal[uint64]
+	overlayMetaRev *core.Signal[uint64]
+
+	// Comparable downstream Memos isolating hover / measure / transient UI.
+	hoverMemo     *core.Memo[hoverMemoKey]
+	measureMemo   *core.Memo[uint64]
+	overlayUIMemo *core.Memo[overlayUIMemoKey]
 }
 
-// New creates a chart tied to the supplied NSGo scope.
+// New creates a Chart bound to the supplied NSGo scope.
 func New(cx *core.Scope, options Options) *Chart {
-	if !chartcore.Finite(float64(options.Height)) || options.Height <= 0 || options.Height > 32768 {
+	if !data.Finite(float64(options.Height)) || options.Height <= 0 || options.Height > 32768 {
 		options.Height = 380
 	}
 	if options.TestID == "" {
@@ -156,241 +131,426 @@ func New(cx *core.Scope, options Options) *Chart {
 	if options.PriceDecimals != nil {
 		precision = min(12, max(0, *options.PriceDecimals))
 	}
-	c := &Chart{scope: cx, options: options, theme: theme, precision: precision,
-		priceWeight: chartcore.DefaultPriceWeight, volumeWeight: chartcore.DefaultVolumeWeight,
-		revision: core.NewSignal(cx, uint64(0)), tailRevision: core.NewSignal(cx, uint64(0)), cursor: core.NewSignal(cx, cursor{})}
-	c.plotRevision = core.NewSignal(cx, uint64(0))
-	c.layoutRevision = core.NewSignal(cx, uint64(0))
-	c.dataRevision = core.NewSignal(cx, uint64(0))
-	c.markers.revision = core.NewSignal(cx, uint64(0))
-	c.drawing.revision = core.NewSignal(cx, uint64(0))
-	c.dividerGuide = core.NewSignal(cx, dividerGuideFrame{})
-	c.boxZoomActive = core.NewSignal(cx, false)
-	c.boxZoomOverlay = core.NewSignal(cx, boxZoomFrame{})
-	c.measure.active = core.NewSignal(cx, false)
-	c.measure.revision = core.NewSignal(cx, uint64(0))
-	c.measure.visible = core.NewSignal(cx, false)
-	c.slide = core.NewSignal[*panSlab](cx, nil)
-	c.env = cx.Env()
-	c.tooltipMode = core.NewSignal(cx, TooltipFloating)
-	c.syncedCursor = core.NewSignal(cx, syncedCursor{})
-	c.cursorInk = core.NewSignal(cx, c.theme.Cursor)
-	c.appearance = core.NewSignal(cx, uint64(0))
-	c.baseDisplay = core.NewMemoFunc(cx, func() coordinateFrame {
-		c.plotRevision.Get()
-		return c.normalDisplayFrame(c.bounds)
-	}, nil)
-	c.cursorFrame = core.NewMemo(cx, c.makeCursorFrame)
-	c.hover = core.NewMemo(cx, c.makeHover)
-	c.pressing = core.NewSignal(cx, false)
-	c.cursorBadges = core.NewSignal(cx, false)
-	c.cursorValueBadge = core.NewMemo(cx, c.makeCursorValueBadge)
-	c.cursorTimeBadge = core.NewMemo(cx, c.makeCursorTimeBadge)
-	c.lastPriceEnabled = core.NewSignal(cx, false)
-	c.lastPrice = core.NewMemo(cx, c.makeLastPrice)
-	c.lastPriceBadge = core.NewMemo(cx, c.makeLastPriceBadge)
-	c.legendsEnabled = core.NewSignal(cx, false)
-	c.legendIndex = core.NewMemo(cx, func() int {
-		f := c.cursorFrame.Get()
-		if f.shown {
-			return f.index
-		}
-		c.dataRevision.Get()
-		return c.data.Len() - 1
+
+	c := &Chart{
+		scope:             cx,
+		env:               cx.Env(),
+		options:           options,
+		theme:             theme,
+		precision:         precision,
+		wheelSensitivity:  1.0,
+		priceStyle:        PriceCandles,
+		tooltipMode:       TooltipFloating,
+		compute:           compute.NewEngine(options.Timezone),
+		scene:             scene.DefaultStockPreset(precision),
+		interact:          interact.NewController(nil, nil),
+		seriesStyles:      make(map[scene.SeriesID]render.SeriesStyle),
+		compareStores:     make(map[SeriesID]*data.Store),
+		indicatorRegistry: make(map[string]indicatorRegistration),
+		indicators:        make(map[string]*indicatorAttachment),
+		baseRev:           core.NewSignal(cx, uint64(0)),
+		tailRev:           core.NewSignal(cx, uint64(0)),
+		chromeRev:         core.NewSignal(cx, uint64(0)),
+		overlayRev:        core.NewSignal(cx, uint64(0)),
+		interactRev:       core.NewSignal(cx, uint64(0)),
+		cursorRev:         core.NewSignal(cx, uint64(0)),
+		toolRev:           core.NewSignal(cx, uint64(0)),
+		overlayMetaRev:    core.NewSignal(cx, uint64(0)),
+	}
+	c.vp.Reset(0)
+	c.registerBuiltinIndicators()
+	c.attachDefaultAverages()
+
+	c.hoverMemo = core.NewMemo(cx, func() hoverMemoKey {
+		c.interactRev.Get()
+		h := c.interact.Hover()
+		return hoverMemoKey{kind: h.Kind, overlayID: h.OverlayID, handle: h.Handle, pane: h.Pane, axis: h.Axis}
 	})
-	c.cursorDetails = core.NewMemo(cx, func() cursorContent { return c.cursorFrame.Get().content })
-	c.cursorReadout = core.NewMemo(cx, func() indicatorReadout { return c.cursorFrame.Get().readout })
-	c.registry = make(map[string]IndicatorDefinition)
-	c.registerBuiltins()
-	c.window.Reset(0)
-	// Attach membership cleanup to the chart creation owner, not an Add caller.
+	c.measureMemo = core.NewMemo(cx, func() uint64 {
+		c.interactRev.Get()
+		return c.measureVer
+	})
+	c.overlayUIMemo = core.NewMemo(cx, func() overlayUIMemoKey {
+		c.interactRev.Get()
+		bz := c.interact.BoxZoom()
+		key := overlayUIMemoKey{
+			boxActive: bz.Active,
+			boxStartX: bz.StartX,
+			boxCurX:   bz.CurX,
+			divY:      c.interact.DividerGuideY(),
+		}
+		if mag := c.interact.MagnetSnap(); mag != nil && mag.Snapped {
+			key.magSnapped = true
+			key.magX = mag.Screen.X
+			key.magY = mag.Screen.Y
+		}
+		return key
+	})
+
+	// Watch window/app lifecycle so Alt+Tab clears modifiers and rolls back drags even when unfocused.
+	if c.env != nil {
+		cx.Effect(func() {
+			if c.env.Lifecycle() != core.LifecycleActive {
+				c.handleBlur()
+			}
+		})
+	}
 	cx.Cleanup(func() {
-		c.syncDisposed = true
-		if c.syncGroup != nil {
-			c.syncGroup.Remove(c)
+		c.sync.disposed = true
+		if c.sync.group != nil {
+			c.sync.group.Remove(c)
 		}
 	})
 	return c
 }
 
-func (c *Chart) dataChanged() { c.dataRevision.Update(func(n uint64) uint64 { return n + 1 }) }
+func bump(sig *core.Signal[uint64]) {
+	sig.Update(func(v uint64) uint64 { return v + 1 })
+}
 
-func (c *Chart) invalidateFrame() { c.revision.Update(func(n uint64) uint64 { return n + 1 }) }
+func (c *Chart) pixelRatio() float64 {
+	if c.env == nil {
+		return 1.0
+	}
+	r := float64(c.env.PixelRatio())
+	if !data.Finite(r) || r <= 0 {
+		return 1.0
+	}
+	return r
+}
 
-func (c *Chart) invalidate() {
+func (c *Chart) commitInput() render.CommitInput {
+	return render.CommitInput{
+		Width:   float64(c.bounds.Width),
+		Height:  float64(c.bounds.Height),
+		Model:   c.scene,
+		VP:      c.vp,
+		Primary: &c.store,
+		Compute: c.compute,
+		Cursor:  c.cursor,
+	}
+}
+
+func (c *Chart) hasPaneAxis(pane scene.PaneID, axis scene.AxisID) bool {
+	if axis == "" {
+		axis = scene.DefaultAxis
+	}
+	for _, p := range c.scene.Panes() {
+		if p.ID != pane {
+			continue
+		}
+		for _, a := range p.Axes {
+			if a.ID == axis {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// commit applies mask to FrameState and fans out revisions across the 6 canvas signals
+// inside a single NSGo Batch, enforcing the 5 DirtyTail synchronized readout paths.
+func (c *Chart) commit(mask gfx.DirtyMask) {
+	if mask == 0 {
+		return
+	}
+	c.frame.Commit(mask, c.commitInput())
 	c.scope.Batch(func() {
-		c.slide.Set(nil)
-		c.plotRevision.Update(func(n uint64) uint64 { return n + 1 })
-		c.invalidateFrame()
+		// 1. Base plot (never touched by DirtyCursor, DirtyHover, DirtyMeasure, DirtyDrawings, or same-range DirtyTail).
+		if mask.Has(gfx.DirtyData | gfx.DirtyViewport | gfx.DirtyScale | gfx.DirtyLayout | gfx.DirtyTheme) {
+			bump(c.baseRev)
+		}
+
+		// 2. Narrow tail + LastPrice.
+		if mask.Has(gfx.DirtyTail | gfx.DirtyScale | gfx.DirtyLayout | gfx.DirtyTheme) {
+			bump(c.tailRev)
+		}
+
+		// 3. Chrome (Y axes, pane headers, legends, fixed bar).
+		chromeDirty := mask.Has(gfx.DirtyScale | gfx.DirtyLayout | gfx.DirtyTheme)
+		if mask.Has(gfx.DirtyCursor) && (c.showLegends || c.tooltipMode == TooltipFixed) {
+			chromeDirty = true
+		}
+
+		// 4. Overlays + markers.
+		overlayDirty := mask.Has(gfx.DirtyDrawings | gfx.DirtyMarkers | gfx.DirtyViewport | gfx.DirtyScale | gfx.DirtyLayout | gfx.DirtyTheme)
+
+		// 5. Interaction (hover, measure, box zoom, divider guide, magnet).
+		interactDirty := mask.Has(gfx.DirtyHover | gfx.DirtyMeasure | gfx.DirtyOverlayUI | gfx.DirtyViewport | gfx.DirtyScale | gfx.DirtyLayout | gfx.DirtyTheme)
+		if mask.Has(gfx.DirtyMeasure | gfx.DirtyViewport | gfx.DirtyScale | gfx.DirtyLayout | gfx.DirtyTheme) {
+			c.measureVer++
+		}
+
+		// 6. Crosshair, floating tooltip, cursor badges.
+		cursorDirty := mask.Has(gfx.DirtyCursor | gfx.DirtyScale | gfx.DirtyLayout | gfx.DirtyTheme | gfx.DirtyViewport)
+
+		// Enforce the 5 DirtyTail synchronized readout contracts:
+		if mask.Has(gfx.DirtyTail) && c.store.Len() > 0 {
+			lastIdx := c.store.Len() - 1
+			lastTS := c.store.Timestamp(lastIdx)
+			// (a) Cursor or legends/fixed bar reading latest bar.
+			if c.showLegends || c.tooltipMode == TooltipFixed || (c.cursor.Shown && c.cursor.Index == lastIdx) {
+				chromeDirty = true
+			}
+			if c.cursor.Shown && c.cursor.Index == lastIdx {
+				cursorDirty = true
+			}
+			// (b) Visible measure ruler covering the latest bar.
+			if m := c.interact.Measure(); m.Visible {
+				i1, _, ok1 := scene.ResolveAnchor(&c.store, m.Start)
+				i2, _, ok2 := scene.ResolveAnchor(&c.store, m.End)
+				if ok1 && ok2 && max(i1, i2) >= lastIdx {
+					c.measureVer++
+					interactDirty = true
+				}
+			}
+			// (c) Visible marker attached to the latest bar.
+			for _, mk := range c.markers {
+				if mk.Timestamp == lastTS {
+					overlayDirty = true
+					break
+				}
+			}
+			// (d) FitAll panoramic final bucket + connector.
+			if c.vp.FitAll() {
+				bump(c.baseRev)
+			}
+		}
+
+		if chromeDirty {
+			bump(c.chromeRev)
+		}
+		if overlayDirty {
+			bump(c.overlayRev)
+		}
+		if interactDirty {
+			bump(c.interactRev)
+		}
+		if cursorDirty {
+			bump(c.cursorRev)
+		}
 	})
 }
 
-// SetData atomically replaces history, clears the cursor and follows the
-// latest bar at the default candle spacing. Input must already be ordered.
+func (c *Chart) clearPanSlab() bool {
+	if c.panSlab == nil {
+		return false
+	}
+	c.panSlab = nil
+	return true
+}
+
+func (c *Chart) invalidateAll() {
+	c.clearPanSlab()
+	c.commit(gfx.DirtyAll)
+}
+
+// ValidateData checks that bars satisfy OHLCV finiteness, bounds, and strictly ascending timestamps.
+func ValidateData(bars []Bar) error {
+	var st data.Store
+	return st.Replace(toDataBars(bars))
+}
+
+// SetData atomically replaces history, resets viewport, and follows the latest bar.
 func (c *Chart) SetData(bars []Bar) error {
 	return c.replaceData(c.series, bars)
 }
 
 func (c *Chart) replaceData(meta Series, bars []Bar) error {
-	if err := c.data.Replace(bars); err != nil {
+	if err := c.store.Replace(toDataBars(bars)); err != nil {
 		return err
 	}
-	// No subscriber may see the new store with the old viewport, drawings
-	// or series identity, even if the host didn't batch its own callback.
 	c.scope.Batch(func() {
-		for _, in := range c.indicators {
-			in.series.Reset(&c.data)
-		}
 		changedSeries := meta != c.series
 		c.series = meta
-		c.window.Reset(c.data.Len())
 		c.generation++
-		c.syncLatestStart, c.syncLatestEnd = 0, 0
+		c.sync.latestStart, c.sync.latestEnd = 0, 0
 		c.resetHistory()
-		c.vwap.reset()
+		c.compute.Reset(&c.store)
+		c.vp.Reset(c.store.Len())
 		c.clearAllManualScales()
-		c.CancelMeasure()
+		c.clearPanSlab()
+		res := c.interact.OnSeriesReset(changedSeries)
 		if changedSeries {
-			c.drawing.replace(nil)
-			c.clearDrawingHistory()
-			c.markers.clear()
-		} else {
-			c.drawing.cancel()
+			c.markers = nil
 		}
-		c.cursor.Set(cursor{})
+		c.cursor = render.CursorSnapshot{}
 		c.broadcastCursor()
-		c.dataChanged()
-		c.invalidate()
+		if res.MetaChanged {
+			bump(c.overlayMetaRev)
+		}
+		c.commit(gfx.DirtyAll)
 	})
 	return nil
 }
 
-// PrependHistory inserts an older, non-overlapping page while preserving
-// the existing view's time anchor. The chart does not fetch history itself.
+// PrependHistory atomically prepends an older page while preserving viewport time anchor.
 func (c *Chart) PrependHistory(bars []Bar) error {
 	if len(bars) == 0 {
 		return nil
 	}
-	if err := c.data.Prepend(bars); err != nil {
+	if err := c.store.Prepend(toDataBars(bars)); err != nil {
 		return err
 	}
 	c.scope.Batch(func() {
-		for _, in := range c.indicators {
-			in.series.Prepend(&c.data, len(bars))
-		}
-		c.vwap.reset()
-		c.window.Prepend(len(bars))
+		c.compute.Prepend(&c.store, len(bars))
+		c.vp.Prepend(len(bars))
 		c.resetHistory()
-		c.dataChanged()
-		c.invalidate()
+		c.clearPanSlab()
+		c.commit(gfx.DirtyData | gfx.DirtyViewport | gfx.DirtyScale)
 	})
 	return nil
 }
 
-// UpdateBar replaces the last timestamp or appends a newer one.
+// UpdateBar replaces the newest bar or appends a newer bar using the narrow tail fast path
+// whenever the effective axis scales remain unchanged.
 func (c *Chart) UpdateBar(b Bar) error {
-	before := c.window.Projection(c.window.Width())
-	r := before.Visible()
-	n := c.data.Len()
-	var patchGeo chartcore.Geometry
-	var limits chartcore.PriceScale
-	var volume float64
-	var scales paneScaleSet
-	var patchTail bool
-	if c.slide.Get() == nil && n > 0 && r.To == n && b.Timestamp == c.data.Bar(n-1).Timestamp && b != c.data.Bar(n-1) {
-		// Same-period ticks that don't change either axis can repaint only
-		// the narrow retained Canvas for the newest bar and its MA edge.
-		f := c.baseDisplay.Get()
-		if _, ok := tailRegionFor(f.geometry, n); ok {
-			patchTail = true
-			patchGeo = f.geometry
-			limits, volume, scales = f.price, f.volume, f.scales
+	nBefore := c.store.Len()
+	beforeSnap := c.frame.Snapshot()
+	var beforeScales *render.ScaleSnapshot
+	var canTailPatch bool
+	if c.panSlab == nil && !c.vp.FitAll() && nBefore > 0 && beforeSnap.Layout != nil && beforeSnap.Scales != nil {
+		vis := beforeSnap.Layout.Time.Visible()
+		if vis.To == nBefore && b.Timestamp == c.store.Timestamp(nBefore-1) && b != fromDataBar(c.store.Bar(nBefore-1)) {
+			if render.ComputeTailRegion(*beforeSnap.Layout, nBefore).Valid {
+				canTailPatch = true
+				beforeScales = beforeSnap.Scales
+			}
 		}
 	}
-	changed, appended, err := c.data.Update(b)
+
+	appended, changed, err := c.store.Update(toDataBar(b))
 	if err != nil || !changed {
 		return err
 	}
-	for _, in := range c.indicators {
-		in.series.Update(&c.data)
-	}
-	if c.averagePriceLineVisible {
-		c.vwap.updateLast(&c.data, c.options.Timezone, appended)
-	}
+	c.compute.UpdateTail(&c.store, appended)
+
 	if appended {
-		c.syncLatestStart, c.syncLatestEnd = 0, 0
-		c.window.Append()
+		c.sync.latestStart, c.sync.latestEnd = 0, 0
+		c.vp.Append()
 		c.refreshSyncCursor()
 	}
-	after := c.window.Projection(c.window.Width())
-	if tile := c.slide.Get(); tile != nil && (appended && c.window.Following() || tile.geometry.Time.Visible().To >= c.data.Len()-1) {
-		c.scope.Batch(func() {
-			c.dataChanged()
-			c.invalidate()
-		})
+
+	if c.panSlab != nil && (appended && c.vp.Following() || c.panSlab.Layout.Time.Visible().To >= c.store.Len()-1) {
+		c.clearPanSlab()
+		c.commit(gfx.DirtyData | gfx.DirtyViewport | gfx.DirtyScale)
 		return nil
 	}
-	// A tick outside the displayed interval cannot change candle geometry,
-	// visible indicators or the hovered tooltip. Keep recording the same
-	// frame if appending also left the viewport unchanged.
-	if r.From < r.To && r == after.Visible() && c.data.Len()-1 >= r.To &&
-		before.Center(r.From) == after.Center(r.From) {
-		c.dataChanged()
-		return nil
-	}
-	if patchTail {
-		nextLimits, nextVolume, nextScales := c.paneScales(patchGeo, r)
-		if nextLimits == limits && nextVolume == volume && nextScales == scales {
-			c.scope.Batch(func() {
-				c.dataChanged()
-				c.tailRevision.Update(func(version uint64) uint64 { return version + 1 })
-			})
+
+	if !appended && canTailPatch && beforeScales != nil {
+		afterScales := &render.ScaleSnapshot{
+			Visible:   beforeScales.Visible,
+			LODActive: beforeScales.LODActive,
+			Scales:    c.scene.ComputeScales(&c.store, c.compute, *beforeSnap.Layout, beforeScales.Visible),
+		}
+		if beforeScales.Equal(afterScales) {
+			// Same-range tail fast path: baseRev stays untouched!
+			c.commit(gfx.DirtyTail)
 			return nil
 		}
 	}
-	c.scope.Batch(func() {
-		c.dataChanged()
-		c.invalidate()
-	})
+
+	if appended && !c.vp.Following() && !c.vp.FitAll() && beforeSnap.Layout != nil {
+		vis := beforeSnap.Layout.Time.Visible()
+		if vis.From < vis.To && c.store.Len()-1 >= vis.To {
+			// Off-screen append while browsing history leaves the visible plot untouched.
+			return nil
+		}
+	}
+
+	c.clearPanSlab()
+	c.commit(gfx.DirtyData | gfx.DirtyViewport | gfx.DirtyScale)
 	return nil
 }
 
-// VisibleRange returns the indices of all visible bars, including partially
-// visible ones. A chart not yet laid out has an empty visible range.
-func (c *Chart) VisibleRange() Range {
-	c.revision.Get()
-	return c.window.Projection(c.window.Width()).Visible()
+func fromDataBar(b data.Bar) Bar {
+	return Bar{Timestamp: b.Timestamp, Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume}
 }
 
-// FollowingLatest reports whether new bars should remain pinned to the right.
-func (c *Chart) FollowingLatest() bool { c.revision.Get(); return c.window.Following() }
+// Len returns the number of loaded primary bars.
+func (c *Chart) Len() int { return c.store.Len() }
 
-// PanBars pans toward newer bars with positive deltas, older with negative.
-func (c *Chart) PanBars(delta int) { c.pan(float64(delta)) }
-func (c *Chart) pan(delta float64) {
-	if c.window.Pan(delta) {
-		c.invalidate()
-		c.broadcastTimeRange()
+// VisibleRange returns the half-open visible bar index range [From, To).
+func (c *Chart) VisibleRange() Range {
+	c.baseRev.Get()
+	r := c.vp.Projection(c.vp.Width()).Visible()
+	return Range{From: r.From, To: r.To}
+}
+
+// FollowingLatest reports whether new bars keep the viewport pinned to the right edge.
+func (c *Chart) FollowingLatest() bool {
+	c.baseRev.Get()
+	return c.vp.Following()
+}
+
+// FitAll reports whether panoramic FitAll mode is active.
+func (c *Chart) FitAll() bool {
+	c.baseRev.Get()
+	return c.vp.FitAll()
+}
+
+// SetFitAll toggles panoramic FitAll mode showing all [0, count) bars inside the plot width.
+func (c *Chart) SetFitAll(enabled bool) {
+	if c.vp.SetFitAll(enabled) {
+		c.clearPanSlab()
+		c.commit(gfx.DirtyViewport | gfx.DirtyScale)
+		c.broadcastTimeRange(true)
 	}
 }
 
-// ZoomAt requests a visible span in bars, anchored at a fraction of the
-// plot width (0 is left; 1 is right). Layout and spacing bounds may clamp it.
+// PanBars pans horizontally by delta bars (positive toward newer, negative toward older).
+func (c *Chart) PanBars(delta int) {
+	if c.vp.Pan(float64(delta)) {
+		c.clearPanSlab()
+		c.commit(gfx.DirtyViewport | gfx.DirtyScale)
+		c.broadcastTimeRange(true)
+		c.maybeRequestHistory()
+	}
+}
+
+// ZoomAt zooms to show approximately bars candles anchored at fraction [0, 1] of plot width.
 func (c *Chart) ZoomAt(bars int, anchor float64) {
-	if !chartcore.Finite(anchor) {
+	if !data.Finite(anchor) {
 		return
 	}
-	width := c.window.Width()
-	c.zoom(width/float64(max(1, bars)), width*min(1, max(0, anchor)))
-}
-func (c *Chart) zoom(space, x float64) {
-	if c.window.Zoom(space, x) {
-		c.invalidate()
-		c.broadcastTimeRange()
+	w := c.vp.Width()
+	if w <= 0 {
+		return
+	}
+	space := w / float64(max(1, bars))
+	x := w * min(1, max(0, anchor))
+	if c.vp.Zoom(space, x) {
+		c.clearPanSlab()
+		c.commit(gfx.DirtyViewport | gfx.DirtyScale)
+		c.broadcastTimeRange(true)
 	}
 }
 
-// WheelZoomSensitivity returns the mouse wheel zoom sensitivity multiplier.
+// ScrollToLatest jumps back to the latest bar, resumes following, and exits FitAll.
+func (c *Chart) ScrollToLatest() {
+	if c.vp.Latest() {
+		c.clearPanSlab()
+		c.commit(gfx.DirtyViewport | gfx.DirtyScale)
+		c.broadcastTimeRange(true)
+	}
+}
+
+// RightOffsetBars returns configured trailing blank bar slots.
+func (c *Chart) RightOffsetBars() float64 {
+	c.baseRev.Get()
+	return c.vp.RightOffset()
+}
+
+// SetRightOffsetBars configures trailing blank bar slots clamped to [0, 200].
+func (c *Chart) SetRightOffsetBars(bars float64) {
+	if c.vp.SetRightOffset(bars) {
+		c.clearPanSlab()
+		c.commit(gfx.DirtyViewport | gfx.DirtyScale)
+		c.broadcastTimeRange(true)
+	}
+}
+
+// WheelZoomSensitivity returns the mouse wheel zoom multiplier.
 func (c *Chart) WheelZoomSensitivity() float64 {
 	if c.wheelSensitivity <= 0 {
 		return 1.0
@@ -398,188 +558,211 @@ func (c *Chart) WheelZoomSensitivity() float64 {
 	return c.wheelSensitivity
 }
 
-// SetWheelZoomSensitivity sets the wheel zoom sensitivity multiplier, clamped to [0.25, 4.0].
+// SetWheelZoomSensitivity sets the wheel zoom multiplier clamped to [0.25, 4.0].
 func (c *Chart) SetWheelZoomSensitivity(factor float64) {
-	if !chartcore.Finite(factor) {
+	if !data.Finite(factor) {
 		return
 	}
 	c.wheelSensitivity = min(4.0, max(0.25, factor))
 }
 
-// RightOffsetBars returns the requested trailing space in bar slots.
-func (c *Chart) RightOffsetBars() float64 { c.revision.Get(); return c.window.RightOffset() }
-
-// SetRightOffsetBars changes trailing space in bar slots. Finite values are
-// clamped to [0,200]; the effective gap is smaller if the viewport is narrow.
-// It does not create data or make a historical view start following.
-func (c *Chart) SetRightOffsetBars(bars float64) {
-	if c.window.SetRightOffset(bars) {
-		c.invalidate()
-		c.broadcastTimeRange()
+// SetHeight updates the mounted view height in logical points.
+func (c *Chart) SetHeight(h float64) {
+	if !data.Finite(h) || h < 140 || h > 32768 {
+		return
 	}
+	pts := core.Points(h)
+	if c.options.Height == pts {
+		return
+	}
+	c.options.Height = pts
+	c.clearPanSlab()
+	c.commit(gfx.DirtyLayout)
 }
 
-// ScrollToLatest returns the viewport to the latest bar and resumes following.
-func (c *Chart) ScrollToLatest() {
-	if c.window.Latest() {
-		c.invalidate()
-		c.broadcastTimeRange()
+// SetTheme switches the active chart color theme (no-op when identical).
+func (c *Chart) SetTheme(t Theme) {
+	if c.theme == t {
+		return
 	}
+	c.theme = t
+	c.refreshDefaultAverageColors()
+	c.clearPanSlab()
+	c.commit(gfx.DirtyTheme)
 }
 
-func (c *Chart) geometry(size core.Size) chartcore.Geometry {
-	var panes [8]chartcore.Pane
-	n := 0
-	for _, p := range c.panes {
-		if c.collapsed[p.ID] && c.maximized != p.ID {
-			continue
+// Theme returns the current chart Theme.
+func (c *Chart) Theme() Theme { return c.theme }
+
+// SetTimezone updates the display and VWAP timezone.
+func (c *Chart) SetTimezone(loc *time.Location) {
+	if loc == nil {
+		loc = time.UTC
+	}
+	if c.options.Timezone == loc {
+		return
+	}
+	c.options.Timezone = loc
+	c.compute.SetTimezone(&c.store, loc)
+	c.clearPanSlab()
+	c.commit(gfx.DirtyTheme | gfx.DirtyScale)
+}
+
+// SetPriceStyle changes the primary price series visual style.
+func (c *Chart) SetPriceStyle(style PriceStyle) error {
+	switch style {
+	case PriceCandles, PriceHollow, PriceOHLC, PriceLine, PriceArea:
+	default:
+		return fmt.Errorf("%w: unknown price style %q", ErrSeries, style)
+	}
+	if c.priceStyle == style {
+		return nil
+	}
+	c.priceStyle = style
+	c.clearPanSlab()
+	c.commit(gfx.DirtyTheme)
+	return nil
+}
+
+// SetTooltipMode changes how the OHLCV tooltip is displayed.
+func (c *Chart) SetTooltipMode(mode TooltipMode) error {
+	switch mode {
+	case TooltipFloating, TooltipFixed, TooltipNone:
+	default:
+		return fmt.Errorf("%w: unknown tooltip mode %q", ErrSeries, mode)
+	}
+	if c.tooltipMode == mode {
+		return nil
+	}
+	c.tooltipMode = mode
+	c.commit(gfx.DirtyTheme | gfx.DirtyCursor)
+	return nil
+}
+
+// SetLastPriceLineVisible toggles the latest price horizontal dashed line and badge.
+func (c *Chart) SetLastPriceLineVisible(visible bool) {
+	if c.showLastPrice == visible {
+		return
+	}
+	c.showLastPrice = visible
+	c.commit(gfx.DirtyTail)
+}
+
+// SetPaneLegendsVisible toggles dynamic per-pane indicator/value legends.
+func (c *Chart) SetPaneLegendsVisible(visible bool) {
+	if c.showLegends == visible {
+		return
+	}
+	c.showLegends = visible
+	c.commit(gfx.DirtyTheme)
+}
+
+// SetCursorAxisBadgesVisible toggles cursor price & time axis badges.
+func (c *Chart) SetCursorAxisBadgesVisible(visible bool) {
+	if c.showCursorBadges == visible {
+		return
+	}
+	c.showCursorBadges = visible
+	c.commit(gfx.DirtyCursor)
+}
+
+// SetVolumeStyle sets an optional custom volume bar styler.
+func (c *Chart) SetVolumeStyle(fn VolumeStyleFunc) {
+	if fn == nil {
+		c.volumeStyleFn = nil
+	} else {
+		c.volumeStyleFn = func(b data.Bar, idx int) (gfx.Color, bool, bool) {
+			st := fn(fromDataBar(b), idx)
+			return gfx.Color(st.Color), st.Hollow, st.Custom
 		}
-		panes[n] = chartcore.Pane{ID: string(p.ID), Weight: p.Weight}
-		n++
 	}
-	return chartcore.LayoutPanesConfig(float64(size.Width), float64(size.Height), c.precision, c.window, chartcore.LayoutConfig{
-		PriceWeight:     c.priceWeight,
-		VolumeWeight:    c.volumeWeight,
-		VolumeCollapsed: c.collapsed[VolumePane],
-		Maximized:       string(c.maximized),
-		Extra:           panes[:n],
+	c.clearPanSlab()
+	c.commit(gfx.DirtyTheme)
+}
+
+// SetMarkers replaces all bar markers on the chart.
+func (c *Chart) SetMarkers(items []BarMarker) {
+	out := make([]render.MarkerItem, len(items))
+	for i, m := range items {
+		pane := scene.PaneID(m.Pane)
+		if pane == "" {
+			pane = scene.PricePane
+		}
+		axis := scene.AxisID(m.Axis)
+		if axis == "" {
+			axis = scene.DefaultAxis
+		}
+		out[i] = render.MarkerItem{
+			Pane:      pane,
+			Axis:      axis,
+			Timestamp: m.Timestamp,
+			Above:     m.Position == MarkerAboveBar,
+			Glyph:     gfx.MarkerGlyph(m.Shape),
+			Color:     gfx.Color(m.Color),
+			Text:      m.Text,
+		}
+	}
+	c.markers = out
+	c.commit(gfx.DirtyMarkers)
+}
+
+// pointerPan slides the viewport during an active pointer drag using RetainedPanSlab
+// whenever within pixel/axis bounds; increments chromeRev on slab creation/widening.
+func (c *Chart) pointerPan(delta float64) {
+	beforeSnap := c.frame.Snapshot()
+	var beforeScales map[scene.AxisKey]scene.PriceScale
+	if beforeSnap.Scales != nil {
+		beforeScales = beforeSnap.Scales.Scales
+	}
+	if !c.vp.Pan(delta) {
+		return
+	}
+	c.maybeBroadcastPan()
+	c.maybeRequestHistory()
+
+	afterSnap := c.frame.Commit(gfx.DirtyViewport|gfx.DirtyScale, c.commitInput())
+	if afterSnap.Layout == nil || afterSnap.Scales == nil {
+		c.clearPanSlab()
+		c.commit(gfx.DirtyViewport | gfx.DirtyScale)
+		return
+	}
+	slab, changed, ok := render.BuildOrReusePanSlab(
+		c.panSlab,
+		*afterSnap.Layout,
+		beforeScales,
+		afterSnap.Scales.Scales,
+		c.pixelRatio(),
+	)
+	if !ok {
+		c.clearPanSlab()
+		c.commit(gfx.DirtyViewport | gfx.DirtyScale)
+		return
+	}
+	c.panSlab = slab
+	c.scope.Batch(func() {
+		if changed {
+			// PanSlab created or widened: refresh fixed Y axes & chrome so scales match candles.
+			bump(c.chromeRev)
+			bump(c.baseRev)
+		}
+		// Trigger lightweight Transform update on the pan canvas via interactRev/cursorRev without touching baseRev.
+		bump(c.cursorRev)
 	})
 }
 
-// View returns the native chart node. Mount it once per Chart.
-func (c *Chart) View() core.Node {
-	id := c.options.TestID
-	absolute := core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Width: core.Pct(100), Height: core.Pct(100)}
-	canvasSize := core.Style{Width: core.Pct(100), Height: core.Pct(100)}
-	v := core.View{
-		TestID: id,
-		StyleFunc: func() core.Style {
-			c.layoutRevision.Get()
-			return core.Style{Width: core.Pct(100), Height: core.Pt(c.options.Height)}
-		},
-		OnLayout: func(b core.Bounds) {
-			sizeChanged := c.bounds != b.Size
-			c.bounds = b.Size
-			w := chartcore.PlotWidth(float64(b.Size.Width), float64(b.Size.Height), c.precision)
-			if c.window.Resize(w) || sizeChanged {
-				c.invalidate()
-				c.refreshSyncCursor()
-			}
-		},
-		Children: []core.Node{
-			core.View{PointerEvents: core.PointerEventsNone, Style: absolute, Children: []core.Node{
-				core.Canvas{Style: canvasSize, TestID: id + "-plot", Label: c.options.Label, Draw: c.drawPlot},
-			}},
-			core.View{PointerEvents: core.PointerEventsNone, StyleFunc: func() core.Style {
-				style := absolute
-				tile := tailRegion{}
-				if c.slide.Get() == nil {
-					c.revision.Get()
-					tile, _ = c.tailRegion(c.geometry(c.bounds))
-				}
-				style.Left, style.Width = core.Pt(core.Points(tile.left)), core.Pt(core.Points(tile.width))
-				return style
-			}, Children: []core.Node{
-				core.Canvas{Style: canvasSize, TestID: id + "-tail", Draw: c.drawTail},
-			}},
-			c.panLayer(id + "-pan"),
-			core.Dynamic(func(sc *core.Scope) core.Node {
-				if !c.lastPriceEnabled.Get() {
-					return nil
-				}
-				return core.View{PointerEvents: core.PointerEventsNone, Style: absolute, Children: []core.Node{
-					c.lastPriceLayer(sc, id+"-last-price"),
-					c.badgeLayer(sc, id+"-last-price-value", c.lastPriceBadge),
-				}}
-			}),
-			c.legendLayer(id + "-legends"),
-			core.View{PointerEvents: core.PointerEventsNone, Style: absolute, Children: []core.Node{
-				core.Canvas{Style: canvasSize, TestID: id + "-drawings", Draw: c.drawOverlays},
-			}},
-			core.Dynamic(func(_ *core.Scope) core.Node {
-				if c.hover.Get().kind == hoverNone {
-					return nil
-				}
-				return core.Canvas{
-					TestID: id + "-hover",
-					Style: core.Style{
-						PointerEvents: core.PointerEventsNone,
-						Position:      core.Absolute,
-						Top:           core.Pt(0),
-						Left:          core.Pt(0),
-						Width:         core.Pct(100),
-						Height:        core.Pct(100),
-					},
-					Draw: c.drawHover,
-				}
-			}),
-			c.measureLayer(id+"-measure", absolute, canvasSize),
-			c.cursorLayer(id+"-crosshair-x", cursorVertical),
-			c.cursorLayer(id+"-crosshair-y", cursorHorizontal),
-			c.cursorLayer(id+"-cursor", cursorTooltip),
-			c.fixedTooltipLayer(id + "-tooltip-fixed"),
-			core.Dynamic(func(_ *core.Scope) core.Node {
-				if c.legendsEnabled.Get() {
-					return nil
-				}
-				return c.cursorLayer(id+"-cursor-indicators", cursorIndicatorReadout)
-			}),
-			core.Dynamic(func(sc *core.Scope) core.Node {
-				if !c.cursorBadges.Get() {
-					return nil
-				}
-				return core.View{PointerEvents: core.PointerEventsNone, Style: absolute, Children: []core.Node{
-					c.badgeLayer(sc, id+"-cursor-price", c.cursorValueBadge),
-					c.badgeLayer(sc, id+"-cursor-time", c.cursorTimeBadge),
-				}}
-			}),
-			core.Dynamic(func(_ *core.Scope) core.Node {
-				g := c.dividerGuide.Get()
-				if !g.shown || g.width <= 0 {
-					return nil
-				}
-				return core.Canvas{
-					TestID: id + "-divider-guide",
-					Style: core.Style{
-						PointerEvents: core.PointerEventsNone,
-						Position:      core.Absolute,
-						Left:          core.Pt(0),
-						Top:           core.Pt(core.Points(g.y - 1)),
-						Width:         core.Pt(core.Points(g.width)),
-						Height:        core.Pt(2),
-					},
-					Draw: func(d *core.Drawing, size core.Size) {
-						d.SetFillColor(c.theme.Average[1])
-						fill(d, 0, 0, float64(size.Width), float64(size.Height))
-					},
-				}
-			}),
-			core.Dynamic(func(_ *core.Scope) core.Node {
-				b := c.boxZoomOverlay.Get()
-				if !b.shown || b.w <= 0 || b.h <= 0 {
-					return nil
-				}
-				return core.Canvas{
-					TestID: id + "-box-zoom",
-					Style: core.Style{
-						PointerEvents: core.PointerEventsNone,
-						Position:      core.Absolute,
-						Left:          core.Pt(core.Points(b.left)),
-						Top:           core.Pt(core.Points(b.top)),
-						Width:         core.Pt(core.Points(b.w)),
-						Height:        core.Pt(core.Points(b.h)),
-					},
-					Draw: func(d *core.Drawing, size core.Size) {
-						w, h := float64(size.Width), float64(size.Height)
-						d.Save().SetFillColor(c.theme.Average[1]).SetAlpha(.16)
-						fill(d, 0, 0, w, h)
-						d.Restore()
-						d.SetStrokeColor(c.theme.Average[1]).SetLineWidth(1).BeginPath().Rect(.5, .5, float32(max(0, w-1)), float32(max(0, h-1))).Stroke()
-					},
-				}
-			}),
-		},
+func (c *Chart) finishPan() {
+	if c.clearPanSlab() {
+		c.commit(gfx.DirtyViewport | gfx.DirtyScale)
 	}
-	c.bindInput(&v)
-	return v
+	c.broadcastTimeRange(true)
+}
+
+func (c *Chart) handleBlur() {
+	res := c.interact.OnBlur()
+	if res.PanFinished {
+		c.finishPan()
+	}
+	if res.Dirty != 0 {
+		c.commit(res.Dirty)
+	}
 }

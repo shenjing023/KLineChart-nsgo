@@ -98,29 +98,34 @@ func TestExternalHostPublicAPIRegression(t *testing.T) {
 		t.Fatalf("expected finite RSI-HOST value at live bar, got (%v, %v)", val, ok)
 	}
 
-	// 5. Drawings JSON v1 snapshot -> marshal -> unmarshal -> restore round-trip.
-	if err := h.primary.AddDrawing(chart.Drawing{
-		ID:    "ext-hline",
-		Kind:  chart.HorizontalLine,
-		Start: chart.DataPoint{Pane: chart.PricePane, Timestamp: liveBar.Timestamp, Value: 131.5},
-		Style: &chart.DrawingStyle{Dashed: true, LineWidth: 1.5},
+	// 5. Overlays JSON v2 snapshot -> marshal -> unmarshal -> restore round-trip
+	//    and atomic rejection of legacy Version 1 documents.
+	if err := h.primary.AddOverlay(chart.Overlay{
+		ID:     "ext-hline",
+		Kind:   chart.OverlayHorizontalLine,
+		Pane:   chart.PricePane,
+		Points: []chart.Anchor{{Timestamp: liveBar.Timestamp, Value: 131.5}},
+		Style:  &chart.OverlayStyle{Dashed: true, LineWidth: 1.5},
 	}); err != nil {
-		t.Fatalf("AddDrawing failed: %v", err)
+		t.Fatalf("AddOverlay failed: %v", err)
 	}
-	doc := h.primary.SnapshotDrawings()
+	if err := h.primary.RestoreOverlays(chart.OverlayDocument{Version: 1, Symbol: "600519.SH"}); !errors.Is(err, chart.ErrInvalidDocument) {
+		t.Fatalf("RestoreOverlays v1 err = %v, want ErrInvalidDocument", err)
+	}
+	doc := h.primary.SnapshotOverlays()
 	raw, err := json.Marshal(doc)
 	if err != nil {
-		t.Fatalf("json.Marshal(DrawingDocument) failed: %v", err)
+		t.Fatalf("json.Marshal(OverlayDocument) failed: %v", err)
 	}
-	var decoded chart.DrawingDocument
+	var decoded chart.OverlayDocument
 	if err := json.Unmarshal(raw, &decoded); err != nil {
-		t.Fatalf("json.Unmarshal(DrawingDocument) failed: %v", err)
+		t.Fatalf("json.Unmarshal(OverlayDocument) failed: %v", err)
 	}
-	if decoded.Version != 1 || len(decoded.Drawings) != 1 || decoded.Drawings[0].ID != "ext-hline" {
-		t.Fatalf("unexpected decoded DrawingDocument: %+v", decoded)
+	if decoded.Version != chart.OverlayDocumentVersion || len(decoded.Overlays) != 1 || decoded.Overlays[0].ID != "ext-hline" {
+		t.Fatalf("unexpected decoded OverlayDocument: %+v", decoded)
 	}
-	if err := h.primary.RestoreDrawings(decoded); err != nil {
-		t.Fatalf("RestoreDrawings failed: %v", err)
+	if err := h.primary.RestoreOverlays(decoded); err != nil {
+		t.Fatalf("RestoreOverlays failed: %v", err)
 	}
 
 	// 6. ExportPNG produces valid decodable PNG with zero side effects on VisibleRange.
@@ -168,9 +173,156 @@ func TestExternalHostPublicAPIRegression(t *testing.T) {
 	if err := h.primary.UpdateSeries(oldEpoch, newBars[len(newBars)-1]); !errors.Is(err, chart.ErrSeries) {
 		t.Fatalf("stale UpdateSeries error = %v, want ErrSeries", err)
 	}
-	if len(h.primary.SnapshotDrawings().Drawings) != 0 {
-		t.Fatal("switching symbol should clear previous series drawings")
+	if len(h.primary.SnapshotOverlays().Overlays) != 0 {
+		t.Fatal("switching symbol should clear previous series overlays")
 	}
+}
+
+// riskRewardSpec demonstrates a full external-host custom OverlaySpec plugin
+// (2 anchors: entry/stop and target) consuming only the public klinechart API.
+type riskRewardSpec struct{}
+
+func (riskRewardSpec) Kind() string        { return "host_risk_reward" }
+func (riskRewardSpec) MinPoints() int      { return 2 }
+func (riskRewardSpec) MaxPoints() int      { return 2 }
+func (riskRewardSpec) UnboundedTime() bool { return false }
+
+func (riskRewardSpec) Paint(p chart.OverlayPainter, ov chart.Overlay, f chart.OverlayFrame, selected, _, _ bool) {
+	if len(ov.Points) < 2 {
+		return
+	}
+	p0, ok0 := f.AnchorToScreen(ov.Points[0])
+	p1, ok1 := f.AnchorToScreen(ov.Points[1])
+	if !ok0 || !ok1 {
+		return
+	}
+	x0, x1 := min(p0.X, p1.X), max(p0.X, p1.X)
+	y0, y1 := min(p0.Y, p1.Y), max(p0.Y, p1.Y)
+	p.RoundRectPanel(chart.OverlayRect{X: x0, Y: y0, W: max(2, x1-x0), H: max(2, y1-y0)}, 2, core.RGBA(0x38bc95, 0.2), core.RGBA(0x38bc95, 1), 1.5)
+	p.DrawText("R:R 2.0", chart.PlotPoint{X: x0 + 4, Y: y0 + 10}, 11, core.RGBA(0xe8effc, 1))
+	if selected {
+		p.RoundRectPanel(chart.OverlayRect{X: p0.X - 3, Y: p0.Y - 3, W: 6, H: 6}, 3, core.RGBA(0x101722, 1), core.RGBA(0xf4bb67, 1), 1.5)
+	}
+}
+
+func (riskRewardSpec) HitTest(ov chart.Overlay, f chart.OverlayFrame, pt chart.PlotPoint) (int, bool) {
+	if len(ov.Points) < 2 {
+		return -1, false
+	}
+	p0, ok0 := f.AnchorToScreen(ov.Points[0])
+	p1, ok1 := f.AnchorToScreen(ov.Points[1])
+	if !ok0 || !ok1 {
+		return -1, false
+	}
+	if math.Hypot(pt.X-p0.X, pt.Y-p0.Y) <= 8 {
+		return 0, true
+	}
+	if math.Hypot(pt.X-p1.X, pt.Y-p1.Y) <= 8 {
+		return 1, true
+	}
+	if pt.X >= min(p0.X, p1.X) && pt.X <= max(p0.X, p1.X) && pt.Y >= min(p0.Y, p1.Y) && pt.Y <= max(p0.Y, p1.Y) {
+		return -1, true
+	}
+	return -1, false
+}
+
+func (riskRewardSpec) ApplyDrag(ov chart.Overlay, f chart.OverlayFrame, handle int, startOv chart.Overlay, _, curPt chart.PlotPoint) (chart.Overlay, chart.SnapResult) {
+	out := ov
+	out.Points = append([]chart.Anchor(nil), ov.Points...)
+	if handle >= 0 && handle < len(out.Points) {
+		snap := f.SnapPoint(curPt)
+		out.Points[handle] = snap.Anchor
+		return out, snap
+	}
+	for i := range out.Points {
+		out.Points[i] = f.ShiftAnchor(startOv.Points[i], 2, 1.0)
+	}
+	return out, chart.SnapResult{}
+}
+
+func TestExternalHostCustomOverlayPluginLifecycle(t *testing.T) {
+	loc := shanghaiLocation()
+	bars := generateBars(time.Date(2026, time.January, 5, 0, 0, 0, 0, loc), 100, 0, 100.0)
+	var c *chart.Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = chart.New(cx, chart.Options{Height: 600, TestID: "plugin-chart"})
+		_, _ = c.SetSeries(chart.Series{Symbol: "600519.SH", Interval: "1d"}, bars)
+		if err := c.RegisterOverlay(riskRewardSpec{}); err != nil {
+			t.Fatalf("RegisterOverlay failed: %v", err)
+		}
+		return c.View()
+	}, nsgotest.Size(1000, 600))
+	app.Settle()
+
+	var p0, p1 chart.PlotPoint
+	app.Post(func() {
+		ov := chart.Overlay{
+			ID:   "rr-1",
+			Kind: "host_risk_reward",
+			Pane: chart.PricePane,
+			Points: []chart.Anchor{
+				{Timestamp: bars[60].Timestamp, Value: bars[60].Low},
+				{Timestamp: bars[80].Timestamp, Value: bars[80].High},
+			},
+			Props: json.RawMessage(`{"ratio":2.0}`),
+		}
+		if err := c.AddOverlay(ov); err != nil {
+			t.Fatalf("AddOverlay custom plugin failed: %v", err)
+		}
+		p0, _ = c.DataToScreen(chart.DataPoint{Pane: chart.PricePane, Timestamp: bars[60].Timestamp, Value: bars[60].Low})
+		p1, _ = c.DataToScreen(chart.DataPoint{Pane: chart.PricePane, Timestamp: bars[80].Timestamp, Value: bars[80].High})
+	})
+	app.Settle()
+
+	// Verify screen paint recorded custom plugin ops.
+	drawings := app.Find("id:plugin-chart-drawings").Drawing
+	if drawings == nil || len(drawings.Ops) == 0 {
+		t.Fatal("custom overlay plugin did not paint onto -drawings")
+	}
+
+	// Hit-test & drag handle 0, then Undo & Redo.
+	app.MouseDownAt("id:plugin-chart", core.Point{X: core.Points(p0.X), Y: core.Points(p0.Y)}, core.MouseButtonLeft)
+	app.HoverAt("id:plugin-chart", core.Point{X: core.Points(p0.X + 20), Y: core.Points(p0.Y - 12)})
+	app.MouseUpAt("id:plugin-chart", core.Point{X: core.Points(p0.X + 20), Y: core.Points(p0.Y - 12)}, core.MouseButtonLeft)
+	_ = p1
+	app.Post(func() {
+		if c.SelectedOverlay() != "rr-1" {
+			t.Fatalf("expected custom plugin overlay to be selected after hit/drag, got %q", c.SelectedOverlay())
+		}
+		if !c.CanUndo() {
+			t.Fatal("expected CanUndo() == true after AddOverlay")
+		}
+		c.Undo()
+		c.Redo()
+
+		// JSON Version 2 round-trip preserving custom Props.
+		doc := c.SnapshotOverlays()
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var restored chart.OverlayDocument
+		if err := json.Unmarshal(raw, &restored); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.RestoreOverlays(restored); err != nil {
+			t.Fatalf("RestoreOverlays custom plugin failed: %v", err)
+		}
+
+		// PreparePNG export renders custom overlay cleanly.
+		enc, err := c.PreparePNG(chart.ExportOptions{Width: 800, Height: 500, PixelRatio: 1.0})
+		if err != nil {
+			t.Fatalf("PreparePNG failed: %v", err)
+		}
+		var buf bytes.Buffer
+		if err := enc(&buf); err != nil {
+			t.Fatalf("PreparePNG encode failed: %v", err)
+		}
+		if _, err := png.Decode(&buf); err != nil {
+			t.Fatalf("png.Decode failed: %v", err)
+		}
+	})
+	app.Settle()
 }
 
 func TestPublicOptionsRemainComparableAndDocumentedIndicatorCompiles(t *testing.T) {

@@ -1,109 +1,120 @@
 package klinechart
 
-import "errors"
-
-// ErrHistoryRequest indicates a finished, cancelled, or stale request.
-var ErrHistoryRequest = errors.New("historical page request is no longer current")
-
-// ErrHistoryPage indicates a non-terminal response that made no progress.
-var ErrHistoryPage = errors.New("an empty historical page must be final")
-
-// HistoryRequest is a token for one page older than EarliestTime (Unix ms).
-// The host may do blocking work in another goroutine, then use Scope.Post
-// to apply the response. IDs are scoped to a single Chart.
+// HistoryRequest describes an older-history pagination request issued to the host.
 type HistoryRequest struct {
 	RequestID     uint64
 	Series        Series
-	Generation    uint64
-	EarliestTime  int64
+	Before        int64
+	LoadedBars    int
 	RemainingLeft int
 }
+
+// HistoryHandler is invoked on the engine thread when the user approaches the left history edge.
+type HistoryHandler func(HistoryRequest)
+
 type historyState struct {
-	handler   func(HistoryRequest)
+	handler   HistoryHandler
 	threshold int
-	serial    uint64
-	inFlight  HistoryRequest
+	pendingID uint64
+	nextID    uint64
 	exhausted bool
 }
 
 func (c *Chart) resetHistory() {
-	c.history.inFlight = HistoryRequest{}
+	c.history.pendingID = 0
 	c.history.exhausted = false
 }
 
-// SetHistoryHandler opts into single-flight history pagination. Positive
-// triggerBars enables automatic requests from gestures within that many real
-// bars of the left edge. Nonpositive triggerBars permits only RequestHistory.
-// Replacing or disabling the handler cancels outstanding request tokens.
-func (c *Chart) SetHistoryHandler(triggerBars int, fn func(HistoryRequest)) {
-	c.resetHistory()
-	c.history.handler, c.history.threshold = fn, max(triggerBars, 0)
+// Series returns the active symbol and interval metadata.
+func (c *Chart) Series() Series { return c.series }
+
+// Generation returns the monotonically increasing series generation token.
+func (c *Chart) Generation() uint64 { return c.generation }
+
+// SetSeries atomically replaces series metadata and bars, returning the new generation token.
+func (c *Chart) SetSeries(meta Series, bars []Bar) (uint64, error) {
+	if err := c.replaceData(meta, bars); err != nil {
+		return 0, err
+	}
+	return c.generation, nil
 }
 
-// RequestHistory requests a page explicitly (e.g. a host toolbar button).
-// It returns false if there is no provider, no loaded series, a page already
-// in progress, or the provider has reported the beginning of history.
-func (c *Chart) RequestHistory() bool { return c.requestHistory(false) }
+// UpdateSeries applies a live bar update guarded by generation token (rejects stale tokens with ErrSeries).
+func (c *Chart) UpdateSeries(gen uint64, b Bar) error {
+	if gen == 0 || gen != c.generation {
+		return ErrSeries
+	}
+	return c.UpdateBar(b)
+}
 
-func (c *Chart) requestHistory(auto bool) bool {
-	h := &c.history
-	if h.handler == nil || h.inFlight.RequestID != 0 || h.exhausted ||
-		c.generation == 0 || c.data.Len() == 0 {
+// PrependSeries prepends an older history page guarded by generation token.
+func (c *Chart) PrependSeries(gen uint64, bars []Bar) error {
+	if gen == 0 || gen != c.generation {
+		return ErrSeries
+	}
+	return c.PrependHistory(bars)
+}
+
+// SetHistoryHandler installs a lazy older-history pagination callback.
+func (c *Chart) SetHistoryHandler(thresholdBars int, fn HistoryHandler) {
+	if thresholdBars < 0 {
+		thresholdBars = 0
+	}
+	c.history.threshold = thresholdBars
+	c.history.handler = fn
+	c.history.pendingID = 0
+	c.history.exhausted = false
+}
+
+// RequestHistory explicitly triggers a history pagination callback if idle and data is loaded.
+func (c *Chart) RequestHistory() bool {
+	if c.history.handler == nil || c.history.pendingID != 0 || c.history.exhausted || c.store.Len() == 0 {
 		return false
 	}
-	r := c.VisibleRange()
-	if auto && (h.threshold == 0 || r.From == r.To || r.From > h.threshold) {
-		return false
-	}
-	h.serial++
-	if h.serial == 0 {
-		h.serial++
-	}
-	req := HistoryRequest{h.serial, c.series, c.generation, c.data.Bar(0).Timestamp, r.From}
-	h.inFlight = req
-	c.scope.Post(func() {
-		if c.currentHistory(req.RequestID) {
-			c.history.handler(req)
-		}
+	c.history.nextID++
+	reqID := c.history.nextID
+	c.history.pendingID = reqID
+	vis := c.vp.Projection(c.vp.Width()).Visible()
+	c.history.handler(HistoryRequest{
+		RequestID:     reqID,
+		Series:        c.series,
+		Before:        c.store.Timestamp(0),
+		LoadedBars:    c.store.Len(),
+		RemainingLeft: vis.From,
 	})
 	return true
 }
 
-func (c *Chart) currentHistory(id uint64) bool {
-	h := &c.history
-	return id != 0 && h.inFlight.RequestID == id && h.inFlight.Generation == c.generation &&
-		h.handler != nil && c.data.Len() > 0 && c.data.Bar(0).Timestamp == h.inFlight.EarliestTime
+func (c *Chart) maybeRequestHistory() {
+	if c.history.handler == nil || c.history.pendingID != 0 || c.history.exhausted || c.store.Len() == 0 {
+		return
+	}
+	vis := c.vp.Projection(c.vp.Width()).Visible()
+	if vis.From <= c.history.threshold {
+		c.RequestHistory()
+	}
 }
 
-// ApplyHistoryPage validates the request before any store change, preserving
-// the accepted page and lifecycle in one graph batch. An empty page ending
-// pagination is valid; a non-empty terminal page is also supported.
+// ApplyHistoryPage commits an older history page matching the active pending RequestID.
 func (c *Chart) ApplyHistoryPage(requestID uint64, bars []Bar, hasMore bool) error {
-	if !c.currentHistory(requestID) {
+	if requestID == 0 || requestID != c.history.pendingID {
 		return ErrHistoryRequest
 	}
-	req := c.history.inFlight
-	var err error
-	c.scope.Batch(func() {
-		if len(bars) == 0 && hasMore {
-			err = ErrHistoryPage
-		} else {
-			err = c.PrependSeries(req.Generation, bars)
+	if len(bars) > 0 {
+		if err := c.PrependHistory(bars); err != nil {
+			return ErrHistoryPage
 		}
-		c.history.inFlight = HistoryRequest{}
-		if err == nil {
-			c.history.exhausted = !hasMore
-		}
-	})
-	return err
+	}
+	c.history.pendingID = 0
+	c.history.exhausted = !hasMore
+	return nil
 }
 
-// FailHistory cancels this request without scheduling a new request. A
-// subsequent deliberate user gesture or RequestHistory may retry.
-func (c *Chart) FailHistory(requestID uint64) bool {
-	if !c.currentHistory(requestID) {
-		return false
+// FailHistory clears an active failed history request so subsequent scrolling can retry.
+func (c *Chart) FailHistory(requestID uint64) error {
+	if requestID == 0 || requestID != c.history.pendingID {
+		return ErrHistoryRequest
 	}
-	c.history.inFlight = HistoryRequest{}
-	return true
+	c.history.pendingID = 0
+	return nil
 }

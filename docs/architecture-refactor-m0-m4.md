@@ -352,7 +352,7 @@ type AxisSpec struct {
 * **`examples/basic`**：最简新 API 接入 + 10 万根 `FitAll` 全景缩放演示。
 * **`examples/workstation`**：从 M0 占位完整重写为正式四皮肤中文工作台，接入低频 `toolRev`/`overlayMetaRev` 消除悬停与窗口缩放重建，新增双 Y 轴对比标的、1 个宿主自定义覆盖层插件（如盈亏比框）与 PNG 导出，保留分屏 `core.Untracked` 动态挂载。
 * **`examples/external-host`**：独立 Go Module 覆盖组合计算 DAG、自定义覆盖层插件与 `PreparePNG` 后台并发编码测试。
-* **既有回归资产核对**：逐项核验 [audit_regression_test.go](../audit_regression_test.go)、[axis_interaction_test.go](../axis_interaction_test.go)、[chart_history_test.go](../chart_history_test.go)、[chart_session_test.go](../chart_session_test.go)、[input_regression_test.go](../input_regression_test.go)、[overlays_test.go](../overlays_test.go)、[sync_test.go](../sync_test.go)、[pan_test.go](../pan_test.go) 中的历史边界用例已在新实现中等价覆盖。
+* **既有回归资产核对**：逐项核验原 `v1.0.1` 的 `audit_regression_test.go`、`axis_interaction_test.go`、`chart_history_test.go`、`chart_session_test.go`、`input_regression_test.go`、`overlays_test.go`、`sync_test.go`、`pan_test.go` 中的历史边界用例已在新实现中等价覆盖。
 
 ### 6.3 四项合入主干验收门禁
 

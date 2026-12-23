@@ -23,10 +23,8 @@ type internalBoundaryRule struct {
 }
 
 var internalBoundaryMatrix = map[string]internalBoundaryRule{
-	// Legacy kernel retained until M2 removes internal/chartcore.
-	"internal/chartcore": {},
-	"internal/gfx":       {},
-	"internal/data":      {},
+	"internal/gfx":  {},
+	"internal/data": {},
 	"internal/compute": {
 		allowedInternal: map[string]bool{
 			"internal/data": true,
@@ -199,7 +197,7 @@ func TestArchitectureBoundaries(t *testing.T) {
 			}
 			if d.IsDir() {
 				name := d.Name()
-				if name == ".git" || name == "Microsoft" || name == "node_modules" {
+				if name == ".git" || name == "Microsoft" || name == "node_modules" || filepath.ToSlash(path) == "docs/archive" {
 					return filepath.SkipDir
 				}
 				return nil
