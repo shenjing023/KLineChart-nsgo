@@ -291,3 +291,16 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1
 | features #3 | 51.89 | 17.60 / 18.96 | 270/273 | 17.72 / 24.52 | 299/300 | 21.98 | **PASS** |
 
 与上一候选相比，拖动+悬停和 10 Hz 更新的 P95 均保持在 33.3 ms 预算内；features 首帧为 50.55–53.93 ms，低于 2000 ms 预算。12 张四皮肤 × 100% / 125% / 150% 窗口截图已在该候选重新采集，PNG 与 `c883715` 产物逐字节一致，确认手势修复与 legend 占位符缓存不改变静态像素输出。
+
+## v1.0.x 缺陷修复性能复验（2026-12-23，Commit `d20a0c2`）
+
+基于 `v1.0.0` 标签后的六批缺陷修复（动态图层 Memo 作用域、测距停止触碰 drawings、递推指标尾部 checkpoint、时间轴阈值与自定义量柱像素对齐、双窗格连续权重布局、`ActiveDrawingTool` 公开查询），在 Windows 11 x64（AMD Ryzen 7 7735H、150% DPI）复跑关键微基准与实机自检。`BenchmarkPrepend100K` 每轮在计时区外重建 10 万根历史，默认时长下迭代过多，使用 `-benchtime=10x -count=5` 采样；其余基准使用 `-benchmem -count=5`。
+
+- `BenchmarkPrepend100K`：`store` `6.48–8.40 µs/op`、`0 B/op`、`0 allocs/op`；`BOLL` `24.04–25.19 µs/op`、`0 B/op`、`0 allocs/op`；`MACD` `3.895–3.940 ms/op`、`2,408,448 B/op`、`1 alloc/op`（原布局按 7 floats/行约 5.6 MB/op，新布局 3 floats/行，状态内存下降约 57%）。
+- `BenchmarkPaneScales`：全部 `0 allocs/op`；`none` `3.95–4.02 µs/op`、`MA1` `4.86–4.96 µs/op`、`MACD` `6.67–6.86 µs/op`、`eight_panes` `26.62–27.37 µs/op`。
+- `BenchmarkTailUpdate` 同量程：`none` `37.7–39.0 µs/op / 11,032 B / 9 allocs`、`MA1` `29.4–36.4 µs/op / 13,592 B / 9 allocs`、`MACD` `29.1–30.7 µs/op / 17,912 B / 10 allocs`、`eight_panes` `48.5–60.5 µs/op / 52,248 B / 17 allocs`；扩大范围 `197–785 µs/op`。`BenchmarkPanSlabReuse` 复用路径 `23.3–69.6 µs/op`，分配数与改造前保持一致。
+- `BenchmarkRecordPlot250`：`fresh` `261–342 µs/op`、`1655 commands/op`、`1.32 MB / 61 allocs`；`reuse` `146–151 µs/op`、`~576 B / 16 allocs`。`BenchmarkHoverHit` 全部 `0 allocs/op`，512 条画线完全未命中 `45.5–57.8 µs/op`，末端命中约 `0.13 µs/op`。
+
+实机 Quick 自检（`run_winbench.ps1 -Quick`）通过：baseline 首帧 `38.23 ms`、拖动+悬停 P95 `18.88 ms`、10 Hz P95 `22.59 ms`、回收后 Go 堆 `15.6 MB`；features 首帧 `53.50 ms`、拖动+悬停 P95 `18.78 ms`、10 Hz P95 `23.82 ms`、回收后 Go 堆 `18.8 MB`（上一候选 `21.98 MB`，下降 `3.1 MB / 14%`，与 MACD 每行 4 个 state 槽位（10 万行约 3.2 MB）移除一致）。前两次 Quick 的 features 拖动+悬停 P95 分别出现 `35.36` 与 `33.47 ms` 抖动；同期主机持续运行多个高 CPU 占用应用，两次 `-RequireOfficial` 正式六轮也出现 10 Hz P95 `31.27–33.68 ms`、局部悬停 P95 尖峰与一次匹配数异常（47/300），未取得正式 PASS，待在空闲实机环境重跑后更新结论。
+
+修复后在 `d20a0c2`（tree `8e49c72`）重新采集 12 张四皮肤 × 100% / 125% / 150% 截图，PNG 与 `docs/screenshots/` 既有文件全部逐字节一致。
