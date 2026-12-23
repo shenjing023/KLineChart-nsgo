@@ -42,7 +42,7 @@
 ### 2.6 光标提示、多图联动与快照导出（v0.6.0）
 - 十字光标与信息框：`CrosshairState`、`(*Chart).Crosshair() (CrosshairState, bool)`、`TooltipMode`（`TooltipFloating` / `TooltipFixed` / `TooltipHidden`）、`(TooltipMode).Valid() bool`、`(*Chart).TooltipMode() TooltipMode`、`(*Chart).SetTooltipMode(TooltipMode) error`
 - 多图联动：`SyncOptions`、`SyncGroup`、`NewSyncGroup(SyncOptions) *SyncGroup`、`(*SyncGroup).Add(*Chart) error`、`(*SyncGroup).Remove(*Chart) bool`、`(*SyncGroup).Charts() []*Chart`、`(*SyncGroup).SetSyncCrosshair(bool)` / `SyncCrosshair() bool`、`(*SyncGroup).SetSyncTimeRange(bool)` / `SyncTimeRange() bool`、`(*Chart).SyncedTimestamp() (int64, bool)`
-- 离屏快照导出：`ExportOptions`、`(*Chart).ExportImage(ExportOptions) (*image.RGBA, error)`、`(*Chart).ExportPNG(io.Writer, ExportOptions) error`
+- 离屏快照导出：`ExportOptions`、`(*Chart).ExportImage(ExportOptions) (*image.RGBA, error)`、`(*Chart).ExportPNG(io.Writer, ExportOptions) error`、`(*Chart).PreparePNG(ExportOptions) (func(io.Writer) error, error)`
 
 ## 3. 统一错误 Sentinel 契约
 
@@ -68,7 +68,7 @@
 
 ## 4. 零值、线程与持久化语义
 
-1. **线程模型**：所有 `*Chart` 与 `*SyncGroup` 方法必须在同一 NSGo 引擎线程调用；后台 goroutine 采集行情或历史页必须经 `core.Scope.Post` 投递回引擎线程。
+1. **线程模型**：所有 `*Chart` 与 `*SyncGroup` 方法必须在同一 NSGo 引擎线程调用；后台 goroutine 采集行情或历史页必须经 `core.Scope.Post` 投递回引擎线程。`PreparePNG` 本身也只在引擎线程调用；其返回的独立编码函数不再访问 Chart，可在后台、图表卸载后使用。
 2. **动态挂载隔离**：在 `core.Dynamic(func(sc *core.Scope) core.Node)` 中创建并配置子图表时，应将 `chart.New` 及初始 `SetSeries` / `SetTooltipMode` 包裹在 `core.Untracked(sc, ...)` 中，避免 `Dynamic` 订阅图表内部信号引发响应式循环。
 3. **零值默认值**：
    - `Options{}`：高度回落默认逻辑高度、`Theme == nil` 使用 `DarkTheme()`、`Timezone == nil` 使用 UTC、`PriceDecimals == nil` 默认 2 位小数；非 nil 时钳制到 `[0,12]`，显式指向 0 表示不显示小数。

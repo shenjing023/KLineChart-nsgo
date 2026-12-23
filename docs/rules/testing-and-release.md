@@ -29,12 +29,12 @@
    powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1
    ```
    `-Quick` 仅用于开发期快速自检，不能作为正式版本验收结论。
-2. **证据归档**：正式 6 轮（`baseline` / `features` 各 3 轮）结果需记录硬件/DPI/提交哈希/Go 与 NSGo 版本，并同步归档到 `docs/PERFORMANCE.md`；Linux 无窗口测试或 GitHub Windows 构建**不能**替代 Windows 实机验收。
+2. **证据归档**：正式 6 轮（`baseline` / `features` 各 3 轮）结果需记录硬件/DPI/窗口所在显示器的真实刷新率/干净提交的完整 SHA 与树/二进制 SHA256/Go 与 NSGo 版本，并同步归档到 `docs/PERFORMANCE.md`；Linux 无窗口测试或 GitHub Windows 构建**不能**替代 Windows 实机验收。WinBench 另外区分配对率、配对样本未舍入 P95（≤33.3 ms）和全部目标中按时的比例（≥95%），超时和漏样不能算按时。正式场景可由脚本校验 Windows 11、干净工作树、显示器刷新和数据尺寸，但是否物理屏幕仍需附设备证据。
 
 ## 4. `v1.0.0` API 冻结门禁
 
 在以下条件全部打勾前，不得打 `v1.0.0` 标签或宣称 `v1` 稳定：
-- [x] `gofmt` / `go test -race` / `go vet` / `examples/external-host` 在 GitHub CI 全绿
+- [x] `gofmt` / `go test -race` / `go vet` / `examples/external-host` 与 Windows x64 `cmd/winbench` 构建在 GitHub CI 全绿
 - [x] Windows 11 x64 100% 与 150% DPI 实机视觉与交互核验通过
 - [x] Windows 11 150% DPI 60 Hz 正式 WinBench 6 轮全绿且无性能退化
 - [ ] 在独立维护的外部生产宿主中完成真实历史分页 + 实盘行情（含 `Asia/Shanghai` 与品种/周期切换）回归
