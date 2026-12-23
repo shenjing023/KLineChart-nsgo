@@ -261,3 +261,18 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1
 - 批次 04 定长槽位集合（`eeeedac`，与 `e9ab2b2` 同机各采样 10 次并复测尾区/拖动）：`BenchmarkPaneScales` 无指标 `4875 ns/op / 0 B / 0 allocs`、MA(1) `6273 / 0 / 0`、MACD `8546 / 0 / 0`、八窗格 `31048 / 0 / 0`；尾区同量程与拖动复用/重建复测无一致回退（偏差位于噪声范围，分配数下降或持平）。
 - `BenchmarkHoverHit`（0/100/512 条画线，首个命中、末端命中、完全未命中）：全部 `0 allocs/op`，512 条最坏扫描约 `40 µs/op`，末端命中约 `0.12 µs/op`。
 - `BenchmarkFormatting` 覆盖小数位 0/2/8、科学计数与 K/M/B/T 临界值；当前实现约 `35–74 ns/op`、1–2 allocs/op，未引入共享可变缓冲，保留原文本所有权。
+
+## v1.0.0 候选正式六轮压测（2026-12-23，Commit `933ff1b`）
+
+使用 `powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1 -RequireOfficial` 在干净提交 `933ff1b`（tree `2b96b01`、发行构建 SHA-256 `67ED5EC24FDEC66A6A378E36EE658F74F67197CAB9D71D459D7C57D2A8E93284`、Go 1.27.5 / NSGo v0.7.0，Windows 11 x64、150% DPI（144 DPI）、60 Hz、1280×720 逻辑点、10 万根历史、250 根真实可见）完成 baseline / features 各 3 轮。六条记录 `official_fixture` 与 `pass_all` 均为真，脚本汇总为正式 PASS。原始 JSON 与报告保存在检出目录外，按提交归档。
+
+| 模式 / 轮次 | 首帧 (ms, ≤2000) | 拖动+悬停 P50 / P95 (ms, ≤33.3) | 拖动+悬停按时 | 10 Hz P50 / P95 (ms, ≤33.3) | 10 Hz 按时 | 回收后 Go 堆 (MB, ≤35) | 结论 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| baseline #1 | 36.22 | 17.72 / 19.23 | 271/272 | 13.00 / 21.25 | 300/300 | 16.13 | **PASS** |
+| baseline #2 | 39.13 | 17.69 / 18.75 | 272/272 | 13.01 / 20.99 | 300/300 | 16.13 | **PASS** |
+| baseline #3 | 40.32 | 17.70 / 18.73 | 272/272 | 12.99 / 21.08 | 300/300 | 15.66 | **PASS** |
+| features #1 | 34.34 | 17.70 / 18.57 | 272/272 | 17.21 / 24.08 | 300/300 | 21.98 | **PASS** |
+| features #2 | 38.66 | 17.64 / 18.52 | 272/272 | 17.58 / 24.22 | 299/300 | 21.98 | **PASS** |
+| features #3 | 35.48 | 17.68 / 18.66 | 271/272 | 17.22 / 24.14 | 300/300 | 21.98 | **PASS** |
+
+本轮前定位到 live 阶段迟到的原因：旧像素前置采集落在计划时刻至提交之间，BitBlt 生效时中位耗时约 9.6 ms（按时组）与 17.1 ms（迟到组）。现将前置旧状态采集移到上一事件观测完成后预取，并保留计划时刻、旧状态像素校验、全部 300 个目标分母与 33.3 ms 判定口径；每事件同时记录 `wake_ms`、`before_capture_*_ms`、`submitted_ms`、`engine_received_ms`、`update_done_ms`、`observed_ms` 供复核。
