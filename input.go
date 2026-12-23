@@ -81,10 +81,52 @@ func (c *Chart) pressDown(p PlotPoint) {
 	c.prepareDrawingDrag(p)
 }
 
-// dragTool dispatches a gesture to the first matching owner: right axis,
-// divider, box zoom, measure, then drawing. The caller handles panning.
-func (c *Chart) dragTool(e core.PanEvent) bool {
-	return c.dragAxis(e) || c.dragDivider(e) || c.dragBoxZoom(e) || c.dragMeasure(e) || c.dragDrawing(e)
+type gestureOwner uint8
+
+const (
+	gestureNone gestureOwner = iota
+	gestureAxis
+	gestureDivider
+	gestureBoxZoom
+	gestureMeasure
+	gestureDrawing
+	gesturePan
+)
+
+// dragOwner resolves the first matching gesture handler: right axis, divider,
+// box zoom, measure, then drawing. The caller routes later phases to the owner
+// chosen at GestureBegan so a mid-gesture tool switch cannot turn into a pan.
+func (c *Chart) dragOwner(e core.PanEvent) gestureOwner {
+	switch {
+	case c.dragAxis(e):
+		return gestureAxis
+	case c.dragDivider(e):
+		return gestureDivider
+	case c.dragBoxZoom(e):
+		return gestureBoxZoom
+	case c.dragMeasure(e):
+		return gestureMeasure
+	case c.dragDrawing(e):
+		return gestureDrawing
+	}
+	return gestureNone
+}
+
+func (c *Chart) dragOwned(e core.PanEvent, owner gestureOwner) {
+	switch owner {
+	case gestureAxis:
+		c.dragAxis(e)
+	case gestureDivider:
+		c.dragDivider(e)
+	case gestureBoxZoom:
+		c.dragBoxZoom(e)
+	case gestureMeasure:
+		c.dragMeasure(e)
+	case gestureDrawing:
+		c.dragDrawing(e)
+	default:
+		// gestureNone and gesturePan have no dedicated handler.
+	}
 }
 
 // bindInput installs the pointer, gesture and keyboard callbacks on one mount.
@@ -102,6 +144,7 @@ func (c *Chart) bindInput(v *core.View) {
 	var panLast, pinchSpace float64
 	var suppressPanPress, requestedDuringPan, requestedDuringWheel bool
 	var lastWheel time.Time
+	var owner gestureOwner
 	v.OnMouseMove = func(e core.MouseEvent) {
 		if e.PressedButton == core.MouseButtonNone {
 			point(e.Position)
@@ -111,10 +154,12 @@ func (c *Chart) bindInput(v *core.View) {
 	v.OnMouseLeave = func(core.MouseEvent) {
 		c.shiftHeld = false
 		c.ctrlHeld = false
+		c.pressing.Set(false)
 		c.clearMagnetSnap()
 		hide()
 	}
 	v.OnPress = func(e core.PressEvent) {
+		c.pressing.Set(false)
 		if !e.Keyboard && !suppressPanPress {
 			p := plotPoint(e.Position)
 			if c.pressAxis(p, time.Now()) {
@@ -135,6 +180,9 @@ func (c *Chart) bindInput(v *core.View) {
 			point(e.Position)
 			c.pressOverlay(p)
 		}
+	}
+	v.OnPressUp = func(core.PressEvent) {
+		c.pressing.Set(false)
 	}
 	v.OnKeyDown = func(e core.KeyEvent) bool {
 		if isShiftKey(e.Key) || e.Modifiers.Shift {
@@ -188,6 +236,8 @@ func (c *Chart) bindInput(v *core.View) {
 	v.OnPressDown = func(e core.PressEvent) {
 		if !e.Keyboard {
 			suppressPanPress = false
+			owner = gestureNone
+			c.pressing.Set(true)
 			c.pressDown(plotPoint(e.Position))
 		}
 	}
@@ -200,19 +250,35 @@ func (c *Chart) bindInput(v *core.View) {
 				// GTK can report drag-end before the click recognizer
 				// sees the same release. Only a new down re-arms press.
 				suppressPanPress = true
+				owner = gestureNone
 				hide()
 			}
-			if c.dragTool(e) {
+			if owner == gestureNone {
+				owner = c.dragOwner(e)
+				if owner == gestureNone {
+					owner = gesturePan
+				}
+			}
+			if owner != gesturePan {
+				c.dragOwned(e, owner)
+				if e.Phase == core.GestureEnded || e.Phase == core.GestureCancelled {
+					owner = gestureNone
+					c.pressing.Set(false)
+				}
 				return
 			}
 			x := float64(e.Translation.X)
 			if e.Phase == core.GestureCancelled {
+				owner = gestureNone
+				c.pressing.Set(false)
 				c.finishPan()
 				return
 			}
 			delta := (panLast - x) / c.window.Space()
 			panLast = x
 			if e.Phase == core.GestureEnded {
+				owner = gestureNone
+				c.pressing.Set(false)
 				if c.window.Pan(delta) {
 					c.invalidate()
 					if c.syncGroup != nil && c.syncGroup.opts.TimeRange {

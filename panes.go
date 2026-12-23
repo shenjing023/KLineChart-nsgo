@@ -251,7 +251,32 @@ func (c *Chart) paneScales(g chartcore.Geometry, r Range) (chartcore.PriceScale,
 			}
 		}
 	}
-	return price, volume, raw
+	return visiblePaneScales(g, price, volume, raw)
+}
+
+// visiblePaneScales drops axes of panes that are not drawn in g so tail and
+// slab comparisons only observe effective visible ranges.
+func visiblePaneScales(g chartcore.Geometry, price chartcore.PriceScale, volume float64, scales paneScaleSet) (chartcore.PriceScale, float64, paneScaleSet) {
+	if _, ok := g.Bounds(string(PricePane)); !ok {
+		price = chartcore.PriceScale{}
+	}
+	if _, ok := g.Bounds(string(VolumePane)); !ok {
+		volume = 0
+		scales.remove(VolumePane)
+	}
+	n := 0
+	for i := 0; i < scales.n; i++ {
+		entry := scales.items[i]
+		if _, ok := g.Bounds(string(entry.id)); ok {
+			scales.items[n] = entry
+			n++
+		}
+	}
+	for i := n; i < scales.n; i++ {
+		scales.items[i] = paneScaleEntry{}
+	}
+	scales.n = n
+	return price, volume, scales
 }
 
 // PaneAutoScale reports whether pane currently auto-fits its vertical scale.

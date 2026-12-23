@@ -5,6 +5,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+	"golang.org/x/image/font/gofont/gomono"
 )
 
 func TestHoverHighlightsAndKeepsLayersStable(t *testing.T) {
@@ -179,5 +180,128 @@ func TestRemoteCursorDoesNotTriggerLocalHover(t *testing.T) {
 	app.Settle()
 	if app.Find("id:hb-plot").Drawing != plotBefore {
 		t.Fatal("remote cursor re-recorded the peer's base plot")
+	}
+}
+
+func TestHoverTextAnnotationKeepsTextReadable(t *testing.T) {
+	bars := historyBars(120)
+	transparent := Theme{
+		Background: core.RGBA(0x000000, 0),
+		Grid:       core.RGBA(0x000000, 0),
+		Text:       core.RGBA(0xffffff, 1),
+		Muted:      core.RGBA(0x808080, 1),
+		Rising:     core.RGBA(0xf47578, 1),
+		Falling:    core.RGBA(0x38bc95, 1),
+		Unchanged:  core.RGBA(0x9aaac0, 1),
+		Cursor:     core.RGBA(0x000000, 0),
+		Tooltip:    core.RGBA(0x000000, 0),
+		Average:    [3]core.Color{core.RGBA(0xf4bb67, 1), core.RGBA(0x73b7fa, 1), core.RGBA(0xc9a4f7, 1)},
+	}
+	for _, tc := range []struct {
+		name  string
+		theme Theme
+	}{
+		{"dark", DarkTheme()},
+		{"light", LightTheme()},
+		{"transparent", transparent},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			theme := tc.theme
+			var c *Chart
+			var view core.View
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				c = New(cx, Options{Height: 420, TestID: "chart", Theme: &theme})
+				if err := c.SetData(bars); err != nil {
+					t.Error(err)
+				}
+				view = c.View().(core.View)
+				return view
+			}, nsgotest.Size(900, 420))
+			app.Settle()
+			var anchor PlotPoint
+			app.Post(func() {
+				if err := c.AddDrawing(Drawing{ID: "note", Kind: TextAnnotation, Start: DataPoint{Pane: PricePane, Timestamp: bars[80].Timestamp, Value: bars[80].Close}, Text: "ABCDEFG"}); err != nil {
+					t.Error(err)
+					return
+				}
+				anchor, _ = c.DataToScreen(DataPoint{Pane: PricePane, Timestamp: bars[80].Timestamp, Value: bars[80].Close})
+			})
+			app.Settle()
+			plotBefore := app.Find("id:chart-plot").Drawing
+			drawingsBefore := app.Find("id:chart-drawings").Drawing
+			if !hasDrawText(drawingsBefore, func(s string) bool { return s == "ABCDEFG" }) {
+				t.Fatal("drawings layer does not render the annotation text")
+			}
+			app.HoverAt("id:chart", core.Point{X: core.Points(anchor.X), Y: core.Points(anchor.Y)})
+			hover := app.Find("id:chart-hover")
+			if hover == nil || hover.Drawing == nil {
+				t.Fatal("hover outline did not mount for the text annotation")
+			}
+			img := rasterizeDrawing(hover.Drawing, int(c.bounds.Width), int(c.bounds.Height), 1, newExportFontEngine(nil))
+			if px := img.RGBAAt(int(anchor.X), int(anchor.Y)); px.A != 0 {
+				t.Fatalf("hover covered the annotation text center with pixel %+v", px)
+			}
+			textOps := 0
+			for _, op := range hover.Drawing.Ops {
+				if op.Text != "" {
+					textOps++
+				}
+			}
+			if textOps != 0 {
+				t.Fatalf("hover layer drew %d text commands", textOps)
+			}
+			var box textBoxRect
+			app.Post(func() { box = c.drawing.textBoxes["note"] })
+			app.Settle()
+			if box.w <= 0 || box.h <= 0 {
+				t.Fatal("missing cached annotation box")
+			}
+			if px := img.RGBAAt(int(anchor.X-box.w/2)+2, int(anchor.Y-box.h/2)+2); px.A == 0 {
+				t.Fatal("hover outline corner handle was not rasterized")
+			}
+			if app.Find("id:chart-plot").Drawing != plotBefore || app.Find("id:chart-drawings").Drawing != drawingsBefore {
+				t.Fatal("hover re-recorded the base plot or drawings layer")
+			}
+			// A custom-font export keeps the annotation text and leaves hit bounds alone.
+			var exportedText bool
+			app.Post(func() {
+				d := core.NewDrawing(newExportFontEngine(gomono.TTF))
+				c.recordExport(d, 600, 300, ExportOptions{Width: 600, Height: 300, FontData: gomono.TTF})
+				for _, op := range d.Ops {
+					if op.Text == "ABCDEFG" {
+						exportedText = true
+					}
+				}
+				if after := c.drawing.textBoxes["note"]; after != box {
+					t.Errorf("custom-font export changed live text bounds: %+v -> %+v", box, after)
+				}
+			})
+			app.Settle()
+			if !exportedText {
+				t.Fatal("custom-font export lost the annotation text")
+			}
+			// Press clears hover until the click completes, then hover returns.
+			app.Post(func() {
+				view.OnPressDown(core.PressEvent{Position: core.Point{X: core.Points(anchor.X), Y: core.Points(anchor.Y)}})
+			})
+			app.Settle()
+			if len(app.Query("id:chart-hover")) != 0 {
+				t.Fatal("hover stayed mounted while the pointer was pressed")
+			}
+			app.Post(func() {
+				at := core.Point{X: core.Points(anchor.X), Y: core.Points(anchor.Y)}
+				view.OnPressUp(core.PressEvent{Position: at})
+				view.OnPress(core.PressEvent{Position: at})
+			})
+			app.Settle()
+			if len(app.Query("id:chart-hover")) == 0 {
+				t.Fatal("hover did not return after the press completed")
+			}
+			app.Post(func() { view.OnMouseLeave(core.MouseEvent{}) })
+			app.Settle()
+			if len(app.Query("id:chart-hover")) != 0 {
+				t.Fatal("hover stayed mounted after the pointer left")
+			}
+		})
 	}
 }

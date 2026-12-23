@@ -2,6 +2,7 @@ package klinechart
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -484,4 +485,87 @@ func TestTailUpdateUsesEffectivePaneScales(t *testing.T) {
 			t.Fatalf("history viewport anchor moved: %v → %v", before, after)
 		}
 	})
+}
+
+func TestTailUpdateIgnoresHiddenAxisChanges(t *testing.T) {
+	data := historyBars(150)
+	app, c := withChart(t, data)
+	app.Post(func() {
+		if err := c.SetTooltipMode(TooltipFixed); err != nil {
+			t.Error(err)
+		}
+		if err := c.SetPaneCollapsed(VolumePane, true); err != nil {
+			t.Error(err)
+		}
+	})
+	app.Settle()
+	plot := app.Find("id:klinechart-plot").Drawing
+	var updated Bar
+	app.Post(func() {
+		updated = data[len(data)-1]
+		updated.Volume = 15010
+		if err := c.UpdateBar(updated); err != nil {
+			t.Error(err)
+		}
+	})
+	app.Settle()
+	if got := app.Find("id:klinechart-plot").Drawing; got != plot {
+		t.Fatal("hidden volume axis change re-recorded the base plot")
+	}
+	var latest float64
+	app.Post(func() { latest = c.data.Bar(c.data.Len() - 1).Volume })
+	app.Settle()
+	if latest != 15010 {
+		t.Fatalf("latest volume = %v, want 15010", latest)
+	}
+	app.Post(func() {
+		if err := c.SetPaneCollapsed(VolumePane, false); err != nil {
+			t.Error(err)
+		}
+	})
+	app.Settle()
+	if got := app.Find("id:klinechart-plot").Drawing; got == plot {
+		t.Fatal("restoring the volume pane did not repaint the base plot")
+	}
+	var high float64
+	app.Post(func() {
+		f := c.displayFrame()
+		high = volumeScale(f.volume, f.scales).High
+	})
+	app.Settle()
+	if high != 15010 {
+		t.Fatalf("restored volume axis high = %v, want 15010", high)
+	}
+	var x float64
+	app.Post(func() { x = c.geometry(c.bounds).Time.Center(len(data) - 1) })
+	app.Settle()
+	app.HoverAt("id:klinechart", core.Point{X: core.Points(x), Y: 140})
+	fixed := app.Find("id:klinechart-tooltip-fixed")
+	if !hasDrawText(fixed.Drawing, func(s string) bool { return strings.Contains(s, "VOL 15.0K") }) {
+		t.Fatal("fixed top bar did not read the latest volume after restoring the pane")
+	}
+}
+
+func TestMaximizedPaneIgnoresHiddenPriceScale(t *testing.T) {
+	data := historyBars(150)
+	app, c := withChart(t, data)
+	app.Post(func() {
+		if err := c.SetMaximizedPane(VolumePane); err != nil {
+			t.Error(err)
+		}
+	})
+	app.Settle()
+	plot := app.Find("id:klinechart-plot").Drawing
+	app.Post(func() {
+		b := data[len(data)-1]
+		b.High += 100
+		b.Close += 90
+		if err := c.UpdateBar(b); err != nil {
+			t.Error(err)
+		}
+	})
+	app.Settle()
+	if got := app.Find("id:klinechart-plot").Drawing; got != plot {
+		t.Fatal("hidden price scale change re-recorded the maximized volume pane")
+	}
 }

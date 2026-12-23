@@ -124,6 +124,7 @@ type Chart struct {
 	markers                           markerState
 	drawing                           drawingState
 	hover                             *core.Memo[hoverHit]
+	pressing                          *core.Signal[bool]
 	syncGroup                         *SyncGroup
 	syncDisposed                      bool
 	syncLatestStart, syncLatestEnd    int64
@@ -181,6 +182,7 @@ func New(cx *core.Scope, options Options) *Chart {
 	}, nil)
 	c.cursorFrame = core.NewMemo(cx, c.makeCursorFrame)
 	c.hover = core.NewMemo(cx, c.makeHover)
+	c.pressing = core.NewSignal(cx, false)
 	c.cursorBadges = core.NewSignal(cx, false)
 	c.cursorValueBadge = core.NewMemo(cx, c.makeCursorValueBadge)
 	c.cursorTimeBadge = core.NewMemo(cx, c.makeCursorTimeBadge)

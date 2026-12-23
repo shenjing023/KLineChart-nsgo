@@ -520,3 +520,190 @@ func TestInputSyncHoverPanAndUnload(t *testing.T) {
 		t.Fatal("unmount disturbed the peer's base plot")
 	}
 }
+
+func TestGestureOwnershipSurvivesMidDragToolSwitch(t *testing.T) {
+	bars := historyBars(400)
+	for _, mode := range []string{"measure", "box zoom", "escape"} {
+		t.Run(mode, func(t *testing.T) {
+			app, c, view := inputChart(t, bars, nil)
+			var p PlotPoint
+			var rangeBefore Range
+			var origValue float64
+			var undoBefore int
+			app.Post(func() {
+				if err := c.AddDrawing(Drawing{ID: "drag-line", Kind: HorizontalLine, Start: DataPoint{Pane: PricePane, Timestamp: bars[350].Timestamp, Value: 350}}); err != nil {
+					t.Error(err)
+					return
+				}
+				f := c.coordinateFrameFor(c.bounds)
+				p, _ = c.screenAt(f, DataPoint{Pane: PricePane, Timestamp: bars[350].Timestamp, Value: 350})
+				rangeBefore = c.VisibleRange()
+				origValue = c.drawing.items[0].Start.Value
+				undoBefore = len(c.drawing.undoStack)
+			})
+			app.Settle()
+			var afterRange Range
+			var itemValue float64
+			var undoAfter int
+			var toolState bool
+			app.Post(func() {
+				at := core.Point{X: core.Points(p.X), Y: core.Points(p.Y)}
+				moved := core.Point{X: core.Points(p.X + 90), Y: core.Points(p.Y + 30)}
+				view.OnPressDown(core.PressEvent{Position: at})
+				view.OnPan(core.PanEvent{Phase: core.GestureBegan, Position: at})
+				view.OnPan(core.PanEvent{Phase: core.GestureChanged, Position: moved, Translation: core.Point{X: 90, Y: 30}})
+				switch mode {
+				case "measure":
+					c.BeginMeasure()
+				case "box zoom":
+					c.BeginBoxZoom()
+				case "escape":
+					view.OnKeyDown(core.KeyEvent{Key: "Escape"})
+				}
+				view.OnPan(core.PanEvent{Phase: core.GestureEnded, Position: moved, Translation: core.Point{X: 90, Y: 30}})
+				afterRange = c.VisibleRange()
+				itemValue = c.drawing.items[0].Start.Value
+				undoAfter = len(c.drawing.undoStack)
+				switch mode {
+				case "measure":
+					toolState = c.MeasureActive()
+				case "box zoom":
+					toolState = c.BoxZoomActive()
+				default:
+					toolState = c.activeTool() == toolIdle
+				}
+			})
+			app.Settle()
+			if afterRange != rangeBefore {
+				t.Fatalf("%s: mid-drag switch panned viewport %v -> %v", mode, rangeBefore, afterRange)
+			}
+			if itemValue != origValue {
+				t.Fatalf("%s: drawing not rolled back: %v -> %v", mode, origValue, itemValue)
+			}
+			if undoAfter != undoBefore {
+				t.Fatalf("%s: interrupted drag pushed history: %d -> %d", mode, undoBefore, undoAfter)
+			}
+			if !toolState {
+				t.Fatalf("%s: switched tool state lost", mode)
+			}
+		})
+	}
+
+	app, c, view := inputChart(t, bars, nil)
+	var before, after Range
+	var empty core.Point
+	app.Post(func() {
+		f := c.coordinateFrameFor(c.bounds)
+		empty = core.Point{X: core.Points(f.geometry.Width / 2), Y: core.Points(f.geometry.PriceTop + 20)}
+		before = c.VisibleRange()
+	})
+	app.Settle()
+	app.Post(func() {
+		view.OnPressDown(core.PressEvent{Position: empty})
+		view.OnPan(core.PanEvent{Phase: core.GestureBegan, Position: empty})
+		view.OnPan(core.PanEvent{Phase: core.GestureChanged, Position: empty, Translation: core.Point{X: 60}})
+		view.OnPan(core.PanEvent{Phase: core.GestureEnded, Position: empty, Translation: core.Point{X: 120}})
+		after = c.VisibleRange()
+	})
+	app.Settle()
+	if after.To >= before.To {
+		t.Fatalf("plain pan ownership lost: %v -> %v", before, after)
+	}
+}
+
+func TestInterruptedDrawingDragDoesNotRequestHistoryOrSyncRange(t *testing.T) {
+	bars := historyBars(100)
+	var requests []HistoryRequest
+	var a, b *Chart
+	var viewA core.View
+	group := NewSyncGroup(SyncOptions{Crosshair: true, TimeRange: true})
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		a = New(cx, Options{Height: 300, TestID: "ga"})
+		b = New(cx, Options{Height: 300, TestID: "gb"})
+		if err := a.SetData(bars); err != nil {
+			t.Error(err)
+		}
+		if err := b.SetData(bars); err != nil {
+			t.Error(err)
+		}
+		a.SetHistoryHandler(20, func(req HistoryRequest) {
+			requests = append(requests, req)
+		})
+		if err := group.Add(a); err != nil {
+			t.Error(err)
+		}
+		if err := group.Add(b); err != nil {
+			t.Error(err)
+		}
+		viewA = a.View().(core.View)
+		return core.View{
+			Style:    core.Style{Width: core.Pt(1000), Height: core.Pt(620)},
+			Children: []core.Node{viewA, b.View()},
+		}
+	}, nsgotest.Size(1000, 620))
+	app.Settle()
+	app.Post(func() {
+		if err := a.AddDrawing(Drawing{ID: "line", Kind: HorizontalLine, Start: DataPoint{Pane: PricePane, Timestamp: bars[50].Timestamp, Value: 50}}); err != nil {
+			t.Error(err)
+		}
+	})
+	app.Settle()
+	var p PlotPoint
+	var aBefore, bBefore Range
+	app.Post(func() {
+		f := a.coordinateFrameFor(a.bounds)
+		p, _ = a.screenAt(f, DataPoint{Pane: PricePane, Timestamp: bars[60].Timestamp, Value: 50})
+		aBefore = a.VisibleRange()
+		bBefore = b.VisibleRange()
+	})
+	app.Settle()
+	app.Post(func() {
+		at := core.Point{X: core.Points(p.X), Y: core.Points(p.Y)}
+		moved := core.Point{X: core.Points(p.X + 100), Y: core.Points(p.Y + 20)}
+		viewA.OnPressDown(core.PressEvent{Position: at})
+		viewA.OnPan(core.PanEvent{Phase: core.GestureBegan, Position: at})
+		viewA.OnPan(core.PanEvent{Phase: core.GestureChanged, Position: moved, Translation: core.Point{X: 100, Y: 20}})
+		a.BeginMeasure()
+		viewA.OnPan(core.PanEvent{Phase: core.GestureEnded, Position: moved, Translation: core.Point{X: 100, Y: 20}})
+	})
+	app.Settle()
+	var aAfter, bAfter Range
+	app.Post(func() {
+		aAfter = a.VisibleRange()
+		bAfter = b.VisibleRange()
+		a.CancelMeasure()
+	})
+	app.Settle()
+	if aAfter != aBefore || bAfter != bBefore {
+		t.Fatalf("interrupted drawing drag moved ranges: %v/%v -> %v/%v", aBefore, bBefore, aAfter, bAfter)
+	}
+	if len(requests) != 0 {
+		t.Fatalf("interrupted drawing drag requested %d history pages", len(requests))
+	}
+
+	app.Post(func() {
+		f := a.coordinateFrameFor(a.bounds)
+		start := core.Point{X: core.Points(f.geometry.Width / 2), Y: core.Points(f.geometry.PriceTop + 10)}
+		viewA.OnPressDown(core.PressEvent{Position: start})
+		viewA.OnPan(core.PanEvent{Phase: core.GestureBegan, Position: start})
+		viewA.OnPan(core.PanEvent{Phase: core.GestureChanged, Position: start, Translation: core.Point{X: 50}})
+		viewA.OnPan(core.PanEvent{Phase: core.GestureChanged, Position: start, Translation: core.Point{X: 100}})
+		viewA.OnPan(core.PanEvent{Phase: core.GestureEnded, Position: start, Translation: core.Point{X: 150}})
+	})
+	app.Settle()
+	var aPan, bPan Range
+	app.Post(func() {
+		aPan = a.VisibleRange()
+		bPan = b.VisibleRange()
+	})
+	app.Settle()
+	if len(requests) != 1 {
+		t.Fatalf("plain pan issued %d history requests, want 1", len(requests))
+	}
+	if aPan.To >= aBefore.To {
+		t.Fatalf("plain pan did not move: %v -> %v", aBefore, aPan)
+	}
+	if bPan != aPan {
+		t.Fatalf("pan release did not sync range: %v vs %v", aPan, bPan)
+	}
+}

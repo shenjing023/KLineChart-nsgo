@@ -61,7 +61,7 @@ func (c *Chart) makeHover() hoverHit {
 	}
 	// Subscribe to every state change that can change the target or geometry.
 	c.drawing.revision.Get()
-	if c.boxZoomActive.Get() || c.measure.active.Get() || c.slide.Get() != nil {
+	if c.pressing.Get() || c.boxZoomActive.Get() || c.measure.active.Get() || c.slide.Get() != nil {
 		return hoverHit{}
 	}
 	if c.boxZoomArmed || c.measure.armed || c.drawing.tool != "" || c.drawing.drag != nil {
@@ -127,8 +127,16 @@ func (c *Chart) drawHover(d *core.Drawing, _ core.Size) {
 			} else {
 				bw = max(28.0, estimateTextWidth(c.textAnnotationLabel(item, scale))+20)
 			}
-			roundedPanel(d, anchor.X-bw/2, anchor.Y-bh/2, bw, bh, c.theme.Tooltip, ink, 1, 1)
-			drawHandle(anchor)
+			bx, by := anchor.X-bw/2, anchor.Y-bh/2
+			// Outline only: the hover layer sits above drawings, so a fill
+			// would hide the annotation text. Corner handles avoid the body.
+			d.SetStrokeColor(ink).SetLineWidth(1.5)
+			d.BeginPath()
+			d.RoundRect(float32(bx), float32(by), float32(bw), float32(bh), float32(cornerRadius(bw, bh)))
+			d.Stroke()
+			for _, corner := range [4]PlotPoint{{bx, by}, {bx + bw, by}, {bx, by + bh}, {bx + bw, by + bh}} {
+				drawHandle(corner)
+			}
 		case ParallelChannel:
 			ch, ok := c.drawingChannel(f, item)
 			if !ok {
