@@ -146,6 +146,9 @@ func (c *Chart) paneScales(g chartcore.Geometry, r Range) (chartcore.PriceScale,
 		}
 		if cur, ok := raw[PricePane]; ok {
 			base = chartcore.PriceScale{Low: min(cur.Low, base.Low), High: max(cur.High, base.High)}
+			// Main-pane indicators are drawn on the effective price axis, so the
+			// raw extrema must not participate in tail and slab comparisons.
+			delete(raw, PricePane)
 		}
 		for _, p := range c.panes {
 			if cur, ok := raw[p.ID]; ok {

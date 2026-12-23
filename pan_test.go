@@ -178,3 +178,119 @@ func TestScaleReuseStillContainsVisibleData(t *testing.T) {
 		}
 	}
 }
+
+func TestPanSlabReusesEffectivePriceRange(t *testing.T) {
+	build := func(closeAt func(i int) float64) []Bar {
+		bars := make([]Bar, 1000)
+		for i := range bars {
+			bars[i] = Bar{Timestamp: int64(i) * 60_000, Open: 150, High: 200, Low: 100, Close: closeAt(i), Volume: 1000}
+		}
+		return bars
+	}
+
+	t.Run("raw extreme within strip range", func(t *testing.T) {
+		bars := build(func(i int) float64 {
+			if i == 730 {
+				return 190
+			}
+			return 150
+		})
+		app, c := withChart(t, bars)
+		var first *panSlab
+		app.Post(func() {
+			if err := c.RegisterIndicator("MA1", mustDef(NewMA(1))); err != nil {
+				t.Error(err)
+			}
+			if err := c.AddIndicator("MA1", "MA1", PricePane); err != nil {
+				t.Error(err)
+			}
+			c.ZoomAt(250, 1)
+			c.pointerPan(-10)
+			first = c.slide.Get()
+			if first == nil {
+				t.Fatal("first pan did not build a retained strip")
+			}
+			c.pointerPan(-10)
+			if c.slide.Get() != first {
+				t.Error("raw indicator extrema inside the effective price range rebuilt the strip")
+			}
+			c.finishPan()
+			if c.slide.Get() != nil {
+				t.Error("finishPan did not release the retained strip")
+			}
+			g := c.geometry(c.bounds)
+			fresh, _, _ := c.paneScales(g, g.Time.Visible())
+			if f := c.displayFrame(); f.price != fresh {
+				t.Errorf("released frame did not recompute from the visible range: %+v vs %+v", f.price, fresh)
+			}
+			if first != nil && (first.price.Low > 92.001 || first.price.High < 207.999) {
+				t.Errorf("strip range drifted from the effective price axis: %+v", first.price)
+			}
+		})
+		app.Settle()
+	})
+
+	t.Run("indicator breaks price axis", func(t *testing.T) {
+		bars := build(func(i int) float64 {
+			if i == 730 {
+				return 190
+			}
+			return 150
+		})
+		app, c := withChart(t, bars)
+		app.Post(func() {
+			def := IndicatorDefinition{
+				Name:     "Breakout",
+				Lookback: 1,
+				Plots:    []IndicatorPlot{{Name: "B", Kind: PlotLine, Color: core.RGBA(0xffffff, 1)}},
+				Calculate: func(in IndicatorInput, values, _ []float64) {
+					v := in.Current().Close
+					if v > 180 {
+						v = 400
+					}
+					values[0] = v
+				},
+			}
+			if err := c.RegisterIndicator("BREAK", def); err != nil {
+				t.Error(err)
+			}
+			if err := c.AddIndicator("BREAK", "BREAK", PricePane); err != nil {
+				t.Error(err)
+			}
+			c.ZoomAt(250, 1)
+			c.pointerPan(-10)
+			base := c.slide.Get()
+			if base == nil {
+				t.Fatal("first pan did not build a retained strip")
+			}
+			if base.price.High > 208.001 || base.price.Low < 91.999 {
+				t.Fatalf("unexpected base strip range: %+v", base.price)
+			}
+			c.pointerPan(-10)
+			expanded := c.slide.Get()
+			if expanded == nil || expanded == base {
+				t.Fatal("indicator crossing the price axis did not expand the strip")
+			}
+			if expanded.price.High < 400 || expanded.price.Low > 100 {
+				t.Fatalf("strip did not expand to the indicator range: %+v", expanded.price)
+			}
+			c.pointerPan(1)
+			if c.slide.Get() != expanded {
+				t.Error("strip was not reused after the indicator left the viewport")
+			}
+			c.finishPan()
+			if c.slide.Get() != nil {
+				t.Error("finishPan did not release the retained strip")
+			}
+			g := c.geometry(c.bounds)
+			fresh, _, _ := c.paneScales(g, g.Time.Visible())
+			if f := c.displayFrame(); f.price != fresh {
+				t.Errorf("released frame did not recompute from the visible range: %+v vs %+v", f.price, fresh)
+			}
+			if f := c.displayFrame(); f.price.High > 208.001 {
+				t.Errorf("released price axis retained the expanded range: %+v", f.price)
+			}
+		})
+		app.Settle()
+	})
+}

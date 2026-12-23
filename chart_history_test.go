@@ -2,10 +2,12 @@ package klinechart
 
 import (
 	"errors"
+	"maps"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
 )
 
 // Feed the mounted chart through its public interface, using timestamps to
@@ -165,4 +167,318 @@ func TestStableLastBarRepaintsOnlyTailAndSelectedTooltip(t *testing.T) {
 	if now := app.Find("id:klinechart-plot").Drawing; now == base {
 		t.Fatal("a new high failed to refresh the whole chart scale")
 	}
+}
+
+type effectiveFrameSnapshot struct {
+	price  chartcore.PriceScale
+	volume float64
+	scales map[PaneID]chartcore.PriceScale
+}
+
+func (s effectiveFrameSnapshot) equal(other effectiveFrameSnapshot) bool {
+	return s.price == other.price && s.volume == other.volume && maps.Equal(s.scales, other.scales)
+}
+
+func snapshotEffectiveFrame(t *testing.T, app *nsgotest.App, c *Chart) effectiveFrameSnapshot {
+	t.Helper()
+	var snap effectiveFrameSnapshot
+	app.Post(func() {
+		f := c.displayFrame()
+		snap = effectiveFrameSnapshot{price: f.price, volume: f.volume, scales: maps.Clone(f.scales)}
+	})
+	app.Settle()
+	return snap
+}
+
+type tailCase struct {
+	app     *nsgotest.App
+	chart   *Chart
+	current Bar
+}
+
+func newTailCase(t *testing.T, setup func(*Chart) error) *tailCase {
+	t.Helper()
+	data := historyBars(150)
+	app, c := withChart(t, data)
+	if setup != nil {
+		var err error
+		app.Post(func() { err = setup(c) })
+		app.Settle()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &tailCase{app: app, chart: c, current: data[len(data)-1]}
+}
+
+func (tc *tailCase) hoverLatest(t *testing.T) {
+	t.Helper()
+	var p PlotPoint
+	tc.app.Post(func() {
+		p, _ = tc.chart.DataToScreen(DataPoint{Pane: PricePane, Timestamp: tc.current.Timestamp, Value: tc.current.Close})
+	})
+	tc.app.Settle()
+	tc.app.HoverAt("id:klinechart", core.Point{X: core.Points(p.X), Y: core.Points(p.Y)})
+}
+
+func (tc *tailCase) update(t *testing.T, mutate func(*Bar)) {
+	t.Helper()
+	var err error
+	tc.app.Post(func() {
+		mutate(&tc.current)
+		err = tc.chart.UpdateBar(tc.current)
+	})
+	tc.app.Settle()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertSameRangeTailUpdate(t *testing.T, tc *tailCase) {
+	t.Helper()
+	tc.hoverLatest(t)
+	plot := tc.app.Find("id:klinechart-plot").Drawing
+	tail := tc.app.Find("id:klinechart-tail").Drawing
+	tip := tc.app.Find("id:klinechart-cursor").Drawing
+	if plot == nil || tail == nil || tip == nil {
+		t.Fatal("expected plot, tail, and cursor recordings after mounting")
+	}
+	before := snapshotEffectiveFrame(t, tc.app, tc.chart)
+	tc.update(t, func(b *Bar) { b.Close = 150.4 })
+	if got := tc.app.Find("id:klinechart-plot").Drawing; got != plot {
+		t.Fatal("same-range close update re-recorded the base plot")
+	}
+	if got := tc.app.Find("id:klinechart-tail").Drawing; got == tail {
+		t.Fatal("same-range close update did not record the tail")
+	}
+	if got := tc.app.Find("id:klinechart-cursor").Drawing; got == tip {
+		t.Fatal("selected latest candle tooltip did not refresh")
+	}
+	if after := snapshotEffectiveFrame(t, tc.app, tc.chart); !after.equal(before) {
+		t.Fatalf("same-range update changed effective scales: %+v → %+v", before, after)
+	}
+}
+
+func TestTailUpdateUsesEffectivePaneScales(t *testing.T) {
+	t.Run("no indicator", func(t *testing.T) {
+		tc := newTailCase(t, nil)
+		assertSameRangeTailUpdate(t, tc)
+		before := snapshotEffectiveFrame(t, tc.app, tc.chart)
+		plot := tc.app.Find("id:klinechart-plot").Drawing
+		tc.update(t, func(b *Bar) { b.High += 100 })
+		if got := tc.app.Find("id:klinechart-plot").Drawing; got == plot {
+			t.Fatal("expanded high did not re-record the base plot")
+		}
+		if after := snapshotEffectiveFrame(t, tc.app, tc.chart); after.price.High <= before.price.High {
+			t.Fatalf("expanded high did not widen the price axis: %+v", after.price)
+		}
+	})
+
+	t.Run("main MA(1)", func(t *testing.T) {
+		tc := newTailCase(t, func(c *Chart) error {
+			if err := c.RegisterIndicator("MA1", mustDef(NewMA(1))); err != nil {
+				return err
+			}
+			return c.AddIndicator("MA1", "MA1", PricePane)
+		})
+		assertSameRangeTailUpdate(t, tc)
+		before := snapshotEffectiveFrame(t, tc.app, tc.chart)
+		plot := tc.app.Find("id:klinechart-plot").Drawing
+		tc.update(t, func(b *Bar) { b.High += 100 })
+		if got := tc.app.Find("id:klinechart-plot").Drawing; got == plot {
+			t.Fatal("expanded high did not re-record the base plot with a main indicator")
+		}
+		if after := snapshotEffectiveFrame(t, tc.app, tc.chart); after.price.High <= before.price.High {
+			t.Fatalf("main indicator update did not widen the price axis: %+v", after.price)
+		}
+	})
+
+	t.Run("main indicator crosses auto axis", func(t *testing.T) {
+		tc := newTailCase(t, func(c *Chart) error {
+			def := IndicatorDefinition{
+				Name:     "Spike",
+				Lookback: 1,
+				Plots:    []IndicatorPlot{{Name: "S", Kind: PlotLine, Color: core.RGBA(0xffffff, 1)}},
+				Calculate: func(in IndicatorInput, values, _ []float64) {
+					v := in.Current().Close
+					if v > 150.2 {
+						v = 10_000
+					}
+					values[0] = v
+				},
+			}
+			if err := c.RegisterIndicator("SPIKE", def); err != nil {
+				return err
+			}
+			return c.AddIndicator("SPIKE", "SPIKE", PricePane)
+		})
+		before := snapshotEffectiveFrame(t, tc.app, tc.chart)
+		plot := tc.app.Find("id:klinechart-plot").Drawing
+		tc.update(t, func(b *Bar) { b.Close = 150.4 })
+		if got := tc.app.Find("id:klinechart-plot").Drawing; got == plot {
+			t.Fatal("main indicator crossing the auto axis did not re-record the base plot")
+		}
+		if after := snapshotEffectiveFrame(t, tc.app, tc.chart); after.price.High < 10_000 {
+			t.Fatalf("main indicator value did not widen the price axis: %+v", after.price)
+		} else if after.price == before.price {
+			t.Fatal("price axis did not change when the main indicator exceeded it")
+		}
+	})
+
+	t.Run("MACD sub-pane scale change", func(t *testing.T) {
+		tc := newTailCase(t, func(c *Chart) error {
+			if err := c.AddPane(PaneOptions{ID: "macd", Label: "MACD"}); err != nil {
+				return err
+			}
+			return c.AddIndicator("MACD", "MACD", "macd")
+		})
+		tc.hoverLatest(t)
+		plot := tc.app.Find("id:klinechart-plot").Drawing
+		tail := tc.app.Find("id:klinechart-tail").Drawing
+		before := snapshotEffectiveFrame(t, tc.app, tc.chart)
+		tc.update(t, func(b *Bar) { b.Close = 150.4 })
+		if got := tc.app.Find("id:klinechart-plot").Drawing; got == plot {
+			t.Fatal("MACD sub-pane range change did not re-record the base plot")
+		}
+		if got := tc.app.Find("id:klinechart-tail").Drawing; got == tail {
+			t.Fatal("MACD sub-pane range change did not record the tail")
+		}
+		after := snapshotEffectiveFrame(t, tc.app, tc.chart)
+		if before.scales["macd"] == after.scales["macd"] {
+			t.Fatalf("MACD sub-pane scale did not change: %+v", after.scales["macd"])
+		}
+	})
+
+	t.Run("collapsed sub-pane", func(t *testing.T) {
+		tc := newTailCase(t, func(c *Chart) error {
+			if err := c.AddPane(PaneOptions{ID: "macd", Label: "MACD"}); err != nil {
+				return err
+			}
+			if err := c.AddIndicator("MACD", "MACD", "macd"); err != nil {
+				return err
+			}
+			return c.SetPaneCollapsed("macd", true)
+		})
+		assertSameRangeTailUpdate(t, tc)
+		if scales := snapshotEffectiveFrame(t, tc.app, tc.chart).scales; len(scales) != 0 {
+			t.Fatalf("collapsed sub-pane scale still participates: %v", scales)
+		}
+	})
+
+	t.Run("maximized price pane", func(t *testing.T) {
+		tc := newTailCase(t, func(c *Chart) error {
+			if err := c.AddPane(PaneOptions{ID: "macd", Label: "MACD"}); err != nil {
+				return err
+			}
+			if err := c.AddIndicator("MACD", "MACD", "macd"); err != nil {
+				return err
+			}
+			return c.SetMaximizedPane(PricePane)
+		})
+		assertSameRangeTailUpdate(t, tc)
+		if scales := snapshotEffectiveFrame(t, tc.app, tc.chart).scales; len(scales) != 0 {
+			t.Fatalf("hidden sub-pane scale still participates: %v", scales)
+		}
+	})
+
+	t.Run("manual price axis", func(t *testing.T) {
+		tc := newTailCase(t, func(c *Chart) error {
+			if err := c.RegisterIndicator("MA1", mustDef(NewMA(1))); err != nil {
+				return err
+			}
+			if err := c.AddIndicator("MA1", "MA1", PricePane); err != nil {
+				return err
+			}
+			f := c.displayFrame()
+			g := f.geometry
+			x, y := g.Width+12, (g.PriceTop+g.PriceBottom)/2
+			c.dragAxis(core.PanEvent{Phase: core.GestureBegan, Position: core.Point{X: core.Points(x), Y: core.Points(y)}})
+			c.dragAxis(core.PanEvent{Phase: core.GestureChanged, Position: core.Point{X: core.Points(x), Y: core.Points(y + 40)}, Translation: core.Point{Y: core.Points(40)}})
+			c.dragAxis(core.PanEvent{Phase: core.GestureEnded, Position: core.Point{X: core.Points(x), Y: core.Points(y + 40)}, Translation: core.Point{Y: core.Points(40)}})
+			if c.PaneAutoScale(PricePane) {
+				return errors.New("price axis did not lock")
+			}
+			return nil
+		})
+		locked := snapshotEffectiveFrame(t, tc.app, tc.chart)
+		assertSameRangeTailUpdate(t, tc)
+		if after := snapshotEffectiveFrame(t, tc.app, tc.chart); after.price != locked.price {
+			t.Fatalf("manual price axis changed on update: %+v → %+v", locked.price, after.price)
+		}
+	})
+
+	t.Run("signed volume within range", func(t *testing.T) {
+		tc := newTailCase(t, func(c *Chart) error {
+			def := IndicatorDefinition{
+				Name:     "Signed Volume",
+				Lookback: 1,
+				Plots:    []IndicatorPlot{{Name: "S", Kind: PlotLine, Color: core.RGBA(0xffffff, 1)}},
+				Calculate: func(in IndicatorInput, values, _ []float64) {
+					values[0] = in.Current().Close - 100
+				},
+			}
+			if err := c.RegisterIndicator("SVOL", def); err != nil {
+				return err
+			}
+			return c.AddIndicator("SVOL", "SVOL", VolumePane)
+		})
+		assertSameRangeTailUpdate(t, tc)
+	})
+
+	t.Run("signed volume scale change", func(t *testing.T) {
+		tc := newTailCase(t, func(c *Chart) error {
+			def := IndicatorDefinition{
+				Name:     "Large Signed Volume",
+				Lookback: 1,
+				Plots:    []IndicatorPlot{{Name: "S", Kind: PlotLine, Color: core.RGBA(0xffffff, 1)}},
+				Calculate: func(in IndicatorInput, values, _ []float64) {
+					values[0] = (in.Current().Close - 100) * 1000
+				},
+			}
+			if err := c.RegisterIndicator("LSVOL", def); err != nil {
+				return err
+			}
+			return c.AddIndicator("LSVOL", "LSVOL", VolumePane)
+		})
+		tc.hoverLatest(t)
+		plot := tc.app.Find("id:klinechart-plot").Drawing
+		before := snapshotEffectiveFrame(t, tc.app, tc.chart)
+		if before.scales[VolumePane].Low >= 0 {
+			t.Fatalf("signed volume scale should cross zero: %+v", before.scales[VolumePane])
+		}
+		tc.update(t, func(b *Bar) { b.Close = 150.4 })
+		if got := tc.app.Find("id:klinechart-plot").Drawing; got == plot {
+			t.Fatal("signed volume scale change did not re-record the base plot")
+		}
+		after := snapshotEffectiveFrame(t, tc.app, tc.chart)
+		if after.scales[VolumePane] == before.scales[VolumePane] {
+			t.Fatalf("signed volume scale did not change: %+v", after.scales[VolumePane])
+		}
+	})
+
+	t.Run("offscreen latest update", func(t *testing.T) {
+		tc := newTailCase(t, func(c *Chart) error {
+			if err := c.RegisterIndicator("MA1", mustDef(NewMA(1))); err != nil {
+				return err
+			}
+			return c.AddIndicator("MA1", "MA1", PricePane)
+		})
+		var before Range
+		tc.app.Post(func() {
+			tc.chart.PanBars(-30)
+			before = tc.chart.VisibleRange()
+		})
+		tc.app.Settle()
+		plot := tc.app.Find("id:klinechart-plot").Drawing
+		tc.update(t, func(b *Bar) { b.Close = 150.4 })
+		if got := tc.app.Find("id:klinechart-plot").Drawing; got != plot {
+			t.Fatal("offscreen latest update re-recorded the base plot")
+		}
+		var after Range
+		tc.app.Post(func() { after = tc.chart.VisibleRange() })
+		tc.app.Settle()
+		if after != before {
+			t.Fatalf("history viewport anchor moved: %v → %v", before, after)
+		}
+	})
 }
