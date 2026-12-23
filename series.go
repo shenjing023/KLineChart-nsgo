@@ -92,8 +92,18 @@ func (c *Chart) SetPriceDecimals(decimals int) {
 // LightTheme returns a light palette with red up and green down.
 func LightTheme() Theme {
 	c := func(hex uint32) core.Color { return core.RGBA(hex, 1) }
-	return Theme{c(0xfcfdff), c(0xdde4ee), c(0x182536), c(0x52637b), c(0xb92f40), c(0x107f5e), c(0x5c6981), c(0x415775), c(0xe7edf7),
-		[3]core.Color{c(0x986000), c(0x0558b1), c(0x7932ab)}}
+	return Theme{
+		Background: c(0xfcfdff),
+		Grid:       c(0xdde4ee),
+		Text:       c(0x182536),
+		Muted:      c(0x52637b),
+		Rising:     c(0xb92f40),
+		Falling:    c(0x107f5e),
+		Unchanged:  c(0x5c6981),
+		Cursor:     c(0x415775),
+		Tooltip:    c(0xe7edf7),
+		Average:    [3]core.Color{c(0x986000), c(0x0558b1), c(0x7932ab)},
+	}
 }
 
 // ValidateData checks sorted, finite OHLCV rows without modifying a chart.

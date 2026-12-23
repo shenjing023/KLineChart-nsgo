@@ -45,4 +45,4 @@
    - 在 Chart 创建 owner 注册成员清理（而非 Add 的当前调用 owner）；子图销毁或源图解绑时清除该源遗留远程游标。最新粗周期需宿主声明右开结束边界，未知时不强行映射至旧交易段。
 2. **纯 Go 离屏导出（`export*.go`）**：
    - 保持零 CGO（使用 `golang.org/x/image/font/opentype`，支持 `.ttf`/`.otf` 及 `.ttc` `ParseCollection` 回退与内置点阵字体兜底）。
-   - 严格校验 `ExportOptions`（维度、倍率、16M 像素上限与非空 `io.Writer`），越界返回 `ErrExport`。
+   - 严格校验 `ExportOptions`（维度夹紧 `[136, 4096]`、倍率 `0` 与 `(0,1)` 回落 `1.0` 且拒绝负值/`>3`/非有限值、16M 像素上限与非空 `io.Writer`），越界返回 `ErrExport`。

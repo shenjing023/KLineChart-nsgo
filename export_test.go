@@ -298,6 +298,7 @@ func TestExportKeepsLiveTextHitBoundsAndReprojectsCursor(t *testing.T) {
 		dstAxis, dstScale, _ := dest.axis(VolumePane)
 		srcAxis, srcScale, _ := c.displayFrame().axis(VolumePane)
 		want := dstScale.Y(srcScale.ValueAt(f.y, srcAxis.Top, srcAxis.Bottom), dstAxis.Top, dstAxis.Bottom)
+		want = newPixelAlign(opts.PixelRatio, 0).strokeY(want)
 		var draw bool
 		for i := len(d.Ops) - 1; i > 0; i-- {
 			op := d.Ops[i]

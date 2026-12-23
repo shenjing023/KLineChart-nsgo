@@ -12,6 +12,35 @@ import (
 // overlays and the OHLCV cursor always refer to the original OHLCV data.
 type PriceStyle string
 
+const (
+	uiRadius      = 4.0
+	uiBorderWidth = 1.0
+)
+
+func cornerRadius(w, h float64) float64 { return min(uiRadius, min(w, h)/2) }
+
+// roundedPanel draws a filled and stroked rounded rectangle whose radius never
+// exceeds half of the shorter side.
+func roundedPanel(d *core.Drawing, x, y, w, h float64, fill, border core.Color, fillAlpha, borderWidth float64) {
+	if w <= 0 || h <= 0 {
+		return
+	}
+	r := float32(cornerRadius(w, h))
+	d.Save()
+	if fillAlpha != 1 {
+		d.SetAlpha(float32(fillAlpha))
+	}
+	d.SetFillColor(fill)
+	d.BeginPath()
+	d.RoundRect(float32(x), float32(y), float32(w), float32(h), r)
+	d.Fill()
+	d.Restore()
+	d.SetStrokeColor(border).SetLineWidth(float32(borderWidth))
+	d.BeginPath()
+	d.RoundRect(float32(x), float32(y), float32(w), float32(h), r)
+	d.Stroke()
+}
+
 // Price styles select the native price glyphs.
 const (
 	PriceCandles PriceStyle = "candle"
@@ -52,7 +81,7 @@ func (c *Chart) SetPriceStyle(s PriceStyle) error {
 
 // recordStyledPrice handles both global and clipped tail coordinates. A line
 // continues from the previous bar when the last bar lives on a separate tile.
-func (c *Chart) recordStyledPrice(d *core.Drawing, g chartcore.Geometry, r Range, body float64, py func(float64) float64, colors [3]core.Color, offset float64, connect bool) {
+func (c *Chart) recordStyledPrice(d *core.Drawing, g chartcore.Geometry, r Range, body float64, py func(float64) float64, colors [3]core.Color, offset float64, connect bool, px pixelAlign) {
 	if r.From >= r.To {
 		return
 	}
@@ -91,28 +120,33 @@ func (c *Chart) recordStyledPrice(d *core.Drawing, g chartcore.Geometry, r Range
 		return
 	}
 	for slot, ink := range colors {
-		d.SetStrokeColor(ink).SetLineWidth(1).BeginPath()
+		d.SetStrokeColor(ink).SetLineWidth(float32(px.width())).BeginPath()
 		for i := r.From; i < r.To; i++ {
 			b := c.data.Bar(i)
 			if paintFor(b) != candlePaint(slot) {
 				continue
 			}
 			xx := x(i)
-			hi, lo, op, cl := py(b.High), py(b.Low), py(b.Open), py(b.Close)
+			sx := px.strokeX(xx)
+			rawOp, rawCl := py(b.Open), py(b.Close)
+			hi, lo := px.strokeY(py(b.High)), px.strokeY(py(b.Low))
+			op, cl := px.strokeY(rawOp), px.strokeY(rawCl)
 			seg := func(x1, y1, x2, y2 float64) { d.MoveTo(float32(x1), float32(y1)).LineTo(float32(x2), float32(y2)) }
 			if c.priceStyle == PriceOHLC {
-				seg(xx, hi, xx, lo)
-				seg(xx-body/2, op, xx, op)
-				seg(xx, cl, xx+body/2, cl)
+				seg(sx, hi, sx, lo)
+				seg(xx-body/2, op, sx, op)
+				seg(sx, cl, xx+body/2, cl)
 				continue
 			}
 			top, bot := min(op, cl), max(op, cl)
-			seg(xx, hi, xx, top)
-			seg(xx, bot, xx, lo)
-			if bot-top < 1 {
+			seg(sx, hi, sx, top)
+			seg(sx, bot, sx, lo)
+			if math.Abs(rawCl-rawOp) < 1 {
 				seg(xx-body/2, top, xx+body/2, top)
 			} else {
-				d.Rect(float32(xx-body/2), float32(top), float32(body), float32(math.Max(1, bot-top)))
+				left, w := px.spanX(xx-body/2, body)
+				topEdge, h := px.spanY(rawOp, rawCl)
+				d.Rect(float32(left), float32(topEdge), float32(w), float32(h))
 			}
 		}
 		d.Stroke()

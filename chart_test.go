@@ -65,3 +65,21 @@ func TestChartHistoricalCenterSurvivesNativeLayoutResize(t *testing.T) {
 		t.Fatalf("resize moved the historical center: %g → %g", before, after)
 	}
 }
+
+func TestSetSameThemeKeepsRecordedPlot(t *testing.T) {
+	app, c := withChart(t, historyBars(80))
+	plot := app.Find("id:klinechart-plot").Drawing
+	app.Post(func() {
+		c.SetTheme(DarkTheme())
+		c.SetTheme(DarkTheme())
+	})
+	app.Settle()
+	if got := app.Find("id:klinechart-plot").Drawing; got != plot {
+		t.Fatal("setting an equal theme re-recorded the base plot")
+	}
+	app.Post(func() { c.SetTheme(LightTheme()) })
+	app.Settle()
+	if got := app.Find("id:klinechart-plot").Drawing; got == plot {
+		t.Fatal("a different theme did not re-record the base plot")
+	}
+}

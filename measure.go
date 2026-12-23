@@ -191,7 +191,7 @@ func (c *Chart) drawMeasure(d *core.Drawing, size core.Size) {
 			c.tailRevision.Get()
 		}
 	}
-	c.paintMeasure(d, c.coordinateFrameFor(size), true)
+	c.paintMeasure(d, c.coordinateFrameFor(size), true, newPixelAlign(c.pixelRatio(), 0))
 }
 
 func (c *Chart) previewMeasure(p PlotPoint) bool {
@@ -340,7 +340,7 @@ func formatMeasureDuration(ms int64) string {
 	return fmt.Sprintf("%dd", days)
 }
 
-func (c *Chart) paintMeasure(d *core.Drawing, f coordinateFrame, cacheHistory bool) {
+func (c *Chart) paintMeasure(d *core.Drawing, f coordinateFrame, cacheHistory bool, px pixelAlign) {
 	m := &c.measure
 	if m.start == nil {
 		return
@@ -384,19 +384,25 @@ func (c *Chart) paintMeasure(d *core.Drawing, f coordinateFrame, cacheHistory bo
 	bottom := min(axis.Bottom, max(p1.Y, p2.Y))
 
 	if right > left && bottom > top {
+		fl, fr := px.edgeX(left), px.edgeX(right)
+		ft, fb := px.edgeY(top), px.edgeY(bottom)
 		d.SetAlpha(0.14).SetFillColor(accent)
-		fill(d, left, top, right-left, bottom-top)
-		d.SetAlpha(1).SetStrokeColor(accent).SetLineWidth(1)
+		if fr > fl && fb > ft {
+			fill(d, fl, ft, fr-fl, fb-ft)
+		}
+		sl, sr := px.strokeX(left), px.strokeX(right)
+		st, sb := px.strokeY(top), px.strokeY(bottom)
+		d.SetAlpha(1).SetStrokeColor(accent).SetLineWidth(float32(px.width()))
 		d.BeginPath()
-		d.Rect(float32(left), float32(top), float32(right-left), float32(bottom-top))
+		d.Rect(float32(sl), float32(st), float32(max(0, sr-sl)), float32(max(0, sb-st)))
 		d.Stroke()
 
 		// Dashed center crosshair guides inside the measured region.
-		midX := (left + right) / 2
-		midY := (top + bottom) / 2
-		d.SetStrokeColor(accent).SetLineWidth(1).SetLineDash(4, 3)
-		line(d, left, midY, right, midY)
-		line(d, midX, top, midX, bottom)
+		midX := px.strokeX((left + right) / 2)
+		midY := px.strokeY((top + bottom) / 2)
+		d.SetStrokeColor(accent).SetLineWidth(float32(px.width())).SetLineDash(4, 3)
+		line(d, sl, midY, sr, midY)
+		line(d, midX, st, midX, sb)
 		d.SetLineDash()
 	}
 
@@ -454,11 +460,7 @@ func (c *Chart) paintMeasure(d *core.Drawing, f coordinateFrame, cacheHistory bo
 	}
 	cardY = max(axis.Top+4, min(axis.Bottom-cardH-4, cardY))
 
-	d.SetFillColor(c.theme.Tooltip)
-	fill(d, cardX, cardY, cardW, cardH)
-	d.SetStrokeColor(accent).SetLineWidth(1).BeginPath()
-	d.Rect(float32(cardX), float32(cardY), float32(cardW), float32(cardH))
-	d.Stroke()
+	roundedPanel(d, cardX, cardY, cardW, cardH, c.theme.Tooltip, accent, 1, px.width())
 
 	d.SetTextAlign(core.TextAlignStart).SetTextBaseline(core.BaselineMiddle)
 	for i, s := range lines {

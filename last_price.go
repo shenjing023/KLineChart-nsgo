@@ -84,17 +84,19 @@ func (c *Chart) lastPriceLayer(id string) core.Node {
 		StyleFunc: func() core.Style {
 			f := geom.Get()
 			height := core.Points(0)
+			y := f.y
 			if f.width > 0 {
 				height = strip
+				y = newPixelAlign(c.pixelRatio(), 0).strokeY(f.y)
 			}
 			return core.Style{PointerEvents: core.PointerEventsNone, Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0),
 				Width: core.Pt(core.Points(f.width)), Height: core.Pt(height),
-				Transform: core.Transform{TranslateY: core.Points(f.y - strip/2)}}
+				Transform: core.Transform{TranslateY: core.Points(y - strip/2)}}
 		},
 		Draw: func(d *core.Drawing, _ core.Size) {
 			f := ink.Get()
 			if f.width > 0 {
-				d.SetLineWidth(1).SetStrokeColor(f.color).SetLineDash(4, 3)
+				d.SetLineWidth(float32(newPixelAlign(c.pixelRatio(), 0).width())).SetStrokeColor(f.color).SetLineDash(4, 3)
 				line(d, 0, strip/2, f.width, strip/2)
 			}
 		},

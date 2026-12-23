@@ -161,8 +161,10 @@ func (c *Chart) recordExport(d *core.Drawing, w, h int, opts ExportOptions) {
 	r := g.Time.Visible()
 
 	// 1. Base plot (background, grid, axes, time axis, candles/area, MA, VWAP, volume, indicators).
+	_, _, ratio, _ := c.resolveExportParams(opts)
+	px := newPixelAlign(ratio, 0)
 	p, vol, scales := c.paneScales(g, r)
-	c.recordBaseFrame(d, size, g, r, p, vol, scales, false, nil)
+	c.recordBaseFrame(d, size, g, r, p, vol, scales, px, false, nil)
 	if r.To == r.From {
 		return
 	}
@@ -176,6 +178,7 @@ func (c *Chart) recordExport(d *core.Drawing, w, h int, opts ExportOptions) {
 			if ok {
 				y := scale.Y(bar.Close, axis.Top, axis.Bottom)
 				if chartcore.Finite(y) && y >= axis.Top && y <= axis.Bottom {
+					y = px.strokeY(y)
 					ink := c.theme.Unchanged
 					if n > 1 {
 						prior := c.data.Bar(n - 2).Close
@@ -186,7 +189,7 @@ func (c *Chart) recordExport(d *core.Drawing, w, h int, opts ExportOptions) {
 						}
 					}
 					d.Save()
-					d.SetLineWidth(1).SetStrokeColor(ink).SetLineDash(4, 3)
+					d.SetLineWidth(float32(px.width())).SetStrokeColor(ink).SetLineDash(4, 3)
 					line(d, 0, y, g.Width, y)
 					d.Restore()
 					bw := float64(w) - g.Width - 2
@@ -200,6 +203,7 @@ func (c *Chart) recordExport(d *core.Drawing, w, h int, opts ExportOptions) {
 							height: bh,
 							fg:     c.theme.Background,
 							bg:     ink,
+							border: c.theme.Grid,
 						})
 						d.Restore()
 					}
@@ -211,7 +215,7 @@ func (c *Chart) recordExport(d *core.Drawing, w, h int, opts ExportOptions) {
 	// 3. Drawings & measure ruler.
 	if !opts.HideDrawings {
 		c.paintDrawingsWithHitCache(d, frame, false)
-		c.paintMeasure(d, frame, false)
+		c.paintMeasure(d, frame, false, px)
 	}
 
 	// 4. Bar markers.
@@ -244,8 +248,9 @@ func (c *Chart) recordExport(d *core.Drawing, w, h int, opts ExportOptions) {
 		if f.shown && f.index >= 0 && f.index < c.data.Len() {
 			cx := g.Time.Center(f.index)
 			if cx >= 0 && cx <= g.Width {
+				cx = px.strokeX(cx)
 				d.Save()
-				d.SetLineWidth(1).SetStrokeColor(c.theme.Cursor).SetLineDash(4, 4)
+				d.SetLineWidth(float32(px.width())).SetStrokeColor(c.theme.Cursor).SetLineDash(4, 4)
 				line(d, cx, g.Top(), cx, g.Bottom())
 				if !f.remote {
 					// A live Y is a point in the source pane, not the export.
@@ -257,6 +262,7 @@ func (c *Chart) recordExport(d *core.Drawing, w, h int, opts ExportOptions) {
 						value := srcScale.ValueAt(f.y, srcAxis.Top, srcAxis.Bottom)
 						y := dstScale.Y(value, dstAxis.Top, dstAxis.Bottom)
 						if chartcore.Finite(value) && chartcore.Finite(y) && y >= dstAxis.Top && y <= dstAxis.Bottom {
+							y = px.strokeY(y)
 							line(d, 0, y, g.Width, y)
 						}
 					}

@@ -126,7 +126,7 @@ Series、绘图 ID、形状和时间戳/值/窗格 ID。不持久化像素、数
 - **价格坐标模式**：`SetPriceScaleMode(ScaleLinear | ScaleLog | ScalePercent)` / `PriceScaleMode()` 切换主图纵轴映射，不修改已存储的 OHLCV 或画线 JSON 原始价格。可见区含 `<= 0` 价格时对数模式自动安全回退线性；百分比模式以可见区首根收盘价为 `0%` 基准（拖动条带期间锁定基准防重建，松手刷新）。
 - **右侧 Y 轴手势缩放与复位**：拖拽任意窗格右轴区域可独立拉伸/压缩该窗格纵轴（成交量固定底边 `0`）；双击右轴（`<= 350 ms`、`<= 6 pt`）或调用 `ResetPaneScale(pane)` / `ResetAllPaneScales()` 恢复自动贴合，`PaneAutoScale(pane)` 查询状态。
 - **多窗格拖拽调高、折叠与最大化**：拖拽相邻窗格间隙可等和调整两者权重并受最小高度保护；提供 `PaneWeight` / `SetPaneWeight`、`PaneCollapsed` / `SetPaneCollapsed`（主图不可折叠）及 `MaximizedPane` / `SetMaximizedPane`（传 `""` 恢复），折叠或最大化期间保留全部指标缓存与画线。
-- **分时面积图、惰性均价线与框选放大**：`SetPriceStyle(PriceArea)` 启用分时面积图；`SetAveragePriceLineVisible(true)` 按当前时区自然日惰性计算分时 VWAP（关闭时释放缓冲、零分配）；`BeginBoxZoom()` / `CancelBoxZoom()` / `BoxZoomActive()` 或 `Shift + 拖动` 支持框选区间放大；`SetWheelZoomSensitivity(factor)` 调整滚轮灵敏度（默认 `1.0`，范围 `[0.25, 4.0]`）。
+- **分时面积图、惰性均价线与框选放大**：`SetPriceStyle(PriceArea)` 启用分时面积图；`SetAveragePriceLineVisible(true)` 按当前时区自然日惰性计算分时 VWAP（切换时区会重置自然日边界与缓存，关闭时释放缓冲、零分配）；`BeginBoxZoom()` / `CancelBoxZoom()` / `BoxZoomActive()` 或 `Shift + 拖动` 支持框选区间放大；`SetWheelZoomSensitivity(factor)` 调整滚轮灵敏度（默认 `1.0`，范围 `[0.25, 4.0]`）。
 
 ## v0.4 参数化指标、成交量增强与 K 线标记
 
@@ -147,5 +147,5 @@ Series、绘图 ID、形状和时间戳/值/窗格 ID。不持久化像素、数
 
 - **信息框三态切换**：`SetTooltipMode(TooltipFloating | TooltipFixed | TooltipHidden)` / `TooltipMode()`（非法模式返回 `ErrTooltipMode`）。`TooltipFloating` 保持默认随光标 5 行提示框；`TooltipFixed` 通过 `core.Dynamic` 按需在主图顶部 `y=4, h=16 pt` 渲染单行 OHLCV + 涨跌幅信息条（离开图表自动回落最新一根，与 `PaneLegendsVisible(true)` 自动避让）；`TooltipHidden` 隐藏内置 OHLCV 框并收紧浮动指标读数位置。
 - **多图表联动（`SyncGroup`）**：`NewSyncGroup(SyncOptions{Crosshair, TimeRange})` 创建同线程联动控制器，`Add(c)` / `Remove(c)` / `Charts()` 管理最多 8 个独立图表（重复或跨组加入返回 `ErrSync`），并在图表 `Scope` 卸载时自动解绑。十字光标广播携带 `[ts, nextTS)` 以支持日线 `00:00` ↔ 分钟线 `09:30` 跨周期对齐；最新粗周期可以调用 `c.SetSyncLatestBarEnd(unixMillis)` 声明当前末根的右开区间上界（0 清除，追加新数据柱或替换历史会使其失效）；无可信边界时不向前一交易段错配。远程态仅绘制竖线、底部时间浮标、动态图例与 `TooltipFixed`，不触发目标图底图重录。`Chart.Crosshair()` 仍仅反映本地悬停，源端远程同步时间戳通过 `SyncedTimestamp() (int64, bool)` 查询（不保证目标存在可见匹配）。在 `core.Dynamic` 中动态挂载联动副图时，需用 `core.Untracked(sc, ...)` 包裹初始化配置。
-- **纯 Go 离屏快照导出**：`ExportImage(opts ExportOptions) (*image.RGBA, error)` 与 `ExportPNG(w io.Writer, opts ExportOptions) error` 使用纯 Go 零 CGO 光栅器按独立 `Viewport` 副本离屏渲染完整图层（支持未挂载图表、对数/百分比轴、分时面积与高 DPI `PixelRatio ∈ [1.0, 3.0]`，物理像素上限 `16,000,000`，非法参数返回 `ErrExport`），不修改图表任何运行状态。
+- **纯 Go 离屏快照导出**：`ExportImage(opts ExportOptions) (*image.RGBA, error)` 与 `ExportPNG(w io.Writer, opts ExportOptions) error` 使用纯 Go 零 CGO 光栅器按独立 `Viewport` 副本离屏渲染完整图层（支持未挂载图表、对数/百分比轴、分时面积与高 DPI `PixelRatio`（`0` 与 `(0,1)` 回落 `1.0`，负值或 `>3` 或非有限值返回 `ErrExport`；物理像素上限 `16,000,000`，逻辑边长夹紧 `[136, 4096]`）），不修改图表任何运行状态。
 - **独立模块回归与 API 稳定性**：仓内提供独立 Go Module `examples/external-host`（仅依赖公开包）验证外部宿主集成路径，完整公开 API 与 `v1.0.0` 冻结清单见 [API 稳定性审计](API-STABILITY.md)。

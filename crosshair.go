@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
@@ -222,9 +223,10 @@ func (c *Chart) cursorLayer(id string, part cursorPart) core.Node {
 				return s
 			}
 			var x, y, w, h float64
+			px := newPixelAlign(c.pixelRatio(), 0)
 			switch part {
 			case cursorVertical:
-				x, y, w, h = f.x-thickness/2, f.top, thickness, f.bottom-f.top
+				x, y, w, h = px.strokeX(f.x)-thickness/2, f.top, thickness, f.bottom-f.top
 			case cursorHorizontal:
 				if f.remote {
 					s.Opacity = core.Alpha(0)
@@ -232,7 +234,7 @@ func (c *Chart) cursorLayer(id string, part cursorPart) core.Node {
 					s.Height = core.Pt(0)
 					return s
 				}
-				x, y, w, h = 0, f.y-thickness/2, f.plotWidth, thickness
+				x, y, w, h = 0, px.strokeY(f.y)-thickness/2, f.plotWidth, thickness
 			case cursorTooltip:
 				if f.remote || !f.content.shown || f.content.width <= 0 || f.content.height <= 0 {
 					s.Opacity = core.Alpha(0)
@@ -269,7 +271,7 @@ func (c *Chart) cursorLayer(id string, part cursorPart) core.Node {
 			default:
 				// The crosshair lines share the stroke below.
 			}
-			d.SetLineWidth(1).SetStrokeColor(c.cursorInk.Get()).SetLineDash(4, 4)
+			d.SetLineWidth(float32(newPixelAlign(c.pixelRatio(), 0).width())).SetStrokeColor(c.cursorInk.Get()).SetLineDash(4, 4)
 			if part == cursorVertical {
 				line(d, w/2, 0, w/2, h)
 			} else {
@@ -284,8 +286,7 @@ func (c *Chart) drawCursorTooltip(d *core.Drawing) {
 		return
 	}
 	c.appearance.Get()
-	d.SetFillColor(c.theme.Tooltip)
-	fill(d, 0, 0, v.width, v.height)
+	roundedPanel(d, 0, 0, v.width, v.height, c.theme.Tooltip, c.theme.Grid, 1, 1)
 	d.SetTextBaseline(core.BaselineMiddle).SetTextAlign(core.TextAlignStart).SetFillColor(c.theme.Text)
 	clip(d, 6, 2, v.width-12, v.height-4)
 	b := v.bar
@@ -317,8 +318,7 @@ func (c *Chart) drawCursorReadout(d *core.Drawing) {
 		return
 	}
 	c.appearance.Get()
-	d.SetFillColor(c.theme.Tooltip)
-	fill(d, 0, 0, r.width, r.height)
+	roundedPanel(d, 0, 0, r.width, r.height, c.theme.Tooltip, c.theme.Grid, 1, 1)
 	d.SetTextBaseline(core.BaselineMiddle).SetFillColor(c.theme.Text)
 	clip(d, 6, 2, r.width-12, r.height-4)
 	for i := 0; i < r.count; i++ {
@@ -363,6 +363,7 @@ type fixedTooltipPaint struct {
 	hasPriorChange bool
 	changeDir      int8
 	bg             core.Color
+	border         core.Color
 	text           core.Color
 	rising         core.Color
 	falling        core.Color
@@ -408,6 +409,7 @@ func (c *Chart) makeFixedTooltip(g chartcore.Geometry) fixedTooltipPaint {
 		hasPriorChange: hasChange,
 		changeDir:      dir,
 		bg:             t.Background,
+		border:         t.Grid,
 		text:           t.Text,
 		rising:         t.Rising,
 		falling:        t.Falling,
@@ -489,6 +491,13 @@ func (c *Chart) drawFixedTooltip(d *core.Drawing, p fixedTooltipPaint) {
 
 	clip(d, 0, 0, p.width, p.height)
 	d.SetTextAlign(core.TextAlignStart).SetTextBaseline(core.BaselineMiddle)
+	decimals := strings.Repeat("0", c.precision)
+	if c.precision > 0 {
+		decimals = "." + decimals
+	}
+	priceReserve := float64(d.MeasureText("O -0000"+decimals, smallFont))
+	volumeReserve := float64(d.MeasureText("VOL 999.9T", smallFont))
+	changeReserve := float64(d.MeasureText("-00000.00%", smallFont))
 	var xs [len(tokens)]float64
 	drawn := 0
 	ellipsis := false
@@ -496,6 +505,14 @@ func (c *Chart) drawFixedTooltip(d *core.Drawing, p fixedTooltipPaint) {
 	endX := x
 	for i, seg := range tokens {
 		w := float64(d.MeasureText(seg.text, smallFont))
+		switch i {
+		case 1, 2, 3, 4:
+			w = max(w, priceReserve)
+		case 5:
+			w = max(w, volumeReserve)
+		case 6:
+			w = max(w, changeReserve)
+		}
 		if x+w+6 > p.width {
 			if i == 0 && p.width > 28 {
 				xs[0] = x
@@ -513,9 +530,7 @@ func (c *Chart) drawFixedTooltip(d *core.Drawing, p fixedTooltipPaint) {
 		x += w + 10
 	}
 	if drawn > 0 || ellipsis {
-		d.Save().SetFillColor(p.bg).SetAlpha(.85)
-		fill(d, 4, 0, min(p.width-4, endX-4), p.height)
-		d.Restore()
+		roundedPanel(d, 4, 0, min(p.width-4, endX-4), p.height, p.bg, p.border, .85, 1)
 		midY := p.height / 2
 		for i := 0; i < drawn; i++ {
 			d.SetFillColor(tokens[i].ink)

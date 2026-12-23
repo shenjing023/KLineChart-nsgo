@@ -511,21 +511,15 @@ func (c *Chart) paintDrawingsWithHitCache(d *core.Drawing, f coordinateFrame, up
 				return
 			}
 			clip(d, 0, axis.Top, f.geometry.Width, axis.Bottom-axis.Top)
+			fillColor, fillAlpha := c.theme.Tooltip, 1.0
 			if item.Style != nil && item.Style.FillColor != 0 {
-				d.SetAlpha(float32(drawingFillAlpha(item.Style, 0.85))).SetFillColor(item.Style.FillColor)
-			} else {
-				d.SetFillColor(c.theme.Tooltip)
+				fillColor = item.Style.FillColor
+				fillAlpha = drawingFillAlpha(item.Style, 0.85)
 			}
-			d.BeginPath()
-			d.RoundRect(float32(bx), float32(by), float32(bw), float32(bh), 4)
-			d.Fill()
-			d.SetAlpha(1).SetStrokeColor(strokeColor).SetLineWidth(float32(lineW))
 			if dashed {
 				d.SetLineDash(5, 3)
 			}
-			d.BeginPath()
-			d.RoundRect(float32(bx), float32(by), float32(bw), float32(bh), 4)
-			d.Stroke()
+			roundedPanel(d, bx, by, bw, bh, fillColor, strokeColor, fillAlpha, lineW)
 			d.SetLineDash()
 			textColor := c.theme.Text
 			if item.Style != nil && item.Style.Color != 0 {

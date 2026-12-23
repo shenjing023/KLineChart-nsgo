@@ -22,6 +22,7 @@ type badgePaint struct {
 	label         string
 	width, height float64
 	fg, bg        core.Color
+	border        core.Color
 }
 
 func (c *Chart) normalDisplayFrame(size core.Size) coordinateFrame {
@@ -81,7 +82,7 @@ func (c *Chart) rightBadge(width float64, axis chartcore.PaneBounds, y float64, 
 	if w < 12 || h < 10 || !chartcore.Finite(y) {
 		return displayBadge{}
 	}
-	return displayBadge{width + 1, min(axis.Bottom-h, max(axis.Top, y-h/2)), badgePaint{label, w, h, fg, bg}}
+	return displayBadge{width + 1, min(axis.Bottom-h, max(axis.Top, y-h/2)), badgePaint{label, w, h, fg, bg, c.theme.Grid}}
 }
 
 func (c *Chart) makeCursorTimeBadge() displayBadge {
@@ -114,7 +115,7 @@ func (c *Chart) makeCursorTimeBadge() displayBadge {
 		return displayBadge{}
 	}
 	return displayBadge{min(f.plotWidth-w, max(0, f.x-w/2)), y,
-		badgePaint{c.date(f.barTS, format), w, h, c.theme.Text, c.theme.Tooltip}}
+		badgePaint{c.date(f.barTS, format), w, h, c.theme.Text, c.theme.Tooltip, c.theme.Grid}}
 }
 
 // Each badge separates geometry from paint: a position-only change is a native
@@ -143,8 +144,7 @@ func drawBadge(d *core.Drawing, v badgePaint) {
 	if v.label == "" || v.width <= 0 || v.height <= 0 {
 		return
 	}
-	d.SetFillColor(v.bg)
-	fill(d, 0, 0, v.width, v.height)
+	roundedPanel(d, 0, 0, v.width, v.height, v.bg, v.border, 1, uiBorderWidth)
 	clip(d, 1, 0, v.width-2, v.height)
 	d.SetFillColor(v.fg).SetTextBaseline(core.BaselineMiddle).SetTextAlign(core.TextAlignCenter)
 	text(d, v.label, v.width/2, v.height/2)

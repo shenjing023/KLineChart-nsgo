@@ -2,6 +2,7 @@ package klinechart
 
 import (
 	"strconv"
+	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
@@ -189,6 +190,16 @@ func (c *Chart) makeLegend(slot int, g chartcore.Geometry) legendDisplay {
 		if first.count > 4 {
 			maxW = 760.0
 		}
+	}
+	// Reserve room for signed numbers with every decimal place so digit-count
+	// changes keep the canvas geometry stable between ticks.
+	if c.precision > 2 {
+		number := " -" + strings.Repeat("0", 5) + "." + strings.Repeat("0", c.precision)
+		rowReserve := func(count int, tokenWidth float64) float64 {
+			return 16 + float64(count)*tokenWidth + 9*float64(max(0, count-1))
+		}
+		maxW = max(maxW, rowReserve(first.count, estimateTextWidth("O"+number)))
+		maxW = max(maxW, rowReserve(second.count, estimateTextWidth("MA20"+number)))
 	}
 	out.paint.width = min(g.Width, maxW)
 	return out

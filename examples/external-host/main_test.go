@@ -6,6 +6,9 @@ import (
 	"errors"
 	"image/png"
 	"math"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -186,5 +189,68 @@ func TestPublicOptionsRemainComparableAndDocumentedIndicatorCompiles(t *testing.
 	app.Settle()
 	if registration != nil {
 		t.Fatalf("documented AddIndicator failed: %v", registration)
+	}
+}
+
+func TestThemeCompatibility(t *testing.T) {
+	dark := chart.DarkTheme()
+	light := chart.LightTheme()
+	if dark != chart.DarkTheme() || light != chart.LightTheme() {
+		t.Fatal("built-in themes lost value comparability")
+	}
+	index := map[chart.Theme]string{dark: "dark", light: "light"}
+	if index[dark] != "dark" || index[light] != "light" {
+		t.Fatal("Theme is no longer usable as a map key")
+	}
+	transparent := chart.Theme{
+		Background: core.RGBA(0x000000, 0),
+		Grid:       core.RGBA(0x000000, 0),
+		Text:       core.RGBA(0xffffff, 1),
+		Muted:      core.RGBA(0x808080, 1),
+		Rising:     core.RGBA(0xf47578, 1),
+		Falling:    core.RGBA(0x38bc95, 1),
+		Unchanged:  core.RGBA(0x9aaac0, 1),
+		Cursor:     core.RGBA(0x000000, 0),
+		Tooltip:    core.RGBA(0x000000, 0),
+		Average:    [3]core.Color{core.RGBA(0xf4bb67, 1), core.RGBA(0x73b7fa, 1), core.RGBA(0xc9a4f7, 1)},
+	}
+	if transparent != transparent || !map[chart.Theme]bool{transparent: true}[transparent] {
+		t.Fatal("a theme with transparent black fields lost comparability")
+	}
+	var zero core.Color
+	if transparent.Background != zero || transparent.Cursor != zero || transparent.Tooltip != zero {
+		t.Fatal("transparent black was not preserved as a field value")
+	}
+
+	// The positional literal is compiled in its own package so host vet keeps
+	// checking production code for non-keyed struct literals.
+	bin := filepath.Join(t.TempDir(), "themelayout.exe")
+	cmd := exec.Command("go", "build", "-o", bin, "./testdata/themelayout")
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("legacy positional Theme literal no longer compiles: %v\n%s", err, out)
+	}
+
+	var c *chart.Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = chart.New(cx, chart.Options{Theme: &transparent})
+		return c.View()
+	}, nsgotest.Size(640, 350))
+	app.Settle()
+	plot := app.Find("id:klinechart-plot").Drawing
+	app.Post(func() {
+		c.SetTheme(transparent)
+		c.SetTheme(dark)
+		c.SetTheme(dark)
+	})
+	app.Settle()
+	if app.Find("id:klinechart-plot").Drawing == plot {
+		t.Fatal("switching to a different theme did not re-record the plot")
+	}
+	after := app.Find("id:klinechart-plot").Drawing
+	app.Post(func() { c.SetTheme(dark) })
+	app.Settle()
+	if app.Find("id:klinechart-plot").Drawing != after {
+		t.Fatal("setting the same theme twice re-recorded the plot")
 	}
 }

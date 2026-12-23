@@ -158,12 +158,13 @@ func (c *Chart) panLayer(id string) core.Node {
 				}
 				g := tile.geometry
 				r := g.Time.Visible()
-				c.recordPriceAndVolume(d, g, r, tile.price, tile.volume, tile.panes)
-				c.slabTimeAxis(d, g, r)
+				px := newPixelAlign(c.pixelRatio(), c.window.Projection(c.window.Width()).X(tile.first))
+				c.recordPriceAndVolume(d, g, r, tile.price, tile.volume, tile.panes, px)
+				c.slabTimeAxis(d, g, r, px)
 				c.drawing.revision.Get()
 				frame := coordinateFrame{g, tile.price, tile.volume, tile.panes}
 				c.paintDrawings(d, frame)
-				c.paintMeasure(d, frame, true)
+				c.paintMeasure(d, frame, true, px)
 				c.markers.revision.Get()
 				c.paintMarkers(d, frame)
 			},
@@ -174,7 +175,7 @@ func (c *Chart) panLayer(id string) core.Node {
 // Project the time ruler with the cached strip: ticks are periodic in bar
 // space instead of chosen from each screen's endpoints, and move with the
 // candles. A native texture translation now updates all pan geometry.
-func (c *Chart) slabTimeAxis(d *core.Drawing, g chartcore.Geometry, r Range) {
+func (c *Chart) slabTimeAxis(d *core.Drawing, g chartcore.Geometry, r Range, px pixelAlign) {
 	if r.From >= r.To {
 		return
 	}
@@ -184,10 +185,11 @@ func (c *Chart) slabTimeAxis(d *core.Drawing, g chartcore.Geometry, r Range) {
 		f = "01-02 15:04"
 	}
 	step := max(1, int(math.Ceil(104/g.Time.Space())))
-	d.SetTextBaseline(core.BaselineMiddle).SetStrokeColor(c.theme.Grid).SetLineWidth(1).SetFillColor(c.theme.Muted).SetTextAlign(core.TextAlignCenter)
+	d.SetTextBaseline(core.BaselineMiddle).SetStrokeColor(c.theme.Grid).SetLineWidth(float32(px.width())).SetFillColor(c.theme.Muted).SetTextAlign(core.TextAlignCenter)
 	for i := r.From + (step-r.From%step)%step; i < r.To; i += step {
 		x := g.Time.Center(i)
-		line(d, x, at, x, at+4)
+		tx := px.strokeX(x)
+		line(d, tx, at, tx, at+4)
 		text(d, c.date(c.data.Bar(i).Timestamp, f), x, at+14)
 	}
 }

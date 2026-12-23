@@ -41,9 +41,18 @@ type Theme struct {
 // DarkTheme returns the default dark palette with red up and green down.
 func DarkTheme() Theme {
 	c := func(hex uint32) core.Color { return core.RGBA(hex, 1) }
-	return Theme{c(0x101722), c(0x283345), c(0xe8effc), c(0xa5b3c8),
-		c(0xf47578), c(0x38bc95), c(0x9aaac0), c(0xa5b3c8), c(0x27364b),
-		[3]core.Color{c(0xf4bb67), c(0x73b7fa), c(0xc9a4f7)}}
+	return Theme{
+		Background: c(0x101722),
+		Grid:       c(0x283345),
+		Text:       c(0xe8effc),
+		Muted:      c(0xa5b3c8),
+		Rising:     c(0xf47578),
+		Falling:    c(0x38bc95),
+		Unchanged:  c(0x9aaac0),
+		Cursor:     c(0xa5b3c8),
+		Tooltip:    c(0x27364b),
+		Average:    [3]core.Color{c(0xf4bb67), c(0x73b7fa), c(0xc9a4f7)},
+	}
 }
 
 type cursor struct {

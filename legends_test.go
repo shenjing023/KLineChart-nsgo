@@ -84,3 +84,75 @@ func TestLegendShowsWarmupAndRespectsHiddenMA(t *testing.T) {
 		t.Fatal("hidden MA remains in legend")
 	}
 }
+
+func TestNumericWidthReserveAcrossPrecisionDigits(t *testing.T) {
+	bars := historyBars(120)
+	for i := range bars {
+		bars[i].Volume = 9.87e12
+	}
+	app, c := withChart(t, bars)
+	var x float64
+	app.Post(func() {
+		c.SetPriceDecimals(6)
+		c.SetPaneLegendsVisible(true)
+		x = c.geometry(c.bounds).Time.Center(len(bars) - 1)
+	})
+	app.Settle()
+	app.HoverAt("id:klinechart", core.Point{X: core.Points(x), Y: 140})
+	legend := app.Find("id:klinechart-legends-price")
+	if legend == nil || legend.Drawing == nil {
+		t.Fatal("missing price legend")
+	}
+	legendWidth := float64(legend.Frame.Size.Width)
+	if !hasDrawText(legend.Drawing, func(s string) bool { return strings.HasPrefix(s, "C 120.000000") }) {
+		t.Fatal("price legend does not show the six-decimal close")
+	}
+
+	last := bars[len(bars)-1]
+	last.Open, last.High, last.Low, last.Close, last.Volume = -12345.678901, -12000, -13000, -12345.678901, 1.23e15
+	app.Post(func() {
+		if err := c.UpdateBar(last); err != nil {
+			t.Error(err)
+		}
+		x = c.geometry(c.bounds).Time.Center(len(bars) - 1)
+	})
+	app.Settle()
+	app.HoverAt("id:klinechart", core.Point{X: core.Points(x), Y: 140})
+	legend2 := app.Find("id:klinechart-legends-price")
+	if legend2 == nil || legend2.Drawing == nil {
+		t.Fatal("missing price legend after update")
+	}
+	if got := float64(legend2.Frame.Size.Width); got != legendWidth {
+		t.Fatalf("legend canvas width changed across digit boundaries: %g -> %g", legendWidth, got)
+	}
+	if !hasDrawText(legend2.Drawing, func(s string) bool { return strings.HasPrefix(s, "C -12345.678901") }) {
+		var texts []string
+		for _, op := range legend2.Drawing.Ops {
+			if op.Text != "" {
+				texts = append(texts, op.Text)
+			}
+		}
+		t.Fatalf("legend did not render the negative six-decimal price: %v", texts)
+	}
+
+	app.Post(func() {
+		if err := c.SetTooltipMode(TooltipFixed); err != nil {
+			t.Error(err)
+		}
+	})
+	app.Settle()
+	app.HoverAt("id:klinechart", core.Point{X: core.Points(x), Y: 140})
+	fixed := app.Find("id:klinechart-tooltip-fixed")
+	if fixed == nil || fixed.Drawing == nil {
+		t.Fatal("missing fixed tooltip")
+	}
+	if !hasDrawText(fixed.Drawing, func(s string) bool { return strings.Contains(s, "VOL 1.23e+15") }) {
+		t.Fatal("fixed top bar did not render the long volume")
+	}
+	if !hasDrawText(fixed.Drawing, func(s string) bool { return strings.Contains(s, "C -12345.678901") }) {
+		t.Fatal("fixed top bar did not render the negative price")
+	}
+	if !hasDrawText(fixed.Drawing, func(s string) bool { return strings.Contains(s, "%") }) {
+		t.Fatal("fixed top bar did not render the percentage change")
+	}
+}
