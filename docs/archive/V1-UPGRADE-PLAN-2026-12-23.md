@@ -110,3 +110,95 @@
 | **Stage 2：视觉定型与文档冻结** | v1.0.0 必做 | 完成圆角/描边/高 DPI 像素对齐、悬停高亮与 `Theme` 最终定型；工作台四套皮肤同步升级；补全 `README.md`、`QUICKSTART.md`、`RECIPES.md` 与 GoDoc `Example*`；完成 `API-STABILITY.md` 最终审计。 | Windows 11 实机 6 轮压测再次通过（确认视觉升级无帧率回退）；独立生产宿主回归通过后冻结 `v1.0.0`。 |
 | **Stage 3：深度优化与回归防线** | v1.1+ 演进 | `export_raster.go` 下沉 `internal/raster` 并做缓冲区池化与不透明填充快路径；沉淀指标公共原语；引入 Golden Image 视觉回归（基于已定型视觉）、增量差分测试与 Fuzz 测试；CI 接入 `benchstat`。 | 离屏高分屏导出耗时与分配显著下降；差分/Fuzz/Golden 测试全部绿灯并纳入 CI 门禁。 |
 
+---
+
+# **七、 v1.0.0 升级审核结果与发版修复方案**
+
+## **1\. 总体审核结论：有条件通过（Conditional Go）**
+
+对照本方案的 Stage 1 与 Stage 2 要求对当前代码库进行全面复核，核心架构重构、零分配优化、视觉微交互与静态检查门禁均已落地。但审核发现 **1 处手势路由双次派发 Bug**，同时有 **1 项热路径性能风险** 与 **3 项发版收口门禁** 需在打 `v1.0.0` 标签前闭环。
+
+## **2\. 升级完成度核验**
+
+| 升级模块 | 当前状态 | 核验要点 |
+| :---- | :---- | :---- |
+| 统一手势路由与工具互斥 | 已完成（需修 1 处缺陷） | 已落地 `input.go` 与 `input_regression_test.go`，通过 `activeTool()`、`beginTool()` 与 `gestureOwner` 统一管理模态工具与手势归属。 |
+| `paneScales` 零分配值类型改造 | 已完成 | `coordinateFrame` 与 `UpdateBar` 已切换为 `paneScaleSet`，支持值比较（`nextScales == scales`），消除每帧 `map` 分配与别名风险，并补充 `TestTailUpdateUsesEffectivePaneScales`。 |
+| 视觉审美、高 DPI 对齐与微交互 | 已完成 | 已引入 `roundedPanel` 圆角描边、`newPixelAlign` 像素对齐、Legend/固定顶栏数字列宽预留及独立悬停高亮层 `hover.go`（ADR-0007）；`DarkTheme()` 已改为 keyed struct literal。 |
+| 代码质量、测试命名与 CI 门禁 | 已完成 | 已新增 `.golangci.yml`（v2.16.0，启用 6 项核心 linter）；`TestV02*`–`TestV06*` 已按领域重命名；补齐公开错误 Sentinel 注释与 `example_test.go`（7 个可运行 Example）；`boundary_test.go` 已覆盖全仓 Markdown 相对链接校验。 |
+| 压测与截图自动化夹具 | 已就绪 | 已新增 `scripts/testdata/winbench/*` 严格判定测试夹具、`docs/screenshots/metadata.json`，并在 `AGENTS.md` 接入 `-RequireOfficial` 门禁命令。 |
+
+## **3\. 发版前必须修复的缺陷与风险**
+
+### **3.1 高危代码 Bug（必修）：`input.go` 在 `GestureBegan` 阶段双次派发非平移手势**
+
+* **问题根因**：在 `input.go` 的 `v.OnPan` 中，当 `owner == gestureNone` 时调用了 `c.dragOwner(e)`（其内部已经执行了命中的 `dragAxis` / `dragDivider` / `dragBoxZoom` / `dragMeasure` / `dragDrawing`），紧接着下方的 `if owner != gesturePan` 又再次调用了 `c.dragOwned(e, owner)`，导致非平移手势在 `GestureBegan` 首帧被连续执行两次。  
+* **直接影响**：  
+  * `dragDrawing` / `dragAxis` / `dragDivider` 在首帧双次触发状态变更与重绘失效；  
+  * `dragMeasure` 第二次进入 `GestureBegan` 时因 `m.pendingStart` 已被清空且 `m.start != nil`，误走回退分支并提前返回 `false`。  
+* **修复方案**：在 `owner == gestureNone` 命中非平移手势后直接收尾返回，仅在后续帧（`owner != gestureNone && owner != gesturePan`）调用 `c.dragOwned(e, owner)`：
+
+```go
+if owner == gestureNone {
+	owner = c.dragOwner(e)
+	if owner == gestureNone {
+		owner = gesturePan
+	} else {
+		if e.Phase == core.GestureEnded || e.Phase == core.GestureCancelled {
+			owner = gestureNone
+			c.pressing.Set(false)
+		}
+		return
+	}
+} else if owner != gesturePan {
+	c.dragOwned(e, owner)
+	if e.Phase == core.GestureEnded || e.Phase == core.GestureCancelled {
+		owner = gestureNone
+		c.pressing.Set(false)
+	}
+	return
+}
+```
+
+* **回归测试要求**：在 `input_regression_test.go` 中补充断言，验证右轴拖拽、分割线拖拽、框选、测距与画线拖拽在 `GestureBegan` 阶段仅触发一次处理。
+
+### **3.2 性能回归风险（必测 \+ 建议优化）：Legend 双次文本测量与视觉开销**
+
+* **风险点**：`legends.go` 中的 `legendSlotWidth` 对每个可见 token 调用两次 `d.MeasureText`（实际文本与占位符各一次），且 `legendSlotPlaceholder` 每次重复拼装 `strings.Repeat("0", precision)`；叠加圆角面板（`roundedPanel`）与悬停层（`hover.go`），在 150% DPI 十字线扫动场景下存在拉高单帧耗时的风险。  
+* **应对方案**：  
+  * 1\. 必须基于最终代码在 Windows 11 实机上重跑正式 6 轮压测，确认拖动+十字线及 10 Hz 更新的 P95 仍满足 \<= 33.3 ms；  
+  * 2\. 建议按精度预生成占位符字符串并缓存对应宽度，消除每帧重复 `strings.Repeat` 与重复 `MeasureText`。
+
+### **3.3 文档与发版收口缺口（必核）**
+
+* **版本基线更新**：`AGENTS.md` 顶部仍标注“当前基线：`v0.6.0`（待独立生产宿主回归后冻结 `v1.0.0`）”，发版前需更新为 `v1.0.0`。  
+* **使用手册内容复核**：确认 `README.md` 与 `docs/INTEGRATION.md`（或补充独立的 `docs/QUICKSTART.md` / `docs/RECIPES.md`）已完整覆盖实时行情 `Scope.Post` 回投、历史分页防陈旧、自定义 Go 指标、画线 JSON v1 持久化、多图联动与后台 `PreparePNG` 场景配方。  
+* **核心基准文档一致性核对**：人工核对 `docs/API-STABILITY.md`、`docs/COMPATIBILITY.md`、`docs/PERFORMANCE.md` 与 `.github/workflows/ci.yml` 与当前最终代码完全同步。
+
+## **4\. 正式发布 v1.0.0 最终验收清单**
+
+* **1\. 修复代码与补齐测试**：落地 `input.go` 手势双派发修复，在 `input_regression_test.go` 中补充回归测试并运行 `go test -run TestInput -v .` 通过。  
+* **2\. 全量质量门禁**：执行格式、竞态、静态分析与独立外部宿主回归，要求全部零错误、零告警：
+
+```sh
+gofmt -l .
+go test -race ./...
+go vet ./...
+golangci-lint run ./...
+Push-Location examples/external-host
+go test -race ./...
+go vet ./...
+golangci-lint run ./...
+Pop-Location
+```
+
+* **3\. Windows 11 严格模式实机压测**：提交修复保证工作树干净后执行正式 6 轮压测与判定夹具，并将结果写入 `docs/PERFORMANCE.md`：
+
+```sh
+powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1 -RequireOfficial
+powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.tests.ps1
+```
+
+验收标准：首帧 \<= 2000 ms，拖动+十字线 P95 \<= 33.3 ms，10 Hz 更新 P95 \<= 33.3 ms。
+
+* **4\. 独立生产宿主回归与冻结打标**：使用真实外部宿主工程完成端到端回归，更新 `AGENTS.md`、`docs/API-STABILITY.md` 与 `docs/COMPATIBILITY.md` 冻结声明，正式发布 `v1.0.0`。
