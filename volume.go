@@ -39,11 +39,11 @@ type volumeBucket struct {
 }
 
 type styledVolBar struct {
-	x, y, h float32
-	color   core.Color
-	alpha   float32
-	bucket  int8
-	hollow  bool
+	x, y, w, h float64
+	color      core.Color
+	alpha      float32
+	bucket     int8
+	hollow     bool
 }
 
 func resolveVolumeBarStyle(bars *chartcore.Store, i int, defaultInk core.Color, fn VolumeStyleFunc) (color core.Color, alpha float32, hollow bool) {
@@ -63,21 +63,28 @@ func resolveVolumeBarStyle(bars *chartcore.Store, i int, defaultInk core.Color, 
 	return defaultInk, 0.68, false
 }
 
-func addHollowVolumePath(d *core.Drawing, x, y, w, h float32) {
+func addHollowVolumePath(d *core.Drawing, x, y, w, h float64, px pixelAlign) {
+	left, right := px.strokeX(x), px.strokeX(x+w)
+	if right <= left {
+		right = left + px.width()
+	}
+	top, bottom := px.strokeY(y), px.strokeY(y+h)
 	if h < 1 || w <= 1 {
-		d.MoveTo(x, y+0.5).LineTo(x+w, y+0.5)
+		d.MoveTo(float32(left), float32(top)).LineTo(float32(right), float32(top))
 		return
 	}
-	d.Rect(x+0.5, y+0.5, w-1, h-1)
+	if bottom <= top {
+		bottom = top + px.width()
+	}
+	d.Rect(float32(left), float32(top), float32(right-left), float32(bottom-top))
 }
 
-func recordStyledVolume(d *core.Drawing, bars *chartcore.Store, g chartcore.Geometry, r Range, body float64, volume chartcore.PriceScale, colors [3]core.Color, fn VolumeStyleFunc) {
+func recordStyledVolume(d *core.Drawing, bars *chartcore.Store, g chartcore.Geometry, r Range, body float64, volume chartcore.PriceScale, colors [3]core.Color, fn VolumeStyleFunc, px pixelAlign) {
 	const (
 		maxBuckets = 12
 		chunkSize  = 512
 	)
 	bottom := volume.Y(0, g.VolumeTop, g.VolumeBottom)
-	w := float32(body)
 
 	var items [chunkSize]styledVolBar
 	var solidBuckets [maxBuckets]volumeBucket
@@ -133,9 +140,10 @@ func recordStyledVolume(d *core.Drawing, bars *chartcore.Store, g chartcore.Geom
 				}
 			}
 			items[count] = styledVolBar{
-				x:      float32(g.Time.Center(i) - body/2),
-				y:      float32(y),
-				h:      float32(h),
+				x:      g.Time.Center(i) - body/2,
+				y:      y,
+				w:      body,
+				h:      h,
 				color:  color,
 				alpha:  alpha,
 				bucket: bIdx,
@@ -150,7 +158,9 @@ func recordStyledVolume(d *core.Drawing, bars *chartcore.Store, g chartcore.Geom
 			for m := range count {
 				it := items[m]
 				if !it.hollow && it.bucket == int8(j) {
-					d.Rect(it.x, it.y, w, it.h)
+					left, width := px.spanX(it.x, it.w)
+					top, height := px.spanY(it.y, it.y+it.h)
+					d.Rect(float32(left), float32(top), float32(width), float32(height))
 				}
 			}
 			d.Fill()
@@ -159,29 +169,31 @@ func recordStyledVolume(d *core.Drawing, bars *chartcore.Store, g chartcore.Geom
 			for m := range count {
 				it := items[m]
 				if !it.hollow && it.bucket < 0 {
-					d.SetAlpha(it.alpha).SetFillColor(it.color).FillRect(it.x, it.y, w, it.h)
+					left, width := px.spanX(it.x, it.w)
+					top, height := px.spanY(it.y, it.y+it.h)
+					d.SetAlpha(it.alpha).SetFillColor(it.color).FillRect(float32(left), float32(top), float32(width), float32(height))
 				}
 			}
 		}
 
 		for j := range hollowCount {
 			bk := hollowBuckets[j]
-			d.SetAlpha(bk.alpha).SetStrokeColor(bk.color).SetLineWidth(1).BeginPath()
+			d.SetAlpha(bk.alpha).SetStrokeColor(bk.color).SetLineWidth(float32(px.width())).BeginPath()
 			for m := range count {
 				it := items[m]
 				if it.hollow && it.bucket == int8(j) {
-					addHollowVolumePath(d, it.x, it.y, w, it.h)
+					addHollowVolumePath(d, it.x, it.y, it.w, it.h, px)
 				}
 			}
 			d.Stroke()
 		}
 		if hasHollowOverflow {
-			d.SetLineWidth(1)
+			d.SetLineWidth(float32(px.width()))
 			for m := range count {
 				it := items[m]
 				if it.hollow && it.bucket < 0 {
 					d.SetAlpha(it.alpha).SetStrokeColor(it.color).BeginPath()
-					addHollowVolumePath(d, it.x, it.y, w, it.h)
+					addHollowVolumePath(d, it.x, it.y, it.w, it.h, px)
 					d.Stroke()
 				}
 			}
@@ -189,16 +201,17 @@ func recordStyledVolume(d *core.Drawing, bars *chartcore.Store, g chartcore.Geom
 	}
 }
 
-func drawTailVolume(d *core.Drawing, bars *chartcore.Store, i int, localX, body, y, bottom float64, defaultInk core.Color, fn VolumeStyleFunc) {
+func drawTailVolume(d *core.Drawing, bars *chartcore.Store, i int, localX, body, y, bottom float64, defaultInk core.Color, fn VolumeStyleFunc, px pixelAlign) {
 	color, alpha, hollow := resolveVolumeBarStyle(bars, i, defaultInk, fn)
-	x := float32(localX - body/2)
-	w := float32(body)
-	h := float32(max(0, bottom-y))
+	x := localX - body/2
+	h := max(0, bottom-y)
 	if !hollow {
-		d.SetAlpha(alpha).SetFillColor(color).FillRect(x, float32(y), w, h)
+		left, width := px.spanX(x, body)
+		top, height := px.spanY(y, bottom)
+		d.SetAlpha(alpha).SetFillColor(color).FillRect(float32(left), float32(top), float32(width), float32(height))
 		return
 	}
-	d.SetAlpha(alpha).SetStrokeColor(color).SetLineWidth(1).BeginPath()
-	addHollowVolumePath(d, x, float32(y), w, h)
+	d.SetAlpha(alpha).SetStrokeColor(color).SetLineWidth(float32(px.width())).BeginPath()
+	addHollowVolumePath(d, x, y, body, h, px)
 	d.Stroke()
 }

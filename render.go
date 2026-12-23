@@ -298,7 +298,7 @@ func (c *Chart) recordPriceAndVolumeClipped(d *core.Drawing, g chartcore.Geometr
 		if c.volumeStyleFn == nil {
 			recordVolume(d, &c.data, g, r, body, volumeScale(vol, scales), colors, px)
 		} else {
-			recordStyledVolume(d, &c.data, g, r, body, volumeScale(vol, scales), colors, c.volumeStyleFn)
+			recordStyledVolume(d, &c.data, g, r, body, volumeScale(vol, scales), colors, c.volumeStyleFn, px)
 		}
 		d.Restore()
 	}
@@ -462,7 +462,7 @@ func (c *Chart) drawTail(d *core.Drawing, size core.Size) {
 			top, h := px.spanY(y, bottom)
 			fill(d, left, top, w, h)
 		} else {
-			drawTailVolume(d, &c.data, last, localX, body, y, bottom, ink, c.volumeStyleFn)
+			drawTailVolume(d, &c.data, last, localX, body, y, bottom, ink, c.volumeStyleFn, px)
 		}
 		d.Restore()
 	}
@@ -520,8 +520,8 @@ func (c *Chart) drawTimeAxis(d *core.Drawing, g chartcore.Geometry, y float64, r
 		return
 	}
 	f := "01-02"
-	if count > 1 && float64(c.data.Bar(r.To-1).Timestamp)-float64(c.data.Bar(r.From).Timestamp) < float64((48*time.Hour).Milliseconds()) {
-		f = "01-02 15:04"
+	if count > 1 {
+		f = timeAxisFormat(float64(c.data.Bar(r.To-1).Timestamp) - float64(c.data.Bar(r.From).Timestamp))
 	}
 	d.SetTextAlign(core.TextAlignCenter)
 	for k := range n {
@@ -534,4 +534,11 @@ func (c *Chart) drawTimeAxis(d *core.Drawing, g chartcore.Geometry, y float64, r
 		line(d, tx, y, tx, y+4)
 		text(d, c.date(c.data.Bar(i).Timestamp, f), min(g.Width-36, max(36, x)), y+14)
 	}
+}
+
+func timeAxisFormat(spanMs float64) string {
+	if spanMs < float64((48 * time.Hour).Milliseconds()) {
+		return "01-02 15:04"
+	}
+	return "01-02"
 }

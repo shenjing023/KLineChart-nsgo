@@ -4,7 +4,6 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
 	"math"
-	"time"
 )
 
 // panSlab retains real price, volume, and indicator glyphs at the original
@@ -180,10 +179,7 @@ func (c *Chart) slabTimeAxis(d *core.Drawing, g chartcore.Geometry, r Range, px 
 		return
 	}
 	at := g.Bottom()
-	f := "01-02"
-	if float64(c.data.Bar(r.To-1).Timestamp)-float64(c.data.Bar(r.From).Timestamp) < float64((60 * time.Hour).Milliseconds()) {
-		f = "01-02 15:04"
-	}
+	f := timeAxisFormat(float64(c.data.Bar(r.To-1).Timestamp) - float64(c.data.Bar(r.From).Timestamp))
 	step := max(1, int(math.Ceil(104/g.Time.Space())))
 	d.SetTextBaseline(core.BaselineMiddle).SetStrokeColor(c.theme.Grid).SetLineWidth(float32(px.width())).SetFillColor(c.theme.Muted).SetTextAlign(core.TextAlignCenter)
 	for i := r.From + (step-r.From%step)%step; i < r.To; i += step {

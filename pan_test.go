@@ -2,7 +2,9 @@ package klinechart
 
 import (
 	"math"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
@@ -295,4 +297,57 @@ func TestPanSlabReusesEffectivePriceRange(t *testing.T) {
 		})
 		app.Settle()
 	})
+}
+
+func TestTimeAxisFormatMatchesAt54HourSpan(t *testing.T) {
+	bars := make([]Bar, 80)
+	start := time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC)
+	for i := range bars {
+		p := 100 + float64(i)
+		bars[i] = Bar{
+			Timestamp: start.Add(time.Duration(i) * time.Hour).UnixMilli(),
+			Open:      p - 1, High: p + 1, Low: p - 2, Close: p, Volume: 1000,
+		}
+	}
+	app, c := withChart(t, bars)
+	var g chartcore.Geometry
+	var r Range
+	app.Post(func() {
+		c.ZoomAt(55, 1)
+		g = c.geometry(c.bounds)
+		r = g.Time.Visible()
+	})
+	app.Settle()
+	if r.To-r.From != 55 {
+		t.Fatalf("visible range = %+v, want 55 bars", r)
+	}
+	if span := time.Duration(c.data.Bar(r.To-1).Timestamp-c.data.Bar(r.From).Timestamp) * time.Millisecond; span != 54*time.Hour {
+		t.Fatalf("visible span = %v, want 54h", span)
+	}
+	var mainLabels, slabLabels []string
+	app.Post(func() {
+		mainDrawing := core.NewDrawing(nil)
+		c.drawTimeAxis(mainDrawing, g, g.Bottom(), r, newPixelAlign(1, 0))
+		slabDrawing := core.NewDrawing(nil)
+		c.slabTimeAxis(slabDrawing, g, r, newPixelAlign(1, 0))
+		for _, op := range mainDrawing.Ops {
+			if op.Text != "" {
+				mainLabels = append(mainLabels, op.Text)
+			}
+		}
+		for _, op := range slabDrawing.Ops {
+			if op.Text != "" {
+				slabLabels = append(slabLabels, op.Text)
+			}
+		}
+	})
+	app.Settle()
+	if len(mainLabels) == 0 || len(slabLabels) == 0 {
+		t.Fatalf("missing time labels: main=%v slab=%v", mainLabels, slabLabels)
+	}
+	for _, label := range append(append([]string(nil), mainLabels...), slabLabels...) {
+		if strings.Contains(label, ":") {
+			t.Fatalf("54h span produced a time-of-day label: %q (main=%v slab=%v)", label, mainLabels, slabLabels)
+		}
+	}
 }
