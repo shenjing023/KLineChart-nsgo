@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
 func TestV05DrawingsValidationAndV1JSONCompat(t *testing.T) {
@@ -368,4 +369,172 @@ func TestV05StyleLockedHiddenAndVisualClipping(t *testing.T) {
 			t.Fatal("RestoreDrawings did not clear drawings")
 		}
 	})
+}
+
+func TestToolSwitchReleasesDraftPane(t *testing.T) {
+	bars := historyBars(120)
+	setup := func(t *testing.T) (*nsgotest.App, *Chart) {
+		t.Helper()
+		app, c := withChart(t, bars)
+		app.Post(func() {
+			if err := c.AddPane(PaneOptions{ID: "osc", Label: "OSC"}); err != nil {
+				t.Error(err)
+			}
+		})
+		app.Settle()
+		app.Post(func() {
+			if err := c.BeginDrawing(ParallelChannel); err != nil {
+				t.Error(err)
+			}
+		})
+		app.Settle()
+		var p1, p2 PlotPoint
+		var ok1, ok2 bool
+		app.Post(func() {
+			p1, ok1 = c.DataToScreen(DataPoint{Pane: "osc", Timestamp: bars[75].Timestamp, Value: 0.3})
+			p2, ok2 = c.DataToScreen(DataPoint{Pane: "osc", Timestamp: bars[95].Timestamp, Value: 0.7})
+		})
+		app.Settle()
+		if !ok1 || !ok2 {
+			t.Fatal("channel anchors are not convertible to screen")
+		}
+		app.PressAt("id:klinechart", core.Point{X: core.Points(p1.X), Y: core.Points(p1.Y)})
+		app.PressAt("id:klinechart", core.Point{X: core.Points(p2.X), Y: core.Points(p2.Y)})
+		app.Post(func() {
+			if c.drawing.start == nil || c.drawing.second == nil || c.drawing.tool != ParallelChannel {
+				t.Error("two presses did not place both channel anchors on the empty pane")
+			}
+		})
+		app.Settle()
+		return app, c
+	}
+
+	for _, group := range []struct {
+		name  string
+		leave func(*Chart) bool
+	}{
+		{"direct cancel", func(c *Chart) bool { return c.CancelDrawing() }},
+		{"measure", func(c *Chart) bool {
+			c.BeginMeasure()
+			return c.CancelMeasure()
+		}},
+		{"box zoom", func(c *Chart) bool {
+			c.BeginBoxZoom()
+			return c.CancelBoxZoom()
+		}},
+	} {
+		t.Run(group.name, func(t *testing.T) {
+			app, c := setup(t)
+			var leaveOK, cancelAgain bool
+			var removeErr error
+			app.Post(func() {
+				leaveOK = group.leave(c)
+				removeErr = c.RemovePane("osc")
+				cancelAgain = c.CancelDrawing()
+			})
+			app.Settle()
+			if !leaveOK {
+				t.Fatal("leaving the parallel channel draft did not report a change")
+			}
+			if removeErr != nil {
+				t.Fatalf("RemovePane after %s: %v", group.name, removeErr)
+			}
+			if cancelAgain {
+				t.Fatal("CancelDrawing reported work after the draft was released")
+			}
+		})
+	}
+
+	t.Run("completed drawing keeps pane occupied", func(t *testing.T) {
+		app, c := setup(t)
+		var p3 PlotPoint
+		app.Post(func() {
+			p3, _ = c.DataToScreen(DataPoint{Pane: "osc", Timestamp: bars[85].Timestamp, Value: 0.5})
+		})
+		app.Settle()
+		app.PressAt("id:klinechart", core.Point{X: core.Points(p3.X), Y: core.Points(p3.Y)})
+		var removeErr error
+		var id string
+		app.Post(func() {
+			id = c.SelectedDrawing()
+			removeErr = c.RemovePane("osc")
+		})
+		app.Settle()
+		if removeErr == nil {
+			t.Fatal("completed drawing did not keep the empty pane occupied")
+		}
+		if id == "" {
+			t.Fatal("completed channel was not selected")
+		}
+		app.Post(func() {
+			if !c.RemoveDrawing(id) {
+				t.Error("RemoveDrawing failed")
+			}
+			if err := c.RemovePane("osc"); err != nil {
+				t.Errorf("RemovePane after removing the completed drawing: %v", err)
+			}
+		})
+		app.Settle()
+	})
+
+	for _, next := range []struct {
+		name   string
+		start  func(*Chart)
+		cancel func(*Chart) bool
+	}{
+		{"measure", func(c *Chart) { c.BeginMeasure() }, func(c *Chart) bool { return c.CancelMeasure() }},
+		{"box zoom", func(c *Chart) { c.BeginBoxZoom() }, func(c *Chart) bool { return c.CancelBoxZoom() }},
+	} {
+		t.Run("switch clears pending text and magnet to "+next.name, func(t *testing.T) {
+			app, c := withChart(t, bars)
+			var p PlotPoint
+			app.Post(func() {
+				if err := c.SetMagnetMode(MagnetStrong); err != nil {
+					t.Error(err)
+				}
+				if err := c.BeginTextDrawing("pending"); err != nil {
+					t.Error(err)
+				}
+				p, _ = c.DataToScreen(DataPoint{Pane: PricePane, Timestamp: bars[100].Timestamp, Value: bars[100].Close})
+				c.previewOverlay(p)
+			})
+			app.Settle()
+			var beforePending bool
+			var beforeMagnet bool
+			app.Post(func() {
+				beforePending = c.drawing.pendingText == "pending"
+				beforeMagnet = c.magnetSnap != nil
+				next.start(c)
+			})
+			app.Settle()
+			if !beforePending || !beforeMagnet {
+				t.Fatalf("expected pending text and magnet snap before switching: text=%v magnet=%v", beforePending, beforeMagnet)
+			}
+			var pending, tool, draft string
+			var magnet, start, second, drag bool
+			app.Post(func() {
+				pending = c.drawing.pendingText
+				tool = string(c.drawing.tool)
+				draft = ""
+				if c.drawing.draft != nil {
+					draft = "set"
+				}
+				magnet = c.magnetSnap != nil
+				start = c.drawing.start != nil
+				second = c.drawing.second != nil
+				drag = c.drawing.drag != nil
+				if !next.cancel(c) {
+					t.Error("cancelling the switched tool did not report a change")
+				}
+				if c.CancelDrawing() {
+					t.Error("CancelDrawing reported work after the text draft was released")
+				}
+			})
+			app.Settle()
+			if pending != "" || tool != "" || draft != "" || magnet || start || second || drag {
+				t.Fatalf("switching to %s left a drawing draft: pending=%q tool=%q draft=%q magnet=%v start=%v second=%v drag=%v",
+					next.name, pending, tool, draft, magnet, start, second, drag)
+			}
+		})
+	}
 }

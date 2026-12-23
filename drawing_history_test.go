@@ -287,3 +287,84 @@ func TestV05UndoRedoKeyboardShortcuts(t *testing.T) {
 	})
 	app.Settle()
 }
+
+func TestUndoRollsBackActiveDragBeforeSnapshot(t *testing.T) {
+	bars := historyBars(120)
+	app, c := withChart(t, bars)
+	app.Post(func() {
+		orig := bars[80].Close
+		if err := c.AddDrawing(Drawing{ID: "drag-one", Kind: HorizontalLine, Start: DataPoint{Pane: PricePane, Timestamp: bars[80].Timestamp, Value: orig}}); err != nil {
+			t.Error(err)
+			return
+		}
+		f := c.coordinateFrameFor(c.bounds)
+		pt, ok := c.screenAt(f, DataPoint{Pane: PricePane, Timestamp: bars[80].Timestamp, Value: orig})
+		if !ok {
+			t.Fatal("drawing point is not convertible")
+		}
+		c.prepareDrawingDrag(pt)
+		c.dragDrawing(core.PanEvent{Phase: core.GestureBegan, Position: core.Point{X: core.Points(pt.X), Y: core.Points(pt.Y)}})
+		c.dragDrawing(core.PanEvent{Phase: core.GestureChanged, Position: core.Point{X: core.Points(pt.X), Y: core.Points(pt.Y - 25)}})
+		moved := c.drawing.items[0].Start.Value
+		if moved <= orig {
+			t.Fatalf("active drag did not move the drawing: %v → %v", orig, moved)
+		}
+		if !c.UndoDrawing() {
+			t.Fatal("UndoDrawing failed")
+		}
+		if len(c.drawing.items) != 0 {
+			t.Fatalf("undo did not revert the add: %+v", c.drawing.items)
+		}
+		if !c.RedoDrawing() {
+			t.Fatal("RedoDrawing failed")
+		}
+		if got := c.drawing.items[0].Start.Value; got != orig {
+			t.Fatalf("redo restored the active drag geometry %v instead of the rolled back value %v", got, orig)
+		}
+	})
+	app.Settle()
+}
+
+func TestDrawingDragIsNotRestoredAcrossDataReplacement(t *testing.T) {
+	bars := historyBars(120)
+	app, c := withChart(t, bars)
+	app.Post(func() {
+		orig := bars[80].Close
+		if err := c.AddDrawing(Drawing{ID: "drag-two", Kind: HorizontalLine, Start: DataPoint{Pane: PricePane, Timestamp: bars[80].Timestamp, Value: orig}}); err != nil {
+			t.Error(err)
+			return
+		}
+		f := c.coordinateFrameFor(c.bounds)
+		pt, ok := c.screenAt(f, DataPoint{Pane: PricePane, Timestamp: bars[80].Timestamp, Value: orig})
+		if !ok {
+			t.Fatal("drawing point is not convertible")
+		}
+		c.prepareDrawingDrag(pt)
+		c.dragDrawing(core.PanEvent{Phase: core.GestureBegan, Position: core.Point{X: core.Points(pt.X), Y: core.Points(pt.Y)}})
+		c.dragDrawing(core.PanEvent{Phase: core.GestureChanged, Position: core.Point{X: core.Points(pt.X), Y: core.Points(pt.Y - 25)}})
+		moved := c.drawing.items[0].Start.Value
+		if moved <= orig {
+			t.Fatalf("active drag did not move the drawing: %v → %v", orig, moved)
+		}
+		if err := c.SetData(historyBars(120)); err != nil {
+			t.Error(err)
+			return
+		}
+		if c.drawing.drag != nil {
+			t.Error("data replacement left an active drag")
+		}
+		if len(c.drawing.items) != 1 || c.drawing.items[0].Start.Value != moved {
+			t.Fatalf("data replacement rewrote the drawing: %+v (moved %v)", c.drawing.items, moved)
+		}
+		if c.CancelDrawing() {
+			t.Error("draft state survived data replacement")
+		}
+		if !c.UndoDrawing() || len(c.drawing.items) != 0 {
+			t.Fatalf("undo did not revert the add after replacement: %+v", c.drawing.items)
+		}
+		if !c.RedoDrawing() || len(c.drawing.items) != 1 || c.drawing.items[0].Start.Value != moved {
+			t.Fatalf("redo did not restore the pre-replacement drawing state: %+v", c.drawing.items)
+		}
+	})
+	app.Settle()
+}

@@ -313,10 +313,7 @@ func (c *Chart) BeginDrawing(kind DrawingKind) error {
 	if !kind.valid() {
 		return ErrDrawing
 	}
-	c.CancelBoxZoom()
-	c.CancelMeasure()
-	c.drawing.cancel()
-	c.drawing.tool = kind
+	c.beginDrawingTool(kind, "")
 	return nil
 }
 
@@ -326,12 +323,18 @@ func (c *Chart) BeginTextDrawing(text string) error {
 	if !validDrawingText(text) {
 		return ErrDrawing
 	}
+	c.beginDrawingTool(TextAnnotation, text)
+	return nil
+}
+
+func (c *Chart) beginDrawingTool(kind DrawingKind, text string) {
 	c.CancelBoxZoom()
 	c.CancelMeasure()
-	c.drawing.cancel()
-	c.drawing.tool = TextAnnotation
+	c.cancelDrawingEdit()
+	c.drawing.selected = ""
+	c.drawing.tool = kind
 	c.drawing.pendingText = text
-	return nil
+	c.drawing.touch()
 }
 
 // UpdateDrawingStyle replaces the optional style of an existing drawing.
@@ -433,18 +436,15 @@ func (c *Chart) SetDrawingHidden(id string, hidden bool) bool {
 // CancelDrawing cancels the active tool and clears selection. If a drawing is
 // being dragged, it restores the drawing to where the drag began.
 func (c *Chart) CancelDrawing() bool {
-	s := &c.drawing
-	if s.tool == "" && s.selected == "" && s.drag == nil && s.start == nil && s.second == nil && c.magnetSnap == nil {
-		return false
+	changed := c.cancelDrawingEdit()
+	if c.drawing.selected != "" {
+		c.drawing.selected = ""
+		changed = true
 	}
-	if s.drag != nil && s.drag.active {
-		if i := c.drawingIndex(s.drag.orig.ID); i >= 0 {
-			s.items[i] = s.drag.orig
-		}
+	if changed {
+		c.drawing.touch()
 	}
-	c.magnetSnap = nil
-	s.cancel()
-	return true
+	return changed
 }
 
 // SelectedDrawing returns the currently selected drawing's ID, or "".

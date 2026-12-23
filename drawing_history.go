@@ -76,8 +76,13 @@ func (c *Chart) clearDrawingHistory() {
 	c.drawing.redoStack = nil
 }
 
-func (c *Chart) cancelTransientDrawingForHistory() {
+// cancelDrawingEdit drops every uncommitted drawing edit. An active drag first
+// restores its original geometry; selection and history stay untouched.
+func (c *Chart) cancelDrawingEdit() bool {
 	s := &c.drawing
+	if s.tool == "" && s.start == nil && s.second == nil && s.draft == nil && s.drag == nil && s.pendingText == "" && c.magnetSnap == nil {
+		return false
+	}
 	if s.drag != nil && s.drag.active {
 		if i := c.drawingIndex(s.drag.orig.ID); i >= 0 {
 			s.items[i] = cloneDrawing(s.drag.orig)
@@ -85,6 +90,7 @@ func (c *Chart) cancelTransientDrawingForHistory() {
 	}
 	s.tool, s.start, s.second, s.draft, s.drag, s.pendingText = "", nil, nil, nil, nil, ""
 	c.magnetSnap = nil
+	return true
 }
 
 // CanUndoDrawing reports whether at least one drawing edit can be undone.
@@ -107,7 +113,7 @@ func (c *Chart) UndoDrawing() bool {
 	if len(s.undoStack) == 0 {
 		return false
 	}
-	c.cancelTransientDrawingForHistory()
+	c.cancelDrawingEdit()
 	current := c.captureDrawingSnapshot()
 	prev := s.undoStack[len(s.undoStack)-1]
 	s.undoStack = s.undoStack[:len(s.undoStack)-1]
@@ -131,7 +137,7 @@ func (c *Chart) RedoDrawing() bool {
 	if len(s.redoStack) == 0 {
 		return false
 	}
-	c.cancelTransientDrawingForHistory()
+	c.cancelDrawingEdit()
 	current := c.captureDrawingSnapshot()
 	next := s.redoStack[len(s.redoStack)-1]
 	s.redoStack = s.redoStack[:len(s.redoStack)-1]
