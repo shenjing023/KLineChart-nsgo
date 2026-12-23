@@ -1,6 +1,7 @@
 package klinechart
 
 import (
+	"math"
 	"time"
 
 	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
@@ -18,13 +19,17 @@ type vwapAccum struct {
 // by natural calendar day in the chart's active timezone. When disabled, values
 // stays nil so zero memory is allocated.
 type vwapState struct {
-	values []float64
-	tz     *time.Location
-	cur    vwapAccum
-	prev   vwapAccum
+	values                []float64
+	tz                    *time.Location
+	cur                   vwapAccum
+	prev                  vwapAccum
+	extent                Range
+	extentValid           bool
+	extentLow, extentHigh float64
 }
 
 func (v *vwapState) reset() {
+	v.extentValid = false
 	v.values = nil
 	v.tz = nil
 	v.cur = vwapAccum{}
@@ -56,6 +61,7 @@ func (v *vwapState) ensure(store *chartcore.Store, tz *time.Location) {
 	if len(v.values) == n && v.tz == tz {
 		return
 	}
+	v.extentValid = false
 	v.values = make([]float64, n)
 	v.tz = tz
 	v.cur = vwapAccum{}
@@ -76,6 +82,9 @@ func (v *vwapState) updateLast(store *chartcore.Store, tz *time.Location, append
 		tz = time.UTC
 	}
 	n := store.Len()
+	if n-1 < v.extent.To && n-1 >= v.extent.From {
+		v.extentValid = false
+	}
 	if v.tz != tz || n == 0 {
 		v.reset()
 		return
@@ -104,6 +113,23 @@ func (v *vwapState) value(i int) (float64, bool) {
 	}
 	val := v.values[i]
 	return val, chartcore.Finite(val)
+}
+
+// visibleExtents includes only actual visible bars and caches the most recent
+// range. Repeated coordinate queries during cursor interaction never rescan
+// unchanged VWAP values; a same-bar edit only invalidates a range it touches.
+func (v *vwapState) visibleExtents(r Range) (float64, float64) {
+	if v.extentValid && v.extent == r {
+		return v.extentLow, v.extentHigh
+	}
+	low, high := math.Inf(1), math.Inf(-1)
+	for i := max(0, r.From); i < min(len(v.values), r.To); i++ {
+		if value, ok := v.value(i); ok {
+			low, high = min(low, value), max(high, value)
+		}
+	}
+	v.extent, v.extentLow, v.extentHigh, v.extentValid = r, low, high, true
+	return low, high
 }
 
 // AveragePriceLineVisible reports whether the intraday VWAP line is shown.
