@@ -444,6 +444,12 @@ func (c *Chart) CancelDrawing() bool {
 // SelectedDrawing returns the currently selected drawing's ID, or "".
 func (c *Chart) SelectedDrawing() string { c.drawing.revision.Get(); return c.drawing.selected }
 
+// ActiveDrawingTool returns the currently armed drawing tool, or "" when idle.
+func (c *Chart) ActiveDrawingTool() DrawingKind {
+	c.drawing.revision.Get()
+	return c.drawing.tool
+}
+
 // DeleteSelectedDrawing deletes the selected drawing, if any.
 func (c *Chart) DeleteSelectedDrawing() bool { return c.RemoveDrawing(c.drawing.selected) }
 

@@ -115,7 +115,6 @@ type workstationApp struct {
 	curBars    []chart.Bar
 	head, end  int
 	epoch      uint64
-	armedCount int
 	saved      chart.DrawingDocument
 	savedOK    bool
 	stopReplay func() bool
@@ -134,7 +133,6 @@ type workstationApp struct {
 	markersEnabled *core.Signal[bool]
 	extraInd       *core.Signal[string]
 	replaying      *core.Signal[bool]
-	activeTool     *core.Signal[chart.DrawingKind]
 	timeframeSig   *core.Signal[string]
 	latestQuote    *core.Signal[quoteSnap]
 	loadedCount    *core.Signal[int]
@@ -198,7 +196,6 @@ func newWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawing
 		markersEnabled: core.NewSignal(cx, false),
 		extraInd:       core.NewSignal(cx, o.indicator),
 		replaying:      core.NewSignal(cx, false),
-		activeTool:     core.NewSignal(cx, chart.DrawingKind("")),
 		timeframeSig:   core.NewSignal(cx, meta.Interval),
 		latestQuote:    core.NewSignal(cx, quoteSnap{}),
 		winSize:        core.NewSignal(cx, core.Size{Width: defaultWindowW, Height: defaultWindowH}),

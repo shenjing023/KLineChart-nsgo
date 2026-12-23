@@ -168,7 +168,6 @@ func (a *workstationApp) switchTimeframe(tf string) {
 		a.head, a.end = nextHead, nextEnd
 		a.epoch = newEpoch
 		a.meta = nextMeta
-		a.activeTool.Set("")
 		a.markersEnabled.Set(false)
 		a.timeframeSig.Set(tf)
 		a.syncLatestFromSlice(a.curBars[a.head:a.end])
@@ -281,7 +280,6 @@ func (a *workstationApp) toggleBoxZoom() {
 		a.status.Set("已取消框选放大")
 		return
 	}
-	a.activeTool.Set("")
 	a.c.BeginBoxZoom()
 	a.status.Set("拖拽框选区间放大 [Esc 取消]")
 }
@@ -389,16 +387,12 @@ func (a *workstationApp) toggleMarkers() {
 }
 
 func (a *workstationApp) isToolActive(kind chart.DrawingKind) bool {
-	if a.activeTool.Get() != kind {
-		return false
-	}
-	return len(a.c.SnapshotDrawings().Drawings) == a.armedCount && a.c.SelectedDrawing() == ""
+	return a.c.ActiveDrawingTool() == kind
 }
 
 func (a *workstationApp) armDrawing(kind chart.DrawingKind, msg string) {
 	if a.isToolActive(kind) {
 		a.c.CancelDrawing()
-		a.activeTool.Set("")
 		a.status.Set("已取消画线")
 		return
 	}
@@ -406,20 +400,16 @@ func (a *workstationApp) armDrawing(kind chart.DrawingKind, msg string) {
 		a.notify("", err)
 		return
 	}
-	a.armedCount = len(a.c.SnapshotDrawings().Drawings)
-	a.activeTool.Set(kind)
 	a.status.Set(msg)
 }
 
 func (a *workstationApp) deleteDrawing() {
-	a.activeTool.Set("")
 	if a.c.DeleteSelectedDrawing() {
 		a.status.Set("已删除画线")
 	}
 }
 
 func (a *workstationApp) clearAllDrawings() {
-	a.activeTool.Set("")
 	doc := a.c.SnapshotDrawings()
 	if len(doc.Drawings) == 0 {
 		return
@@ -449,12 +439,10 @@ func (a *workstationApp) restoreDrawings() {
 		a.status.Set("暂无已保存画线")
 		return
 	}
-	a.activeTool.Set("")
 	a.notify("画线已恢复", a.c.RestoreDrawings(a.saved))
 }
 
 func (a *workstationApp) toggleMeasure() {
-	a.activeTool.Set("")
 	if a.c.MeasureActive() {
 		a.c.CancelMeasure()
 		a.status.Set("已退出波段测距")
@@ -482,14 +470,12 @@ func (a *workstationApp) cycleMagnet() {
 }
 
 func (a *workstationApp) undoDrawing() {
-	a.activeTool.Set("")
 	if a.c.UndoDrawing() {
 		a.status.Set("已撤销画线")
 	}
 }
 
 func (a *workstationApp) redoDrawing() {
-	a.activeTool.Set("")
 	if a.c.RedoDrawing() {
 		a.status.Set("已重做画线")
 	}

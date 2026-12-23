@@ -538,3 +538,98 @@ func TestToolSwitchReleasesDraftPane(t *testing.T) {
 		})
 	}
 }
+
+func TestActiveDrawingToolTracksStateAndReacts(t *testing.T) {
+	bars := historyBars(120)
+	var c *Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = New(cx, Options{Height: 575, TestID: "chart"})
+		if err := c.SetData(bars); err != nil {
+			t.Error(err)
+		}
+		return core.View{
+			Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)},
+			Children: []core.Node{
+				c.View(),
+				core.Text{TestID: "tool", ContentFunc: func() string { return string(c.ActiveDrawingTool()) }},
+			},
+		}
+	}, nsgotest.Size(1180, 620))
+	app.Settle()
+	check := func(want DrawingKind) {
+		t.Helper()
+		if got := app.Find("id:tool").Text; got != string(want) {
+			t.Fatalf("reactive ActiveDrawingTool = %q, want %q", got, want)
+		}
+	}
+	check("")
+
+	var p1, p2 core.Point
+	app.Post(func() {
+		if got := c.ActiveDrawingTool(); got != "" {
+			t.Fatalf("initial ActiveDrawingTool = %q", got)
+		}
+		if err := c.BeginDrawing(TrendLine); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.ActiveDrawingTool(); got != TrendLine {
+			t.Fatalf("after BeginDrawing = %q", got)
+		}
+		vr := c.VisibleRange()
+		f := c.coordinateFrameFor(c.bounds)
+		a, ok1 := c.screenAt(f, DataPoint{Pane: PricePane, Timestamp: bars[vr.From+5].Timestamp, Value: bars[vr.From+5].Close})
+		b, ok2 := c.screenAt(f, DataPoint{Pane: PricePane, Timestamp: bars[vr.From+10].Timestamp, Value: bars[vr.From+10].Close})
+		if !ok1 || !ok2 {
+			t.Fatal("drawing anchor points are not convertible")
+		}
+		p1 = core.Point{X: core.Points(a.X), Y: core.Points(a.Y)}
+		p2 = core.Point{X: core.Points(b.X), Y: core.Points(b.Y)}
+	})
+	app.Settle()
+	check(TrendLine)
+
+	app.PressAt("id:chart", p1)
+	app.PressAt("id:chart", p2)
+	app.Settle()
+	check("")
+
+	app.Post(func() {
+		if err := c.BeginTextDrawing("note"); err != nil {
+			t.Fatal(err)
+		}
+		if got := c.ActiveDrawingTool(); got != TextAnnotation {
+			t.Fatalf("after BeginTextDrawing = %q", got)
+		}
+	})
+	app.Settle()
+	check(TextAnnotation)
+	app.Post(func() {
+		if !c.CancelDrawing() {
+			t.Fatal("CancelDrawing reported no change")
+		}
+		if got := c.ActiveDrawingTool(); got != "" {
+			t.Fatalf("after CancelDrawing = %q", got)
+		}
+	})
+	app.Settle()
+	check("")
+
+	app.Post(func() {
+		if err := c.BeginDrawing(HorizontalLine); err != nil {
+			t.Fatal(err)
+		}
+		c.BeginMeasure()
+		if got := c.ActiveDrawingTool(); got != "" || !c.MeasureActive() {
+			t.Fatalf("after BeginMeasure: tool=%q measure=%v", got, c.MeasureActive())
+		}
+		if err := c.BeginDrawing(VerticalLine); err != nil {
+			t.Fatal(err)
+		}
+		c.BeginBoxZoom()
+		if got := c.ActiveDrawingTool(); got != "" || !c.BoxZoomActive() {
+			t.Fatalf("after BeginBoxZoom: tool=%q box=%v", got, c.BoxZoomActive())
+		}
+	})
+	app.Settle()
+	check("")
+}
