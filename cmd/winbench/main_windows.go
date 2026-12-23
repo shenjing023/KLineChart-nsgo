@@ -803,8 +803,18 @@ func executeBenchmark(
 	}
 	var liveSamples []float64
 	var events []liveEvent
+	// The previous-state precondition capture runs outside the scheduled to
+	// submission window: once before the clock starts and then right after
+	// each event, while the screen still shows the observed state.
+	preStart := time.Now()
+	if err := tailProbe.Capture(tailX, tailY, beforeTail); err != nil {
+		return rep, err
+	}
+	preEnd := time.Now()
 	liveStart := time.Now()
 	elapsed := func() float64 { return float64(time.Since(liveStart).Nanoseconds()) / 1e6 }
+	beforeCaptureStart := float64(preStart.Sub(liveStart).Nanoseconds()) / 1e6
+	beforeCaptureEnd := float64(preEnd.Sub(liveStart).Nanoseconds()) / 1e6
 	previous := 4 // initial fixture volume 160,000
 	for k := range liveTicks {
 		scheduled := liveStart.Add(time.Duration(k) * 100 * time.Millisecond)
@@ -813,15 +823,23 @@ func executeBenchmark(
 		}
 		current := k%8 + 1
 		e := liveEvent{Index: k, ExpectedLevel: current, PlannedMs: float64(k * 100)}
+		wake := elapsed()
+		e.WakeMs = &wake
 		if time.Since(scheduled) >= 100*time.Millisecond {
 			e.Status = "expired_slot"
 			events = append(events, e)
 			continue
 		}
-		if err := tailProbe.Capture(tailX, tailY, beforeTail); err != nil {
-			return rep, err
+		beforeStart, beforeEnd := beforeCaptureStart, beforeCaptureEnd
+		e.BeforeCaptureStartMs = &beforeStart
+		e.BeforeCaptureEndMs = &beforeEnd
+		prevLevel := 0
+		if previous != current && isLevel(beforeTail, previous) {
+			prevLevel = previous
+		} else if level, ok := matchingLevel(beforeTail, isLevel, current); ok {
+			prevLevel = level
 		}
-		e.PreviousStateOK = isLevel(beforeTail, previous) && previous != current
+		e.PreviousStateOK = prevLevel != 0
 		if time.Since(scheduled) >= 100*time.Millisecond {
 			e.Status = "expired_slot"
 			events = append(events, e)
@@ -832,7 +850,14 @@ func executeBenchmark(
 		tInput := time.Now()
 		submitted := elapsed()
 		e.SubmittedMs = &submitted
-		cx.Post(func() { tickDone <- c.UpdateBar(tickBar) })
+		cx.Post(func() {
+			received := elapsed()
+			e.EngineReceivedMs = &received
+			err := c.UpdateBar(tickBar)
+			done := elapsed()
+			e.UpdateDoneMs = &done
+			tickDone <- err
+		})
 		lat, ok, perr := waitForPixels(tailProbe, tailX, tailY, afterTail, tInput, 90*time.Millisecond, func(b []byte) bool {
 			return e.PreviousStateOK && isLevel(b, current)
 		})
@@ -858,8 +883,17 @@ func executeBenchmark(
 			e.Status = "matched"
 			liveSamples = append(liveSamples, ms)
 		}
-		previous = current
+		if ok {
+			previous = current
+		} else if prevLevel != 0 {
+			previous = prevLevel
+		}
 		events = append(events, e)
+		beforeCaptureStart = elapsed()
+		if err := tailProbe.Capture(tailX, tailY, beforeTail); err != nil {
+			return rep, err
+		}
+		beforeCaptureEnd = elapsed()
 	}
 	rep.LiveEvents = events
 

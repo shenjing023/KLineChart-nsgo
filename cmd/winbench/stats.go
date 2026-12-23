@@ -117,14 +117,25 @@ func tailTickBar(base klinechart.Bar, step int) klinechart.Bar {
 const latencyBudgetMs = 33.3
 
 // All times use a common monotonic origin at the start of the live fixture.
+// Wake, capture and engine timestamps split scheduling delay from rendering;
+// PlannedMs, SubmittedMs, ObservedMs and the 33.3 ms deadline remain the
+// scoring basis. BeforeCaptureStartMs/BeforeCaptureEndMs record the fresh
+// previous-state capture prepared after the preceding event (or before the
+// clock for the first event), so the precondition check stays outside the
+// scheduled-to-submission window.
 type liveEvent struct {
-	Index           int      `json:"index"`
-	ExpectedLevel   int      `json:"expected_level"`
-	PlannedMs       float64  `json:"planned_ms"`
-	SubmittedMs     *float64 `json:"submitted_ms"`
-	ObservedMs      *float64 `json:"observed_ms"`
-	PreviousStateOK bool     `json:"previous_state_ok"`
-	Status          string   `json:"status"`
+	Index                int      `json:"index"`
+	ExpectedLevel        int      `json:"expected_level"`
+	PlannedMs            float64  `json:"planned_ms"`
+	WakeMs               *float64 `json:"wake_ms"`
+	BeforeCaptureStartMs *float64 `json:"before_capture_start_ms"`
+	BeforeCaptureEndMs   *float64 `json:"before_capture_end_ms"`
+	SubmittedMs          *float64 `json:"submitted_ms"`
+	EngineReceivedMs     *float64 `json:"engine_received_ms"`
+	UpdateDoneMs         *float64 `json:"update_done_ms"`
+	ObservedMs           *float64 `json:"observed_ms"`
+	PreviousStateOK      bool     `json:"previous_state_ok"`
+	Status               string   `json:"status"`
 }
 
 // stateMatches classifies each interior probe pixel by comparing it to
@@ -184,6 +195,19 @@ func stateMatchesBand(column []byte, filledRow, emptyRow int, rows []int, expect
 
 func colorDistance(a, b []byte) int {
 	return absDiff(a[0], b[0]) + absDiff(a[1], b[1]) + absDiff(a[2], b[2])
+}
+
+// matchingLevel returns the fixture volume level shown by b, excluding the
+// target level of the next update. The live loop uses it to recover the
+// previous-state check after a missed or late frame while still rejecting
+// partial, inverse or unrelated pixels.
+func matchingLevel(b []byte, isLevel func([]byte, int) bool, current int) (int, bool) {
+	for level := 1; level <= 8; level++ {
+		if level != current && isLevel(b, level) {
+			return level, true
+		}
+	}
+	return 0, false
 }
 
 // scoreLiveDeadline counts only observed, correctly paired events measured

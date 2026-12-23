@@ -158,3 +158,16 @@ func TestVolumeProbeIgnoresSingleGridPixel(t *testing.T) {
 		t.Fatal("inconsistent state accepted")
 	}
 }
+
+func TestMatchingLevelExcludesTargetAndRejectsUnknown(t *testing.T) {
+	isLevel := func(b []byte, level int) bool { return len(b) == 1 && int(b[0]) == level }
+	if level, ok := matchingLevel([]byte{3}, isLevel, 5); !ok || level != 3 {
+		t.Fatalf("matchingLevel = %d, %v; want 3, true", level, ok)
+	}
+	if level, ok := matchingLevel([]byte{5}, isLevel, 5); ok {
+		t.Fatalf("matchingLevel accepted the target level: %d, true", level)
+	}
+	if _, ok := matchingLevel([]byte{9}, isLevel, 5); ok {
+		t.Fatal("matchingLevel accepted an unknown pixel state")
+	}
+}
