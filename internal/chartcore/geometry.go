@@ -119,11 +119,6 @@ func LayoutPanesConfig(w, h float64, precision int, view Viewport, cfg LayoutCon
 		}
 		g.PriceTop = top
 		g.VolumeBottom = bottom
-		if pw == DefaultPriceWeight && vw == DefaultVolumeWeight {
-			g.VolumeTop = g.VolumeBottom - max(PaneMinVolume, (g.VolumeBottom-g.PriceTop)*.20)
-			g.PriceBottom = g.VolumeTop - PaneGap
-			return g
-		}
 		remaining := max(0, bottom-top-PaneGap-PaneMinPrice-PaneMinVolume)
 		g.PriceBottom = top + PaneMinPrice + remaining*pw/(pw+vw)
 		g.VolumeTop = g.PriceBottom + PaneGap

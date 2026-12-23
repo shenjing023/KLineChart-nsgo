@@ -450,3 +450,19 @@ func TestTenPaneScalesKeepSignedVolumeManualTailAndPan(t *testing.T) {
 	app.Settle()
 	_ = afterPan
 }
+
+func TestTwoPaneDefaultWeightHasNoHeightJump(t *testing.T) {
+	app, c := withChart(t, historyBars(120))
+	app.Post(func() {
+		size := core.Size{Width: 1180, Height: 620}
+		before := c.geometry(size)
+		if err := c.SetPaneWeight(PricePane, chartcore.DefaultPriceWeight+0.01); err != nil {
+			t.Fatal(err)
+		}
+		after := c.geometry(size)
+		if delta := math.Abs(after.PriceBottom - before.PriceBottom); delta >= 1.0 {
+			t.Fatalf("two-pane PriceBottom jumped %g pt after a 0.01 weight change: %g -> %g", delta, before.PriceBottom, after.PriceBottom)
+		}
+	})
+	app.Settle()
+}
