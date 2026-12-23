@@ -1,11 +1,14 @@
 package klinechart
 
 import (
+	"fmt"
+	"maps"
 	"math"
 	"testing"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
 )
 
@@ -171,5 +174,284 @@ func BenchmarkOverlaysPaint100(b *testing.B) {
 	for b.Loop() {
 		d.Reset()
 		c.paintDrawings(d, frame)
+	}
+}
+
+// benchmarkScenarios cover pane-scale construction with no added indicator,
+// a main-pane MA(1), a MACD sub-pane, and all eight custom panes occupied.
+var benchmarkScenarios = []struct {
+	name  string
+	setup func(*testing.B, *Chart)
+}{
+	{"none", func(*testing.B, *Chart) {}},
+	{"MA1", func(b *testing.B, c *Chart) {
+		if err := c.RegisterIndicator("MA1", mustDef(NewMA(1))); err != nil {
+			b.Fatal(err)
+		}
+		if err := c.AddIndicator("MA1", "MA1", PricePane); err != nil {
+			b.Fatal(err)
+		}
+	}},
+	{"MACD", func(b *testing.B, c *Chart) {
+		if err := c.AddPane(PaneOptions{ID: "macd", Label: "MACD"}); err != nil {
+			b.Fatal(err)
+		}
+		if err := c.AddIndicator("MACD", "MACD", "macd"); err != nil {
+			b.Fatal(err)
+		}
+	}},
+	{"eight_panes", func(b *testing.B, c *Chart) {
+		for i := 1; i <= 8; i++ {
+			id := PaneID(fmt.Sprintf("pane-%d", i))
+			if err := c.AddPane(PaneOptions{ID: id, Label: string(id)}); err != nil {
+				b.Fatal(err)
+			}
+			if err := c.AddIndicator("macd-"+string(id), "MACD", id); err != nil {
+				b.Fatal(err)
+			}
+		}
+	}},
+}
+
+var (
+	benchmarkScaleSink  chartcore.PriceScale
+	benchmarkVolumeSink float64
+	benchmarkScalesSink map[PaneID]chartcore.PriceScale
+)
+
+func benchmarkChart(b *testing.B, setup func(*testing.B, *Chart)) (*nsgotest.App, *Chart, []Bar) {
+	b.Helper()
+	bars := make([]Bar, 100_000)
+	for i := range bars {
+		p := 125 + math.Sin(float64(i)/20)*8
+		close := p + float64(i%3-1)
+		bars[i] = Bar{
+			Timestamp: 1_790_000_000_000 + int64(i)*60_000,
+			Open:      p,
+			High:      max(p, close) + .8,
+			Low:       min(p, close) - .8,
+			Close:     close,
+			Volume:    100_000 + float64(i%17)*250,
+		}
+	}
+	var c *Chart
+	app := nsgotest.Start(b, func(cx *core.Scope) core.Node {
+		c = New(cx, Options{Height: 720})
+		if err := c.SetData(bars); err != nil {
+			b.Fatal(err)
+		}
+		setup(b, c)
+		return c.View()
+	}, nsgotest.Size(1280, 720))
+	app.Settle()
+	app.Post(func() { c.ZoomAt(250, 1) })
+	app.Settle()
+	var visible Range
+	app.Post(func() { visible = c.VisibleRange() })
+	app.Settle()
+	if visible.To-visible.From != 250 {
+		b.Fatalf("benchmark fixture has %d visible bars, want 250", visible.To-visible.From)
+	}
+	return app, c, bars
+}
+
+// BenchmarkPaneScales measures the pane scale set built for each frame.
+func BenchmarkPaneScales(b *testing.B) {
+	for _, scenario := range benchmarkScenarios {
+		b.Run(scenario.name, func(b *testing.B) {
+			app, c, _ := benchmarkChart(b, scenario.setup)
+			app.Post(func() {
+				g := c.geometry(c.bounds)
+				r := g.Time.Visible()
+				benchmarkScaleSink, benchmarkVolumeSink, benchmarkScalesSink = c.paneScales(g, r)
+				b.ReportAllocs()
+				for b.Loop() {
+					benchmarkScaleSink, benchmarkVolumeSink, benchmarkScalesSink = c.paneScales(g, r)
+				}
+			})
+			app.Settle()
+		})
+	}
+}
+
+type scaleSnapshot struct {
+	price  chartcore.PriceScale
+	volume float64
+	scales map[PaneID]chartcore.PriceScale
+}
+
+func snapshotScales(c *Chart) scaleSnapshot {
+	g := c.geometry(c.bounds)
+	p, v, scales := c.paneScales(g, g.Time.Visible())
+	delete(scales, PricePane)
+	return scaleSnapshot{price: p, volume: v, scales: scales}
+}
+
+func (s scaleSnapshot) equal(other scaleSnapshot) bool {
+	return s.price == other.price && s.volume == other.volume && maps.Equal(s.scales, other.scales)
+}
+
+func applyTail(b *testing.B, app *nsgotest.App, c *Chart, bar Bar) {
+	b.Helper()
+	var err error
+	app.Post(func() { err = c.UpdateBar(bar) })
+	app.Settle()
+	if err != nil {
+		b.Fatal(err)
+	}
+}
+
+func tailPairs(bars []Bar) (sameFirst, sameSecond, expandFirst, expandSecond Bar) {
+	last := bars[len(bars)-1]
+	visible := bars[len(bars)-250:]
+	minClose, maxHigh := math.Inf(1), math.Inf(-1)
+	for _, bar := range visible[:len(visible)-1] {
+		minClose = min(minClose, bar.Close)
+		maxHigh = max(maxHigh, bar.High)
+	}
+	sameFirst, sameSecond = last, last
+	// Both closes stay inside the last bar's High/Low envelope, so the
+	// effective price scale is unchanged. The first close drops below every
+	// other visible close, changing the raw MA(1) extrema compared with the
+	// second close.
+	sameFirst.Close = minClose - 0.3
+	sameSecond.Close = minClose + 0.4
+	expandFirst, expandSecond = last, last
+	expandFirst.High, expandFirst.Close = maxHigh+10, maxHigh+9.5
+	expandSecond.High, expandSecond.Close = maxHigh+20, maxHigh+19.5
+	return sameFirst, sameSecond, expandFirst, expandSecond
+}
+
+// BenchmarkTailUpdate alternates two closes on the visible last timestamp and
+// measures the mounted update path, separately for same-range and expanded
+// effective ranges.
+func BenchmarkTailUpdate(b *testing.B) {
+	for _, scenario := range benchmarkScenarios {
+		b.Run(scenario.name, func(b *testing.B) {
+			for _, mode := range []string{"same_range", "expand_range"} {
+				b.Run(mode, func(b *testing.B) {
+					app, c, bars := benchmarkChart(b, scenario.setup)
+					sameFirst, sameSecond, expandFirst, expandSecond := tailPairs(bars)
+					first, second := sameFirst, sameSecond
+					if mode == "expand_range" {
+						first, second = expandFirst, expandSecond
+					}
+					applyTail(b, app, c, first)
+					var afterFirst scaleSnapshot
+					app.Post(func() { afterFirst = snapshotScales(c) })
+					app.Settle()
+					applyTail(b, app, c, second)
+					var afterSecond scaleSnapshot
+					app.Post(func() { afterSecond = snapshotScales(c) })
+					app.Settle()
+					if mode == "same_range" && !afterFirst.equal(afterSecond) {
+						b.Fatalf("same_range pair changes effective pane scales: %+v vs %+v", afterFirst, afterSecond)
+					}
+					if mode == "expand_range" && afterFirst.price == afterSecond.price {
+						b.Fatal("expand_range pair keeps the same price axis")
+					}
+
+					var current Bar
+					var err error
+					update := func() { err = c.UpdateBar(current) }
+					current = first
+					app.Post(update)
+					app.Settle()
+					if err != nil {
+						b.Fatal(err)
+					}
+					b.ReportAllocs()
+					for i := 0; b.Loop(); i++ {
+						if i%2 == 0 {
+							current = second
+						} else {
+							current = first
+						}
+						app.Post(update)
+						app.Settle()
+						if err != nil {
+							b.Fatal(err)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+// BenchmarkPanSlabReuse measures panning with the retained strip reused and
+// with out-of-range jumps that force a rebuild.
+func BenchmarkPanSlabReuse(b *testing.B) {
+	for _, scenario := range benchmarkScenarios {
+		b.Run(scenario.name, func(b *testing.B) {
+			b.Run("reuse", func(b *testing.B) {
+				app, c, _ := benchmarkChart(b, scenario.setup)
+				app.Post(func() { c.pointerPan(-0.5) })
+				app.Settle()
+				var slab *panSlab
+				app.Post(func() { slab = c.slide.Get() })
+				app.Settle()
+				if slab == nil {
+					b.Fatal("panning failed to create a retained slab")
+				}
+				var panDelta float64
+				var rebuilt bool
+				pan := func() {
+					c.pointerPan(panDelta)
+					if c.slide.Get() != slab {
+						rebuilt = true
+					}
+				}
+				panDelta = 0.25
+				app.Post(pan)
+				app.Settle()
+				b.ReportAllocs()
+				for i := 0; b.Loop(); i++ {
+					if i%2 == 0 {
+						panDelta = -0.25
+					} else {
+						panDelta = 0.25
+					}
+					app.Post(pan)
+					app.Settle()
+				}
+				if rebuilt {
+					b.Fatal("sub-bar panning replaced the retained slab")
+				}
+			})
+			b.Run("rebuild", func(b *testing.B) {
+				app, c, _ := benchmarkChart(b, scenario.setup)
+				app.Post(func() { c.pointerPan(-120) })
+				app.Settle()
+				var panDelta float64
+				var notRebuilt bool
+				pan := func() {
+					prev := c.slide.Get()
+					c.pointerPan(panDelta)
+					if prev == nil || c.slide.Get() == prev {
+						notRebuilt = true
+					}
+				}
+				panDelta = 120
+				app.Post(pan)
+				app.Settle()
+				panDelta = -120
+				app.Post(pan)
+				app.Settle()
+				b.ReportAllocs()
+				for i := 0; b.Loop(); i++ {
+					if i%2 == 0 {
+						panDelta = 120
+					} else {
+						panDelta = -120
+					}
+					app.Post(pan)
+					app.Settle()
+				}
+				if notRebuilt {
+					b.Fatal("out-of-range panning reused a stale retained slab")
+				}
+			})
+		})
 	}
 }
