@@ -23,23 +23,60 @@ go test ./...
 
 桌面窗口依赖宿主的 NSGo [平台运行要求](https://nsgo.dev/docs/)。测试使用 NSGo 的无窗口测试驱动，检查图表渲染命令和交互。
 
-## 集成
+## 最小可运行示例
 
-在应用的 NSGo 根函数中创建图表并把 `chart.View()` 放进布局：
+将以下代码保存为 `main.go` 后执行 `go run .`。图表使用内置模拟数据，窗口内可直接拖动、缩放和悬停：
 
 ```go
-import klinechart "github.com/shenjing023/KLineChart-nsgo"
+package main
 
-chart := klinechart.New(cx, klinechart.Options{Height: 420})
-if err := chart.SetData([]klinechart.Bar{
-    {Timestamp: 1796601600000, Open: 104.5, High: 106.2, Low: 103.9, Close: 105.7, Volume: 126000},
-}); err != nil {
-    // 交给宿主处理错误。
+import (
+	"math"
+	"time"
+
+	"github.com/nsgo-dev/nsgo"
+	"github.com/nsgo-dev/nsgo/core"
+	klinechart "github.com/shenjing023/KLineChart-nsgo"
+)
+
+func main() { nsgo.Run(root, nsgo.WindowSize(960, 640)) }
+
+func root(cx *core.Scope) core.Node {
+	chart := klinechart.New(cx, klinechart.Options{Height: 520})
+	bars := make([]klinechart.Bar, 120)
+	start := time.Date(2026, time.January, 5, 0, 0, 0, 0, time.UTC).UnixMilli()
+	const day = int64(24 * time.Hour / time.Millisecond)
+	closePrice := 100.0
+	for i := range bars {
+		open := closePrice
+		closePrice = open + math.Sin(float64(i)*0.37)*2.1
+		bars[i] = klinechart.Bar{
+			Timestamp: start + int64(i)*day,
+			Open:      open,
+			High:      max(open, closePrice) + 0.8,
+			Low:       min(open, closePrice) - 0.8,
+			Close:     closePrice,
+			Volume:    120_000 + float64(i%7)*9_000,
+		}
+	}
+	if err := chart.SetData(bars); err != nil {
+		return core.Text{Content: err.Error()}
+	}
+	return chart.View()
 }
-node := chart.View()
 ```
 
-时间戳为 Unix 毫秒。历史记录按时间严格升序排列，默认显示 UTC；可传入应用的交易所时区。背景行情回调经 `cx.Post` 切回 NSGo 引擎线程，再调用 `UpdateBar`。切换品种或周期时使用 `SetSeries`，宿主按序列版本号提交异步更新。
+时间戳为 Unix 毫秒，历史记录按时间严格升序排列，默认显示 UTC；可传入应用的交易所时区。背景行情回调经 `cx.Post` 切回 NSGo 引擎线程，再调用 `UpdateBar`。切换品种或周期时使用 `SetSeries`，宿主按序列版本号提交异步更新。宿主布局、历史分页、指标、画线、联动与导出见[高级接入](docs/INTEGRATION.md)。
+
+## 四皮肤实机截图
+
+Windows 11 x64 上由 `scripts/capture_workstation.ps1 -AllSkins -Scales 100,125,150` 采集（提交 `c883715`，干净工作树，程序版本经 `go version -m` 核对）。每套皮肤覆盖 100%（96 DPI，1206×799）、125%（120 DPI，1506×997）与 150%（144 DPI，1807×1196）三档。下表为 150% 画面，全部 12 张截图索引见 [docs/screenshots/metadata.json](docs/screenshots/metadata.json)。
+
+| 暗夜（obsidian） | 纸墨（paper） |
+| --- | --- |
+| ![暗夜皮肤 150%](docs/screenshots/obsidian-150.png) | ![纸墨皮肤 150%](docs/screenshots/paper-150.png) |
+| 复盘（studio） | 极客（terminal） |
+| ![复盘皮肤 150%](docs/screenshots/studio-150.png) | ![极客皮肤 150%](docs/screenshots/terminal-150.png) |
 
 ## 架构
 
@@ -50,13 +87,38 @@ node := chart.View()
 | Pane 与坐标轴负责窗格、可见区和坐标转换 | `internal/chartcore/viewport.go`、`geometry.go`，管理稳定窗格和共享时间坐标 |
 | View / Widget / Figure 负责绘图 | `render*.go`，底图、实时尾区、绘图和光标分层，记录为 NSGo Canvas 命令 |
 
+分层自上而下如下：
+
+```text
+宿主 NSGo 根节点（cx.Post 回投、布局、窗口）
+        │ 指针 / 滚轮 / 键盘 / 手势事件
+        ▼
+输入与悬停：input.go（手势归属、工具与平移） · hover.go（命中 Memo）
+        │ 状态写入与信号
+        ▼
+图表状态：chart.go · series.go · history.go · panes.go · indicator.go
+          overlays.go · markers.go · sync.go · export.go
+        │ 快照与有效量程
+        ▼
+纯 Go 内核 internal/chartcore：Store · Viewport/Projection
+          Geometry/PriceScale · Ticks · IndicatorSeries（仅标准库）
+        │ 坐标帧
+        ▼
+绘制层：render.go / render_*.go · legends.go · crosshair.go · measure.go
+        -plot（底图） -tail（尾区） -pan（拖动保留条带）
+        -drawings · -hover（按需挂载） -measure · -crosshair-x/y · -cursor
+        │ Canvas 命令
+        ▼
+NSGo 原生 Canvas（无 WebView、无 CGO）
+```
+
 KLineChart 的上游实现为 Apache-2.0；本项目借鉴架构与行为，使用独立的 Go 实现，保留本仓库的 MIT 许可证。不自动连接行情源、不复制上游 JavaScript API；已有能力和明确未移植项见[兼容矩阵](docs/COMPATIBILITY.md)。
 
 ## 功能交付与平台状态
 
 核心功能以纯 Go 内核提供历史前插与连续位置锚定，现已交付多窗格、参数化指标、十种画线、多图联动、零 CGO 离屏导出及中文四皮肤桌面工作台。详见[兼容矩阵](docs/COMPATIBILITY.md)与[API 稳定性审计](docs/API-STABILITY.md)。
 
-Windows 11 x64 是首个计划支持的平台：150% DPI 下的三轮 10 万根端到端压测已通过，详见[绘制性能复验](docs/PERFORMANCE.md)。
+Windows 11 x64 是首个计划支持的平台。`v1.0.0` 候选（提交 `933ff1b`）在 150% DPI、10 万根历史、250 根可见条件下通过 `-RequireOfficial` 正式六轮压测，详见[绘制性能复验](docs/PERFORMANCE.md)。
 
 基础示例中的 **Older → Load history → Next live bar** 用来验证浏览历史时补数据、收实时数据不会把视窗拉走；**Latest** 恢复跟随。`PrependHistory` 只接受严格早于当前首根的有序数据，不负责向外部获取行情。使用 `VisibleRange` 查询数据索引时，请在图表布局后读取。
 
@@ -64,7 +126,7 @@ Windows 11 x64 是首个计划支持的平台：150% DPI 下的三轮 10 万根�
 
 可见蜡烛与成交量按颜色批量交给原生 Canvas。浏览历史时，不在可见区的实时末根更新不会重绘图表。可见的同一根蜡烛在参与绘制的各窗格量程不变时，只重绘尾部窄画布及选中的提示；缩放、追加后跟随最新或数值范围变化时仍刷新完整视图。
 
-鼠标拖动时，保留原生分辨率的平移条带，横向移动已绘制的数据与底部日期刻度，不重复栅格化整张图。条带内纵轴只在新极值需要显示时扩大；拖出条带或松手时按当前可见区重新调整。光标两条细线与提示框分开，停在同一根数据内只移动已绘图形。完整的采样方法、Linux 历史数据及 Windows 11 三轮端到端实测见[绘制性能复验](docs/PERFORMANCE.md)。
+鼠标拖动时，保留原生分辨率的平移条带，横向移动已绘制的数据与底部日期刻度，不重复栅格化整张图。条带内纵轴只在新极值需要显示时扩大；拖出条带或松手时按当前可见区重新调整。光标两条细线与提示框分开，停在同一根数据内只移动已绘图形。完整的采样方法、Linux 历史数据及 Windows 11 正式六轮端到端实测见[绘制性能复验](docs/PERFORMANCE.md)。
 
 ## 原生工作台
 
@@ -124,7 +186,19 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1 -RequireOffi
 powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.tests.ps1
 ```
 
-四皮肤（暗夜、纸墨、复盘、极客）× 100% / 125% / 150% 的窗口截图可用 `scripts/capture_workstation.ps1 -AllSkins -OutDir <目录>` 采集；脚本按窗口句柄截取并记录皮肤、窗口大小、DPI 倍率与提交，避免截入无关窗口。
+v1.0.0 候选（提交 `933ff1b`，tree `2b96b01`，2026-12-23）正式六轮结果：
+
+| 指标 | 预算 | 实测 |
+| --- | --- | --- |
+| 首帧 | ≤ 2000 ms | 34.34–40.32 ms |
+| 拖动 + 十字线 P95 | ≤ 33.3 ms | 18.52–19.23 ms |
+| 10 Hz 实时更新 P95 | ≤ 33.3 ms | 20.99–24.22 ms |
+| 10 Hz 按时次数 | ≥ 95% | 299–300 / 300 |
+| 回收后 Go 堆 | 记录值 | 15.66–21.98 MB |
+
+六条记录 `official_fixture` 与 `pass_all` 均为真。完整采样与诊断见[绘制性能复验](docs/PERFORMANCE.md)。
+
+四皮肤（暗夜、纸墨、复盘、极客）× 100% / 125% / 150% 的窗口截图可用 `scripts/capture_workstation.ps1 -AllSkins -Scales 100,125,150 -OutDir <目录>` 采集；脚本默认从干净工作树重建程序并核对模块版本，按窗口句柄截取物理像素，同时记录皮肤、窗口大小、DPI 倍率、程序 SHA-256 与提交，采集结束后恢复显示倍率。仓库内的 12 张截图与元数据位于 [docs/screenshots](docs/screenshots/metadata.json)。
 
 默认输出 `winbench-report.md` 报告，历史实测结果见[绘制性能复验](docs/PERFORMANCE.md)。分发二进制时随包附带实际项目及依赖的许可证与 NOTICE；可用 `go version -m <binary>` 核对二进制的模块列表，并独立列出嵌入资源和原生运行依赖。
 

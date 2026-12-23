@@ -4,6 +4,15 @@
 原来宿主的 `New`、`View`、`SetData`、`UpdateBar`、`PrependHistory`、
 `PanBars` 和 `ZoomAt` 调用。这些仍可用。
 
+## 快速接入
+
+1. 在宿主 `go.mod` 引入 `github.com/shenjing023/KLineChart-nsgo`；独立模块接入参考 `examples/external-host`。
+2. 在 NSGo 根函数中调用 `klinechart.New(cx, klinechart.Options{Height: 520})`，同一挂载实例创建一个 Chart 与一个 Scope。
+3. 在引擎线程调用 `SetSeries(Series{...}, bars)` 取得代次，将 `chart.View()` 放入宿主布局；简单替换数据可使用 `SetData`。
+4. 后台行情或历史结果经 `cx.Post` 回到引擎线程；`UpdateSeries` / `PrependSeries` 传入代次，`errors.Is(err, klinechart.ErrSeries)` 表示旧订阅。
+5. 交互工具、指标、画线持久化、联动与导出按下方配方调用；所有 `*Chart` 与 `*SyncGroup` 方法均在 NSGo 引擎线程执行。
+6. 离屏导出在引擎线程调用 `PreparePNG` 取得编码函数，编码本身可在后台 goroutine 执行。
+
 ## 独立宿主
 
 `examples/workstation` 仅使用公开接口。作为另一个模块接入时，从该应用
@@ -149,3 +158,176 @@ Series、绘图 ID、形状和时间戳/值/窗格 ID。不持久化像素、数
 - **多图表联动（`SyncGroup`）**：`NewSyncGroup(SyncOptions{Crosshair, TimeRange})` 创建同线程联动控制器，`Add(c)` / `Remove(c)` / `Charts()` 管理最多 8 个独立图表（重复或跨组加入返回 `ErrSync`），并在图表 `Scope` 卸载时自动解绑。十字光标广播携带 `[ts, nextTS)` 以支持日线 `00:00` ↔ 分钟线 `09:30` 跨周期对齐；最新粗周期可以调用 `c.SetSyncLatestBarEnd(unixMillis)` 声明当前末根的右开区间上界（0 清除，追加新数据柱或替换历史会使其失效）；无可信边界时不向前一交易段错配。远程态仅绘制竖线、底部时间浮标、动态图例与 `TooltipFixed`，不触发目标图底图重录。`Chart.Crosshair()` 仍仅反映本地悬停，源端远程同步时间戳通过 `SyncedTimestamp() (int64, bool)` 查询（不保证目标存在可见匹配）。在 `core.Dynamic` 中动态挂载联动副图时，需用 `core.Untracked(sc, ...)` 包裹初始化配置。
 - **纯 Go 离屏快照导出**：`ExportImage(opts ExportOptions) (*image.RGBA, error)` 与 `ExportPNG(w io.Writer, opts ExportOptions) error` 使用纯 Go 零 CGO 光栅器按独立 `Viewport` 副本离屏渲染完整图层（支持未挂载图表、对数/百分比轴、分时面积与高 DPI `PixelRatio`（`0` 与 `(0,1)` 回落 `1.0`，负值或 `>3` 或非有限值返回 `ErrExport`；物理像素上限 `16,000,000`，逻辑尺寸夹紧（宽 `[136, 4096]`、高 `[140, 4096]`））），不修改图表任何运行状态。
 - **独立模块回归与 API 稳定性**：仓内提供独立 Go Module `examples/external-host`（仅依赖公开包）验证外部宿主集成路径，完整公开 API 与 `v1.0.0` 冻结清单见 [API 稳定性审计](API-STABILITY.md)。
+
+## 场景配方
+
+以下片段运行在 NSGo 引擎线程，`cx` 为图表 Scope，`primary` 为已创建的 `*klinechart.Chart`。
+
+### 有界行情回投
+
+后台生产者只保留最新一根待提交行情；同一时刻最多存在一个排队的 `cx.Post` 回调，图表处理慢时旧值被新值覆盖：
+
+```go
+var (
+	feedMu  sync.Mutex
+	pending *klinechart.Bar
+	posted  bool
+)
+
+// publish 可在任意 goroutine 调用。
+publish := func(bar klinechart.Bar) {
+	feedMu.Lock()
+	pending = &bar
+	if posted {
+		feedMu.Unlock()
+		return
+	}
+	posted = true
+	feedMu.Unlock()
+	cx.Post(func() {
+		feedMu.Lock()
+		bar := pending
+		pending = nil
+		posted = false
+		feedMu.Unlock()
+		if bar == nil {
+			return
+		}
+		if err := primary.UpdateSeries(epoch, *bar); err != nil {
+			if errors.Is(err, klinechart.ErrSeries) {
+				return // 序列已切换，旧订阅停止调用 publish。
+			}
+			log.Printf("update series: %v", err)
+		}
+	})
+}
+```
+
+### 分页重试
+
+`SetHistoryHandler` 派发单飞请求；宿主在后台取数并用 `fetchPage func(klinechart.Series, int64) ([]klinechart.Bar, bool, error)` 实现重试、超时与取消。失败调用 `FailHistory` 仅解除当前令牌，下一次用户手势或 `RequestHistory()` 会重新发起：
+
+```go
+primary.SetHistoryHandler(30, func(req klinechart.HistoryRequest) {
+	go func() {
+		page, hasMore, err := fetchPage(req.Series, req.EarliestTime)
+		cx.Post(func() {
+			if err != nil {
+				primary.FailHistory(req.RequestID)
+				log.Printf("fetch history: %v", err)
+				return
+			}
+			if err := primary.ApplyHistoryPage(req.RequestID, page, hasMore); err != nil {
+				if errors.Is(err, klinechart.ErrHistoryRequest) {
+					return // 令牌过期、已取消或序列已切换。
+				}
+				log.Printf("apply history: %v", err)
+			}
+		})
+	}()
+})
+```
+
+### 指标热更新
+
+相同实例 ID 原地替换定义，保留窗格与绘制顺序并重算；注册与挂载 ID 相互独立：
+
+```go
+def, err := klinechart.NewEMA(12, 26)
+if err != nil {
+	log.Printf("indicator definition: %v", err)
+} else if err := primary.RegisterIndicator("EMA-HOST", def); err != nil {
+	log.Printf("register indicator: %v", err)
+} else if err := primary.AddIndicator("ema-host", "EMA-HOST", klinechart.PricePane); err != nil {
+	log.Printf("add indicator: %v", err)
+}
+
+updated, err := klinechart.NewEMA(20, 40)
+if err != nil {
+	log.Printf("indicator update definition: %v", err)
+} else if err := primary.UpdateIndicator("ema-host", updated); err != nil {
+	log.Printf("update indicator: %v", err)
+}
+```
+
+### 画线 JSON v1
+
+`DrawingDocument.Version` 固定为 `1`，样式与文本扩展字段带 `omitempty`。恢复顺序为 `SetSeries`、`AddPane`、`RestoreDrawings`；整批校验失败返回 `ErrDrawing` 并保持旧图形：
+
+```go
+doc := primary.SnapshotDrawings()
+raw, err := json.Marshal(doc)
+if err != nil {
+	log.Printf("snapshot drawings: %v", err)
+} else {
+	// 宿主将 raw 保存到自己的存储。
+	var restored klinechart.DrawingDocument
+	if err := json.Unmarshal(raw, &restored); err != nil {
+		log.Printf("decode drawings: %v", err)
+	} else if err := primary.RestoreDrawings(restored); err != nil {
+		log.Printf("restore drawings: %v", err)
+	}
+}
+```
+
+### 联动
+
+`secondary` 为同一引擎线程上的另一图表。`SyncGroup` 最多容纳 8 个图表，重复加入或加入其他组返回 `ErrSync`；粗周期图可声明最新末根的右开区间上界：
+
+```go
+group := klinechart.NewSyncGroup(klinechart.SyncOptions{Crosshair: true, TimeRange: true})
+if err := group.Add(primary); err != nil {
+	log.Printf("sync add primary: %v", err)
+}
+if err := group.Add(secondary); err != nil {
+	log.Printf("sync add secondary: %v", err)
+}
+// nextDailyOpen 为下一日线开始时间（Unix 毫秒）；0 清除。
+primary.SetSyncLatestBarEnd(nextDailyOpen)
+```
+
+### 动态挂载
+
+在 `core.Dynamic` 中创建并初始化子图表时使用 `core.Untracked`，避免 `Dynamic` 订阅图表内部信号引起重绘循环：
+
+```go
+node := core.Dynamic(func(sc *core.Scope) core.Node {
+	return core.Untracked(sc, func() core.Node {
+		sub := klinechart.New(sc, klinechart.Options{Height: 240, TestID: "sub"})
+		if err := sub.SetTooltipMode(klinechart.TooltipFixed); err != nil {
+			log.Printf("tooltip mode: %v", err)
+		}
+		if _, err := sub.SetSeries(klinechart.Series{Symbol: "SAMPLE", Interval: "1h"}, hourly); err != nil {
+			log.Printf("set series: %v", err)
+		}
+		if err := group.Add(sub); err != nil {
+			log.Printf("sync add sub: %v", err)
+		}
+		return sub.View()
+	})
+})
+```
+
+### 后台编码
+
+`PreparePNG` 在引擎线程记录不可变快照并返回编码函数；编码函数不访问 Chart，可在后台运行，图表随后变化或卸载均不影响结果。同一快照的并发编码串行执行，多次 `PreparePNG` 得到相互独立的快照。`ExportPNG` 与 `ExportImage` 同步在调用线程渲染：
+
+```go
+if encode, err := primary.PreparePNG(klinechart.ExportOptions{Width: 1280, Height: 720, PixelRatio: 2}); err != nil {
+	log.Printf("prepare png: %v", err) // ErrExport；物理像素不超过 16,000,000。
+} else {
+	go func() {
+		f, err := os.Create("snapshot.png")
+		if err != nil {
+			log.Printf("create snapshot: %v", err)
+			return
+		}
+		defer f.Close()
+		if err := encode(f); err != nil {
+			log.Printf("encode png: %v", err)
+		}
+	}()
+}
+```
+
+`ExportOptions` 的逻辑尺寸夹紧到宽 `[136, 4096]`、高 `[140, 4096]`；`PixelRatio` 为 `0` 或 `(0, 1)` 时按 `1.0` 处理，负值、`> 3` 或非有限值返回 `ErrExport`。

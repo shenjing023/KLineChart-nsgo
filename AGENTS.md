@@ -68,7 +68,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1 -Quick      
 powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1                   # 正式 6 轮（baseline/features 各 3 轮）
 powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1 -RequireOfficial  # 严格验收：拒绝快速/单场景/脏树并校验六条记录
 powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.tests.ps1             # 严格判定夹具与脏树检查
-powershell -ExecutionPolicy Bypass -File .\scripts\capture_workstation.ps1 -AllSkins -OutDir ..\klinechart-screenshots  # 四皮肤窗口截图
+powershell -ExecutionPolicy Bypass -File .\scripts\capture_workstation.ps1 -AllSkins -Scales 100,125,150 -OutDir ..\klinechart-screenshots  # 四皮肤 × 三档 DPI 实机截图
 ```
 
 ## 5. 工作流约束

@@ -109,12 +109,12 @@
 **工作台。** 调整 `examples/workstation/skins.go`、`examples/workstation/chrome.go`、`examples/workstation/toolbar.go`、`examples/workstation/layout.go`，扩展 `examples/workstation/skins_test.go`。以暗夜、纸墨、复盘、极客为四行，100%、125%、150% 为三列，记录十二组画面。100% 与 150% 为发布规范必验，125% 为本次补充。新增 `scripts/capture_workstation.ps1`，将实际窗口截图保存到指定目录，记录皮肤、窗口大小、倍率与提交，避免截入无关窗口。
 
 - [x] 同一目标移动时 `plot`、`drawings` 和已挂载的 `hover` 画布保持稳定，跨目标仅更新必要图层。本地与远端光标均不重录底图，远端同步不触发本地高亮。空闲磁铁零探测。
-- [ ] 四皮肤切换保留历史位置、回放进度和画线。复盘与极客验证分屏、信息框模式和截图。悬浮框、游标轴标签与宿主外框通过实时图层及窗口截图检查，组件导出仅核对其实际录制内容。
+- [x] 四皮肤切换保留历史位置、回放进度和画线。复盘与极客验证分屏、信息框模式和截图。悬浮框、游标轴标签与宿主外框通过实时图层及窗口截图检查，组件导出仅核对其实际录制内容。
 
 ### 07　文档与公开 API 定稿
 
-- [ ] `README.md` 增加最小可运行示例、四皮肤实机截图、分层图和带版本的性能摘要。`docs/INTEGRATION.md` 收纳快速接入和场景配方，沿用顶层四份基线的[目录契约](../rules/directory-and-naming.md)。
-- [ ] 补全 GoDoc 和可运行的 `Example*`，通过 `go doc -all .` 对照候选前后的导出符号、参数、常量、错误和零值。配方覆盖有界行情回投、分页重试、指标热更新、JSON v1、联动、动态挂载及后台编码。`PreparePNG` 在引擎线程执行，返回的编码函数可在后台使用。
+- [x] `README.md` 增加最小可运行示例、四皮肤实机截图、分层图和带版本的性能摘要。`docs/INTEGRATION.md` 收纳快速接入和场景配方，沿用顶层四份基线的[目录契约](../rules/directory-and-naming.md)。
+- [x] 补全 GoDoc 和可运行的 `Example*`，通过 `go doc -all .` 对照候选前后的导出符号、参数、常量、错误和零值。配方覆盖有界行情回投、分页重试、指标热更新、JSON v1、联动、动态挂载及后台编码。`PreparePNG` 在引擎线程执行，返回的编码函数可在后台使用。
 - [x] 同步 `export.go`、`series.go`、`docs/API-STABILITY.md` 与对应规则。明确负倍率返回 `ErrExport`，0 至小于 1 回落为 1，大于 3 或非有限值拒绝，最小逻辑尺寸为 136×140。说明切换时区会影响 VWAP 的自然日边界。补倍率、像素上限及跨日测试。
 - [x] 更新 `AGENTS.md` 中受影响的文件路由和验收命令。新增悬停层时按 [ADR 索引](../adr/README.md) 记录分层决策并同步渲染规则。将 `docs/COMPATIBILITY.md` 的历史结果与候选验收记录分开。
 

@@ -32,8 +32,11 @@ func TestParseSkinID(t *testing.T) {
 }
 
 func TestSkinsSwitchWithoutLosingDrawingsOrHistoryMode(t *testing.T) {
+	var host *workstationApp
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return Workstation(cx, demoBars())
+		var node core.Node
+		host, node = newWorkstation(cx, demoBars(), demoDataID, "", hostOptions{})
+		return node
 	}, nsgotest.Size(1190, 760))
 
 	app.Press("id:horizontal")
@@ -42,6 +45,19 @@ func TestSkinsSwitchWithoutLosingDrawingsOrHistoryMode(t *testing.T) {
 	app.Press("id:older")
 	if s := app.Find("id:work-state").Text; !strings.HasPrefix(s, "历史 ·") {
 		t.Fatalf("expected history mode before switch, got %q", s)
+	}
+	app.Press("id:replay")
+	app.Advance(350 * time.Millisecond)
+	app.Press("id:replay")
+	if host.replaying.Get() {
+		t.Fatal("expected replay to pause before switch")
+	}
+	if !strings.HasPrefix(app.Find("id:work-state").Text, "历史 ·") {
+		t.Fatalf("expected history mode and replay progress before switch, got %q", app.Find("id:work-state").Text)
+	}
+	head, end, loaded := host.head, host.end, host.loadedCount.Get()
+	if end <= head || loaded != end-head {
+		t.Fatalf("invalid replay progress before switch: head=%d end=%d loaded=%d", head, end, loaded)
 	}
 
 	for _, id := range []string{"skin-paper", "skin-studio", "skin-terminal", "skin-obsidian"} {
@@ -52,6 +68,10 @@ func TestSkinsSwitchWithoutLosingDrawingsOrHistoryMode(t *testing.T) {
 		}
 		if st := app.Find("id:work-state").Text; !strings.HasPrefix(st, "历史 ·") {
 			t.Fatalf("skin %s reset history mode: %q", id, st)
+		}
+		if host.head != head || host.end != end || host.loadedCount.Get() != loaded || host.replaying.Get() {
+			t.Fatalf("skin %s changed history position or replay progress: head=%d end=%d loaded=%d replaying=%v",
+				id, host.head, host.end, host.loadedCount.Get(), host.replaying.Get())
 		}
 	}
 }

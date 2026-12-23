@@ -146,6 +146,11 @@ type workstationApp struct {
 }
 
 func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawingPath string, o hostOptions) core.Node {
+	_, node := newWorkstation(cx, bars, meta, drawingPath, o)
+	return node
+}
+
+func newWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawingPath string, o hostOptions) (*workstationApp, core.Node) {
 	initialSkin := o.skin
 	if initialSkin == "" {
 		initialSkin = skinObsidian
@@ -241,7 +246,7 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 	initialSlice := a.curBars[a.head:a.end]
 	epoch, err := c.SetSeries(meta, initialSlice)
 	if err != nil {
-		return core.Text{Content: "无法加载行情数据: " + err.Error()}
+		return nil, core.Text{Content: "无法加载行情数据: " + err.Error()}
 	}
 	a.epoch = epoch
 	a.syncLatestFromSlice(initialSlice)
@@ -294,5 +299,5 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 		c.SetHistoryHandler(trigger, a.historyProvider)
 	}
 
-	return a.rootView()
+	return a, a.rootView()
 }

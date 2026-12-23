@@ -16,6 +16,7 @@
 | `docs/rules/` | — | 当前生效的按需加载工程规范模块（短小、单责） | 堆砌历史开发日志 |
 | `docs/adr/` | — | 架构决策记录（`NNNN-kebab-case.md` + `README.md`） | 用 ADR 替代日常 API 手册 |
 | `docs/`（顶层） | — | 仅保留 4 份长期有效基线：`API-STABILITY.md`、`COMPATIBILITY.md`、`INTEGRATION.md`、`PERFORMANCE.md` | 在顶层平铺新的过程性实施日志、旧路线图或零散规范 |
+| `docs/screenshots/` | — | README 引用的四皮肤 × 100%/125%/150% 实机截图与 `metadata.json` 采集索引 | 存放非截图运行产物或手工修改截图 |
 
 ## 2. 源码文件命名契约
 

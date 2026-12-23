@@ -125,6 +125,7 @@ func normalizeExportBasicText(s string) string {
 	return strings.NewReplacer("—", "-", "…", "...", "·", ".").Replace(s)
 }
 
+// Prepare resolves the export face and measures the attributed text.
 func (e *exportFontEngine) Prepare(at *core.AttributedText) core.PreparedText {
 	if at == nil {
 		return exportPreparedText{}
@@ -151,12 +152,18 @@ type exportPreparedText struct {
 	w, h core.Points
 }
 
-func (p exportPreparedText) Measure(core.Points) core.Size    { return core.Size{Width: p.w, Height: p.h} }
+// Measure returns the prepared text extents.
+func (p exportPreparedText) Measure(core.Points) core.Size { return core.Size{Width: p.w, Height: p.h} }
+
+// Layout returns a no-op layout; the export rasterizer draws recorded text runs directly.
 func (p exportPreparedText) Layout(core.Size) core.TextLayout { return exportNopLayout{} }
-func (p exportPreparedText) Release()                         {}
+
+// Release frees no resources because the prepared text holds only measured extents.
+func (p exportPreparedText) Release() {}
 
 type exportNopLayout struct{}
 
+// Release frees no resources for the no-op layout.
 func (exportNopLayout) Release() {}
 
 type rasterPt struct{ x, y float64 }
