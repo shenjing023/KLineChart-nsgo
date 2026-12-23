@@ -104,7 +104,16 @@ func TestNumericWidthReserveAcrossPrecisionDigits(t *testing.T) {
 		t.Fatal("missing price legend")
 	}
 	legendWidth := float64(legend.Frame.Size.Width)
-	if !hasDrawText(legend.Drawing, func(s string) bool { return strings.HasPrefix(s, "C 120.000000") }) {
+	closeX := func(d *core.Drawing, prefix string) float64 {
+		for _, op := range d.Ops {
+			if strings.HasPrefix(op.Text, prefix) {
+				return float64(op.X)
+			}
+		}
+		return -1
+	}
+	beforeX := closeX(legend.Drawing, "C 120.000000")
+	if beforeX < 0 {
 		t.Fatal("price legend does not show the six-decimal close")
 	}
 
@@ -125,7 +134,8 @@ func TestNumericWidthReserveAcrossPrecisionDigits(t *testing.T) {
 	if got := float64(legend2.Frame.Size.Width); got != legendWidth {
 		t.Fatalf("legend canvas width changed across digit boundaries: %g -> %g", legendWidth, got)
 	}
-	if !hasDrawText(legend2.Drawing, func(s string) bool { return strings.HasPrefix(s, "C -12345.678901") }) {
+	afterX := closeX(legend2.Drawing, "C -12345.678901")
+	if afterX < 0 {
 		var texts []string
 		for _, op := range legend2.Drawing.Ops {
 			if op.Text != "" {
@@ -133,6 +143,9 @@ func TestNumericWidthReserveAcrossPrecisionDigits(t *testing.T) {
 			}
 		}
 		t.Fatalf("legend did not render the negative six-decimal price: %v", texts)
+	}
+	if afterX != beforeX {
+		t.Fatalf("closing price column moved across digit boundaries: %g -> %g", beforeX, afterX)
 	}
 
 	app.Post(func() {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -245,6 +246,44 @@ func TestPixelAlignmentAcrossDPIRatios(t *testing.T) {
 				if !isHalfPixel(y * ratio) {
 					t.Fatalf("export grid y=%g is not on a half pixel at ratio %g", y, ratio)
 				}
+			}
+		})
+	}
+}
+
+func TestHollowCandleStrokeAlignsToPixelCenters(t *testing.T) {
+	bars := []Bar{{Timestamp: 60_000, Open: 10, High: 20, Low: 10, Close: 20, Volume: 100}}
+	for _, ratio := range []float64{1, 1.25, 1.5} {
+		t.Run(fmt.Sprintf("%gx", ratio), func(t *testing.T) {
+			c := &Chart{options: Options{Timezone: time.UTC}, precision: 2, theme: DarkTheme(), priceStyle: PriceHollow}
+			if err := c.data.Replace(bars); err != nil {
+				t.Fatal(err)
+			}
+			c.window.Reset(1)
+			size := core.Size{Width: 270, Height: 200}
+			g := c.geometry(size)
+			r := g.Time.Visible()
+			if r.From >= r.To {
+				t.Fatal("fixture has no visible bar")
+			}
+			p, _, _ := c.paneScales(g, r)
+			px := newPixelAlign(ratio, 0)
+			py := func(v float64) float64 { return p.Y(v, g.PriceTop, g.PriceBottom) }
+			body := candleWidth(g.Time.Space())
+			colors := [3]core.Color{core.RGBA(0xff0000, 1), core.RGBA(0x00ff00, 1), core.RGBA(0x0000ff, 1)}
+			d := core.NewDrawing(nil)
+			c.recordStyledPrice(d, g, r, body, py, colors, 0, false, px)
+
+			x := g.Time.Center(r.From)
+			leftCol := int(math.Floor(px.strokeX(x-body/2) * ratio))
+			midY := px.strokeY((py(bars[0].Open) + py(bars[0].Close)) / 2)
+			midRow := int(math.Floor(midY * ratio))
+			img := rasterizeDrawing(d, int(size.Width), int(size.Height), ratio, newExportFontEngine(nil))
+			if px := img.RGBAAt(leftCol, midRow); px.R < 250 || px.A < 250 {
+				t.Fatalf("left body edge pixel = %+v, want full red at pixel center", px)
+			}
+			if px := img.RGBAAt(leftCol-1, midRow); px.A != 0 {
+				t.Fatalf("stroke leaked into the adjacent column: %+v", px)
 			}
 		})
 	}

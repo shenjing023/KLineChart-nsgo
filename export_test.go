@@ -383,13 +383,39 @@ func TestExportRatioAndMinimumSizeBoundaries(t *testing.T) {
 			}
 		})
 	}
-	var img *image.RGBA
-	var err error
-	app.Post(func() {
-		img, err = c.ExportImage(ExportOptions{Width: 40, Height: 50, PixelRatio: 1})
-	})
-	app.Settle()
-	if err != nil || img.Bounds().Dx() != 136 || img.Bounds().Dy() != 140 {
-		t.Fatalf("minimum logical size = %v, %v; want 136x140", img, err)
+	for _, tc := range []struct {
+		name    string
+		width   int
+		height  int
+		wantErr bool
+		wantW   int
+		wantH   int
+	}{
+		{"minimum size clamps", 40, 50, false, 136, 140},
+		{"below minimum clamps", 135, 139, false, 136, 140},
+		{"width above maximum rejected", 4097, 160, true, 0, 0},
+		{"height above maximum rejected", 240, 4097, true, 0, 0},
+		{"maximum width accepted", 4096, 140, false, 4096, 140},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var img *image.RGBA
+			var err error
+			app.Post(func() {
+				img, err = c.ExportImage(ExportOptions{Width: tc.width, Height: tc.height, PixelRatio: 1})
+			})
+			app.Settle()
+			if tc.wantErr {
+				if !errors.Is(err, ErrExport) {
+					t.Fatalf("err = %v, want ErrExport", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ExportImage failed: %v", err)
+			}
+			if img.Bounds().Dx() != tc.wantW || img.Bounds().Dy() != tc.wantH {
+				t.Fatalf("size = %dx%d, want %dx%d", img.Bounds().Dx(), img.Bounds().Dy(), tc.wantW, tc.wantH)
+			}
+		})
 	}
 }

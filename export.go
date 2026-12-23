@@ -236,7 +236,7 @@ func (c *Chart) recordExport(d *core.Drawing, w, h int, opts ExportOptions) {
 			m := c.makeLegend(slot, g)
 			if m.paint.height > 0 {
 				d.Save().Translate(0, float32(m.y))
-				drawLegend(d, m.paint)
+				drawLegend(d, m.paint, c.precision)
 				d.Restore()
 			}
 		}

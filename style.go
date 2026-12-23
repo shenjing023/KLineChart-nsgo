@@ -144,9 +144,15 @@ func (c *Chart) recordStyledPrice(d *core.Drawing, g chartcore.Geometry, r Range
 			if math.Abs(rawCl-rawOp) < 1 {
 				seg(xx-body/2, top, xx+body/2, top)
 			} else {
-				left, w := px.spanX(xx-body/2, body)
-				topEdge, h := px.spanY(rawOp, rawCl)
-				d.Rect(float32(left), float32(topEdge), float32(w), float32(h))
+				left, right := px.strokeX(xx-body/2), px.strokeX(xx+body/2)
+				topEdge, bottomEdge := px.strokeY(min(rawOp, rawCl)), px.strokeY(max(rawOp, rawCl))
+				if right <= left {
+					right = left + px.width()
+				}
+				if bottomEdge <= topEdge {
+					bottomEdge = topEdge + px.width()
+				}
+				d.Rect(float32(left), float32(topEdge), float32(right-left), float32(bottomEdge-topEdge))
 			}
 		}
 		d.Stroke()

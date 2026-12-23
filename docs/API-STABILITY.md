@@ -72,7 +72,7 @@
 2. **动态挂载隔离**：在 `core.Dynamic(func(sc *core.Scope) core.Node)` 中创建并配置子图表时，应将 `chart.New` 及初始 `SetSeries` / `SetTooltipMode` 包裹在 `core.Untracked(sc, ...)` 中，避免 `Dynamic` 订阅图表内部信号引发响应式循环。
 3. **零值默认值**：
    - `Options{}`：高度回落默认逻辑高度、`Theme == nil` 使用 `DarkTheme()`、`Timezone == nil` 使用 UTC、`PriceDecimals == nil` 默认 2 位小数；非 nil 时钳制到 `[0,12]`，显式指向 0 表示不显示小数。
-   - `ExportOptions{}`：`Width/Height <= 0` 使用当前布局尺寸（未布局回落 `1280×720`），逻辑尺寸夹紧到 `[136, 4096]`；`PixelRatio == 0` 使用 `1.0`，`0 < PixelRatio < 1` 回落为 `1.0`，负数、`> 3.0` 或非有限值返回 `ErrExport`；物理像素超过 `16,000,000` 返回 `ErrExport`。默认包含画线/标记/图例/最新价线且不含鼠标十字线。
+   - `ExportOptions{}`：`Width/Height <= 0` 使用当前布局尺寸（未布局回落 `1280×720`），逻辑尺寸夹紧到宽 `[136, 4096]`、高 `[140, 4096]`；`PixelRatio == 0` 使用 `1.0`，`0 < PixelRatio < 1` 回落为 `1.0`，负数、`> 3.0` 或非有限值返回 `ErrExport`；物理像素超过 `16,000,000` 返回 `ErrExport`。默认包含画线/标记/图例/最新价线且不含鼠标十字线。
 4. **JSON `v1` 持久化承诺**：`DrawingDocument.Version` 固定为 `1`；扩展字段（如 `DrawingStyle`、`Text`）始终带 `omitempty`，保证旧版文档可无损恢复，未知 `kind` 或未知版本整批原子拒绝。
 5. **时区**：`SetTimezone` 同时影响时间轴标签与 VWAP 的自然日边界。切换时区会重置 VWAP 缓存，开启均价线时自动价格量程随之重新计算。
 

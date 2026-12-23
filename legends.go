@@ -191,18 +191,61 @@ func (c *Chart) makeLegend(slot int, g chartcore.Geometry) legendDisplay {
 			maxW = 760.0
 		}
 	}
-	// Reserve room for signed numbers with every decimal place so digit-count
-	// changes keep the canvas geometry stable between ticks.
-	if c.precision > 2 {
-		number := " -" + strings.Repeat("0", 5) + "." + strings.Repeat("0", c.precision)
-		rowReserve := func(count int, tokenWidth float64) float64 {
-			return 16 + float64(count)*tokenWidth + 9*float64(max(0, count-1))
+	// Reserve one stable slot per numeric field so digit-count changes do not
+	// move later tokens or resize the canvas between ticks.
+	rowReserve := func(row *legendRow) float64 {
+		if row.count == 0 {
+			return 0
 		}
-		maxW = max(maxW, rowReserve(first.count, estimateTextWidth("O"+number)))
-		maxW = max(maxW, rowReserve(second.count, estimateTextWidth("MA20"+number)))
+		w := 14.0
+		for i := 0; i < row.count; i++ {
+			token := row.tokens[i].text
+			tokenW := estimateTextWidth(token)
+			if placeholder, ok := legendSlotPlaceholder(token, c.precision); ok {
+				tokenW = max(tokenW, estimateTextWidth(placeholder))
+			}
+			w += tokenW
+			if i > 0 {
+				w += 9
+			}
+		}
+		return w
 	}
+	maxW = max(maxW, rowReserve(first), rowReserve(second))
 	out.paint.width = min(g.Width, maxW)
 	return out
+}
+
+func legendSlotPlaceholder(text string, precision int) (string, bool) {
+	decimals := ""
+	if precision > 0 {
+		decimals = "." + strings.Repeat("0", precision)
+	}
+	for _, prefix := range [...]string{"O ", "H ", "L ", "C ", "MA5 ", "MA10 ", "MA20 ", "AVG "} {
+		if strings.HasPrefix(text, prefix) {
+			return prefix + "-000000" + decimals, true
+		}
+	}
+	if strings.HasPrefix(text, "VOL ") {
+		return "VOL 1.23e+15", true
+	}
+	if text == "—" {
+		return "", false
+	}
+	if idx := strings.LastIndexByte(text, ' '); idx > 0 {
+		return text[:idx+1] + "-1.234e+56", true
+	}
+	return "", false
+}
+
+func legendSlotWidth(d *core.Drawing, text string, precision int) float64 {
+	w := float64(d.MeasureText(text, smallFont))
+	if placeholder, ok := legendSlotPlaceholder(text, precision); ok {
+		if reserved := float64(d.MeasureText(placeholder, smallFont)); reserved > w {
+			w = reserved
+		}
+	}
+	return w
 }
 
 func (c *Chart) legendLayer(id string) core.Node {
@@ -251,14 +294,14 @@ func (c *Chart) legendLayer(id string) core.Node {
 						Width: core.Pt(core.Points(d.width)), Height: core.Pt(core.Points(d.height)),
 						Transform: core.Transform{TranslateY: core.Points(d.y)}}
 				},
-				Draw: func(d *core.Drawing, _ core.Size) { drawLegend(d, paint.Get()) },
+				Draw: func(d *core.Drawing, _ core.Size) { drawLegend(d, paint.Get(), c.precision) },
 			})
 		}
 		return core.View{PointerEvents: core.PointerEventsNone, Style: absolute, Children: children}
 	})
 }
 
-func drawLegend(d *core.Drawing, p legendPaint) {
+func drawLegend(d *core.Drawing, p legendPaint, precision int) {
 	if p.width <= 0 || p.height <= 0 {
 		return
 	}
@@ -274,7 +317,7 @@ func drawLegend(d *core.Drawing, p legendPaint) {
 		x, top := 7.0, float64(y)*legendRowHeight
 		endX := x
 		for i, seg := range row.tokens[:row.count] {
-			w := float64(d.MeasureText(seg.text, smallFont))
+			w := legendSlotWidth(d, seg.text, precision)
 			if x+w+6 > p.width {
 				if i == 0 && p.width > 28 {
 					xs[0] = x
