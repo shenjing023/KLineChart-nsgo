@@ -24,7 +24,7 @@
 
 | 验收项 | 记录内容 | 当前状态 |
 | --- | --- | --- |
-| GitHub CI | 候选完整 SHA、tree、运行链接、Linux 与 Windows 作业结果 | 待执行（未推送候选提交） |
+| GitHub CI | 候选完整 SHA、tree、运行链接、Linux 与 Windows 作业结果 | 通过：候选代码提交 `dd09c7a`；托管 CI 运行于文档归档提交 `8d725b4`（tree `0f64df7`，代码树与 `dd09c7a` 相同）的 [Chart CI #26](https://github.com/shenjing023/KLineChart-nsgo/actions/runs/51336321653)，Linux model and NSGo headless tests（含 gofmt、lint、测试、race、vet 与外部宿主回归）与 Windows x64 example builds 均通过 |
 | 实机交互 | 同一候选在 100% 与 150%（补充 125%）下的截图、操作记录与缺陷复测结果 | 截图矩阵已完成：最终候选提交 `dd09c7a`（产品代码与正式压测提交一致），四皮肤（暗夜、纸墨、复盘、极客）× 100% / 125% / 150% 共 12 组 PNG 与 JSON 元数据，窗口 DPI 为 96 / 120 / 144、物理尺寸为 1206×799 / 1506×997 / 1807×1196，`git_clean=true`、程序 `vcs.revision` 与当前提交一致，位于 `docs/screenshots/`；12 张 PNG 与此前 `c883715` 采集结果逐字节一致。四皮肤切换保留历史位置、回放进度与画线，复盘分屏、信息框三态与 PNG 导出，以及悬停层与底图零重录由无窗口回归覆盖；手势双派发与占位符宽度修复由回归测试覆盖；人工操作记录与缺陷复测记录待补 |
 | 正式压测 | 候选干净检出的 `-RequireOfficial` 六轮结果、设备与二进制信息 | 通过：提交 `dd09c7a`（tree `af68ae2`）六轮全部 PASS；首帧 34.09–53.93 ms，拖动+悬停 P95 18.67–19.14 ms、最低按时 270/273，10 Hz P95 20.62–24.66 ms、按时 299–300/300，回收后堆 15.66–21.98 MB；详见[性能记录](PERFORMANCE.md) |
 | 生产宿主 | 宿主版本、组件 SHA、真实数据窗口、场景结论与证据位置 | 待执行 |
