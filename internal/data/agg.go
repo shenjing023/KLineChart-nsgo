@@ -1,0 +1,276 @@
+package data
+
+// RangeSummary holds aggregated OHLCV statistics over a contiguous logical range.
+type RangeSummary struct {
+	MinLow    float64
+	MaxHigh   float64
+	MaxVolume float64
+	SumVolume float64
+	FirstOpen float64
+	LastClose float64
+	MinIndex  int
+	MaxIndex  int
+	Count     int
+	Valid     bool
+}
+
+func mergeAggNode(a, b AggNode) AggNode {
+	if !a.Valid {
+		return b
+	}
+	if !b.Valid {
+		return a
+	}
+	if b.MinLow < a.MinLow {
+		a.MinLow = b.MinLow
+		a.MinPos = b.MinPos
+	}
+	if b.MaxHigh > a.MaxHigh {
+		a.MaxHigh = b.MaxHigh
+		a.MaxPos = b.MaxPos
+	}
+	if b.MaxVolume > a.MaxVolume {
+		a.MaxVolume = b.MaxVolume
+	}
+	a.SumVolume += b.SumVolume
+	a.LastClose = b.LastClose
+	return a
+}
+
+func mergeSummaryNode(dst *RangeSummary, node AggNode, chunkLogicalBase int) {
+	if !node.Valid {
+		return
+	}
+	minIdx := chunkLogicalBase + int(node.MinPos)
+	maxIdx := chunkLogicalBase + int(node.MaxPos)
+	if !dst.Valid {
+		dst.MinLow = node.MinLow
+		dst.MaxHigh = node.MaxHigh
+		dst.MaxVolume = node.MaxVolume
+		dst.SumVolume = node.SumVolume
+		dst.FirstOpen = node.FirstOpen
+		dst.LastClose = node.LastClose
+		dst.MinIndex = minIdx
+		dst.MaxIndex = maxIdx
+		dst.Valid = true
+		return
+	}
+	if node.MinLow < dst.MinLow {
+		dst.MinLow = node.MinLow
+		dst.MinIndex = minIdx
+	}
+	if node.MaxHigh > dst.MaxHigh {
+		dst.MaxHigh = node.MaxHigh
+		dst.MaxIndex = maxIdx
+	}
+	if node.MaxVolume > dst.MaxVolume {
+		dst.MaxVolume = node.MaxVolume
+	}
+	dst.SumVolume += node.SumVolume
+	dst.LastClose = node.LastClose
+}
+
+func (c *chunk) rebuildL0(g int) {
+	lo := max(c.start, g<<AggL0Shift)
+	hi := min(c.end, (g+1)<<AggL0Shift)
+	if lo >= hi {
+		c.l0[g] = AggNode{}
+		return
+	}
+	minLow := c.lows[lo]
+	maxHigh := c.highs[lo]
+	maxVol := c.volumes[lo]
+	sumVol := c.volumes[lo]
+	minPos := uint16(lo)
+	maxPos := uint16(lo)
+	for p := lo + 1; p < hi; p++ {
+		if l := c.lows[p]; l < minLow {
+			minLow = l
+			minPos = uint16(p)
+		}
+		if h := c.highs[p]; h > maxHigh {
+			maxHigh = h
+			maxPos = uint16(p)
+		}
+		v := c.volumes[p]
+		if v > maxVol {
+			maxVol = v
+		}
+		sumVol += v
+	}
+	c.l0[g] = AggNode{
+		MinLow:    minLow,
+		MaxHigh:   maxHigh,
+		MaxVolume: maxVol,
+		SumVolume: sumVol,
+		FirstOpen: c.opens[lo],
+		LastClose: c.closes[hi-1],
+		MinPos:    minPos,
+		MaxPos:    maxPos,
+		Valid:     true,
+	}
+}
+
+func (c *chunk) rebuildL1(b int) {
+	var acc AggNode
+	base := b << 3
+	for k := range 8 {
+		acc = mergeAggNode(acc, c.l0[base+k])
+	}
+	c.l1[b] = acc
+}
+
+func (c *chunk) rebuildL2() {
+	var acc AggNode
+	for b := range len(c.l1) {
+		acc = mergeAggNode(acc, c.l1[b])
+	}
+	c.l2 = acc
+}
+
+func (c *chunk) rebuildAggAt(off int) {
+	g := off >> AggL0Shift
+	b := off >> AggL1Shift
+	c.rebuildL0(g)
+	c.rebuildL1(b)
+	c.rebuildL2()
+}
+
+func (c *chunk) rebuildAggRange(lo, hi int) {
+	if lo >= hi {
+		return
+	}
+	gFirst := lo >> AggL0Shift
+	gLast := (hi - 1) >> AggL0Shift
+	for g := gFirst; g <= gLast; g++ {
+		c.rebuildL0(g)
+	}
+	bFirst := lo >> AggL1Shift
+	bLast := (hi - 1) >> AggL1Shift
+	for b := bFirst; b <= bLast; b++ {
+		c.rebuildL1(b)
+	}
+	c.rebuildL2()
+}
+
+func (c *chunk) rebuildAllAgg() {
+	clear(c.l0[:])
+	clear(c.l1[:])
+	c.l2 = AggNode{}
+	if c.start >= c.end {
+		return
+	}
+	c.rebuildAggRange(c.start, c.end)
+}
+
+func mergeChunkRaw(dst *RangeSummary, c *chunk, lo, hi, chunkLogicalBase int) {
+	if lo >= hi {
+		return
+	}
+	minLow := c.lows[lo]
+	maxHigh := c.highs[lo]
+	maxVol := c.volumes[lo]
+	sumVol := c.volumes[lo]
+	minPos := uint16(lo)
+	maxPos := uint16(lo)
+	for p := lo + 1; p < hi; p++ {
+		if l := c.lows[p]; l < minLow {
+			minLow = l
+			minPos = uint16(p)
+		}
+		if h := c.highs[p]; h > maxHigh {
+			maxHigh = h
+			maxPos = uint16(p)
+		}
+		v := c.volumes[p]
+		if v > maxVol {
+			maxVol = v
+		}
+		sumVol += v
+	}
+	mergeSummaryNode(dst, AggNode{
+		MinLow:    minLow,
+		MaxHigh:   maxHigh,
+		MaxVolume: maxVol,
+		SumVolume: sumVol,
+		FirstOpen: c.opens[lo],
+		LastClose: c.closes[hi-1],
+		MinPos:    minPos,
+		MaxPos:    maxPos,
+		Valid:     true,
+	}, chunkLogicalBase)
+}
+
+func mergeChunkRange(dst *RangeSummary, c *chunk, lo, hi, chunkLogicalBase int) {
+	if lo == c.start && hi == c.end {
+		mergeSummaryNode(dst, c.l2, chunkLogicalBase)
+		return
+	}
+	bFirst := lo >> AggL1Shift
+	bLast := (hi - 1) >> AggL1Shift
+	for b := bFirst; b <= bLast; b++ {
+		bStart := max(c.start, b<<AggL1Shift)
+		bEnd := min(c.end, (b+1)<<AggL1Shift)
+		subLo := max(lo, bStart)
+		subHi := min(hi, bEnd)
+		if subLo >= subHi {
+			continue
+		}
+		if subLo == bStart && subHi == bEnd {
+			mergeSummaryNode(dst, c.l1[b], chunkLogicalBase)
+			continue
+		}
+		gFirst := subLo >> AggL0Shift
+		gLast := (subHi - 1) >> AggL0Shift
+		for g := gFirst; g <= gLast; g++ {
+			gStart := max(c.start, g<<AggL0Shift)
+			gEnd := min(c.end, (g+1)<<AggL0Shift)
+			rawLo := max(subLo, gStart)
+			rawHi := min(subHi, gEnd)
+			if rawLo >= rawHi {
+				continue
+			}
+			if rawLo == gStart && rawHi == gEnd {
+				mergeSummaryNode(dst, c.l0[g], chunkLogicalBase)
+			} else {
+				mergeChunkRaw(dst, c, rawLo, rawHi, chunkLogicalBase)
+			}
+		}
+	}
+}
+
+// RangeAgg summarizes bars in half-open logical range [from, to).
+// Spanning B full chunks takes O(B) time by reading chunk-level summaries.
+func (s *Store) RangeAgg(from, to int) RangeSummary {
+	if from < 0 {
+		from = 0
+	}
+	if to > s.count {
+		to = s.count
+	}
+	if from >= to {
+		return RangeSummary{}
+	}
+	baseStart := s.chunks[0].start
+	pFrom := from + baseStart
+	pTo := to + baseStart
+	cFirst := pFrom >> ChunkShift
+	cLast := (pTo - 1) >> ChunkShift
+
+	var out RangeSummary
+	out.Count = to - from
+	for ci := cFirst; ci <= cLast; ci++ {
+		ch := s.chunks[ci]
+		lo := ch.start
+		if ci == cFirst {
+			lo = pFrom & ChunkMask
+		}
+		hi := ch.end
+		if ci == cLast {
+			hi = ((pTo - 1) & ChunkMask) + 1
+		}
+		chunkLogicalBase := (ci << ChunkShift) - baseStart
+		mergeChunkRange(&out, ch, lo, hi, chunkLogicalBase)
+	}
+	return out
+}

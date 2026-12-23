@@ -1,0 +1,219 @@
+package data
+
+import (
+	"math"
+	"math/rand/v2"
+	"testing"
+)
+
+func naiveRangeAgg(bars []Bar, from, to int) RangeSummary {
+	if from < 0 {
+		from = 0
+	}
+	if to > len(bars) {
+		to = len(bars)
+	}
+	if from >= to {
+		return RangeSummary{}
+	}
+	out := RangeSummary{
+		MinLow:    bars[from].Low,
+		MaxHigh:   bars[from].High,
+		MaxVolume: bars[from].Volume,
+		SumVolume: bars[from].Volume,
+		FirstOpen: bars[from].Open,
+		LastClose: bars[to-1].Close,
+		MinIndex:  from,
+		MaxIndex:  from,
+		Count:     to - from,
+		Valid:     true,
+	}
+	for i := from + 1; i < to; i++ {
+		if bars[i].Low < out.MinLow {
+			out.MinLow = bars[i].Low
+			out.MinIndex = i
+		}
+		if bars[i].High > out.MaxHigh {
+			out.MaxHigh = bars[i].High
+			out.MaxIndex = i
+		}
+		if bars[i].Volume > out.MaxVolume {
+			out.MaxVolume = bars[i].Volume
+		}
+		out.SumVolume += bars[i].Volume
+	}
+	return out
+}
+
+func assertRangeSummaryEqual(t *testing.T, got, want RangeSummary) {
+	t.Helper()
+	if got.Valid != want.Valid || got.Count != want.Count ||
+		got.MinIndex != want.MinIndex || got.MaxIndex != want.MaxIndex ||
+		got.MinLow != want.MinLow || got.MaxHigh != want.MaxHigh ||
+		got.MaxVolume != want.MaxVolume || got.FirstOpen != want.FirstOpen ||
+		got.LastClose != want.LastClose {
+		t.Fatalf("RangeSummary mismatch:\ngot  %+v\nwant %+v", got, want)
+	}
+	tol := max(1e-6, math.Abs(want.SumVolume)*1e-11)
+	if math.Abs(got.SumVolume-want.SumVolume) > tol {
+		t.Fatalf("SumVolume mismatch: got %.10f want %.10f", got.SumVolume, want.SumVolume)
+	}
+}
+
+func TestRangeAggDifferential(t *testing.T) {
+	const step = int64(60_000)
+	var s Store
+	// Build a multi-chunk store with non-zero chunks[0].start via Replace + Prepend + Update.
+	initial := makeBars(1_700_000_000_000, 5000, step)
+	// Inject flat tie regions to verify earliest-index tie-breaking.
+	for i := 100; i < 180; i++ {
+		initial[i].Low = 50.0
+		initial[i].High = 200.0
+	}
+	if err := s.Replace(initial); err != nil {
+		t.Fatal(err)
+	}
+	prep := makeBars(initial[0].Timestamp-4500*step, 4500, step)
+	if err := s.Prepend(prep); err != nil {
+		t.Fatal(err)
+	}
+	ref := append(append([]Bar(nil), prep...), initial...)
+
+	// Append 350 bars and mutate tail several times.
+	for i := range 350 {
+		nb := makeBars(ref[len(ref)-1].Timestamp+step, 1, step)[0]
+		if i == 100 {
+			nb.Low = 10.0
+			nb.High = 300.0
+		}
+		if _, _, err := s.Update(nb); err != nil {
+			t.Fatal(err)
+		}
+		ref = append(ref, nb)
+	}
+
+	// Deterministic boundary ranges + 300 random ranges.
+	ranges := make([][2]int, 0, 310)
+	ranges = append(ranges,
+		[2]int{0, 0},
+		[2]int{0, 1},
+		[2]int{len(ref) - 1, len(ref)},
+		[2]int{0, len(ref)},
+		[2]int{0, 64},
+		[2]int{63, 65},
+		[2]int{511, 513},
+		[2]int{4095, 4097},
+		[2]int{4490, 4700},
+		[2]int{4096, 8192},
+	)
+	rng := rand.New(rand.NewPCG(2026, 1224))
+	for range 300 {
+		a := rng.IntN(len(ref))
+		b := a + 1 + rng.IntN(len(ref)-a)
+		ranges = append(ranges, [2]int{a, b})
+	}
+	for _, rg := range ranges {
+		got := s.RangeAgg(rg[0], rg[1])
+		want := naiveRangeAgg(ref, rg[0], rg[1])
+		assertRangeSummaryEqual(t, got, want)
+	}
+}
+
+func TestQueryLODDifferentialAndReuse(t *testing.T) {
+	const step = int64(60_000)
+	var s Store
+	bars := makeBars(1_700_000_000_000, 10_000, step)
+	if err := s.Replace(bars); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. maxBuckets > count returns 1 bar per bucket.
+	small := s.QueryLOD(100, 125, 200)
+	if len(small) != 25 {
+		t.Fatalf("len(small) = %d, want 25", len(small))
+	}
+	for i, b := range small {
+		want := bars[100+i]
+		if b.From != 100+i || b.To != 101+i || b.Open != want.Open || b.Close != want.Close {
+			t.Fatalf("small[%d] mismatch: %+v vs %+v", i, b, want)
+		}
+	}
+
+	// 2. Panoramic compression preserves exact OHLCV and min/max ordering.
+	buckets := s.QueryLOD(0, len(bars), 300)
+	if len(buckets) != 300 {
+		t.Fatalf("len(buckets) = %d, want 300", len(buckets))
+	}
+	if buckets[0].From != 0 || buckets[len(buckets)-1].To != len(bars) {
+		t.Fatalf("buckets range = [%d,%d), want [0,%d)", buckets[0].From, buckets[len(buckets)-1].To, len(bars))
+	}
+	for i, bk := range buckets {
+		if i > 0 && bk.From != buckets[i-1].To {
+			t.Fatalf("gap between bucket %d and %d", i-1, i)
+		}
+		want := naiveRangeAgg(bars, bk.From, bk.To)
+		if bk.Open != want.FirstOpen || bk.Close != want.LastClose ||
+			bk.High != want.MaxHigh || bk.Low != want.MinLow ||
+			bk.MaxVolume != want.MaxVolume || bk.MinIndex != want.MinIndex || bk.MaxIndex != want.MaxIndex ||
+			bk.StartTime != bars[bk.From].Timestamp || bk.EndTime != bars[bk.To-1].Timestamp {
+			t.Fatalf("bucket[%d] mismatch: got %+v want %+v", i, bk, want)
+		}
+	}
+
+	// 3. QueryLODInto reuses buffer with zero allocations.
+	buf := make([]OHLCVBucket, 0, 300)
+	allocs := testing.AllocsPerRun(20, func() {
+		buf = s.QueryLODInto(0, len(bars), 300, buf)
+	})
+	if allocs != 0 {
+		t.Fatalf("QueryLODInto allocs = %v, want 0", allocs)
+	}
+}
+
+func BenchmarkStorePrepend100K(b *testing.B) {
+	const step = int64(60_000)
+	base := makeBars(1_700_000_000_000, 100_000, step)
+	page := makeBars(base[0].Timestamp-100*step, 100, step)
+	var s Store
+	b.ReportAllocs()
+	for b.Loop() {
+		b.StopTimer()
+		if err := s.Replace(base); err != nil {
+			b.Fatal(err)
+		}
+		b.StartTimer()
+		if err := s.Prepend(page); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+var benchSummarySink RangeSummary
+
+func BenchmarkStoreRangeAgg50K(b *testing.B) {
+	const step = int64(60_000)
+	var s Store
+	if err := s.Replace(makeBars(1_700_000_000_000, 100_000, step)); err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		benchSummarySink = s.RangeAgg(25_017, 75_017)
+	}
+}
+
+var benchLODSink []OHLCVBucket
+
+func BenchmarkStoreQueryLOD100K(b *testing.B) {
+	const step = int64(60_000)
+	var s Store
+	if err := s.Replace(makeBars(1_700_000_000_000, 100_000, step)); err != nil {
+		b.Fatal(err)
+	}
+	buf := make([]OHLCVBucket, 0, 300)
+	b.ReportAllocs()
+	for b.Loop() {
+		buf = s.QueryLODInto(0, 100_000, 300, buf)
+		benchLODSink = buf
+	}
+}
