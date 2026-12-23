@@ -17,6 +17,7 @@
 | [ADR-0009](0009-chunked-soa-and-lod-pyramid.md) | 分块列式存储（Chunked SoA）与块内聚合金字塔 | Accepted | `internal/data/` |
 | [ADR-0010](0010-unified-compute-dag.md) | 统一同步计算 DAG、无损尾根更新与 2 层指标金字塔 | Accepted | `internal/compute/`、`compute_api.go` |
 | [ADR-0011](0011-frame-state-signals-and-single-track-render.md) | FrameState 懒快照、6+2 路信号扇出与单轨 RenderPass 管线 | Accepted | `internal/gfx/`、`internal/raster/`、`internal/render/` |
+| [ADR-0012](0012-orthogonal-hsm-and-overlay-plugins.md) | 正交交互状态机、统一 HitTest 与开放覆盖层插件体系 | Accepted | `internal/interact/` |
 
 ## 新增 ADR 规则
 

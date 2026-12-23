@@ -1,0 +1,305 @@
+package interact
+
+import (
+	"encoding/json"
+	"math"
+	"testing"
+	"time"
+
+	"github.com/shenjing023/KLineChart-nsgo/internal/data"
+	"github.com/shenjing023/KLineChart-nsgo/internal/gfx"
+	"github.com/shenjing023/KLineChart-nsgo/internal/scene"
+)
+
+type fakeClock struct {
+	now time.Time
+}
+
+func (f *fakeClock) Now() time.Time          { return f.now }
+func (f *fakeClock) Advance(d time.Duration) { f.now = f.now.Add(d) }
+
+func makeInteractFixture(t *testing.T, n int) (*data.Store, *scene.Model, scene.Viewport, FrameContext) {
+	t.Helper()
+	bars := make([]data.Bar, n)
+	for i := range bars {
+		p := 100 + math.Sin(float64(i)/10)*5
+		bars[i] = data.Bar{
+			Timestamp: 1_790_000_000_000 + int64(i)*60_000,
+			Open:      p,
+			High:      p + 2,
+			Low:       p - 2,
+			Close:     p + 0.5,
+			Volume:    1000 + float64(i)*10,
+		}
+	}
+	var store data.Store
+	if err := store.Replace(bars); err != nil {
+		t.Fatal(err)
+	}
+	model := scene.DefaultStockPreset(2)
+	var vp scene.Viewport
+	vp.Reset(n)
+	vp.SetRightOffset(20)
+	vp.Resize(1210)
+	layout := model.Layout(1280, 720, vp)
+	scales := model.ComputeScales(&store, nil, layout, layout.Time.Visible())
+	ctx := FrameContext{
+		Layout:    layout,
+		Scales:    scales,
+		Primary:   &store,
+		Pixel:     gfx.NewPixelAlign(1, 0),
+		Precision: 2,
+		Accent:    gfx.RGB(0x73, 0xb7, 0xfa),
+		BGColor:   gfx.RGB(0x10, 0x17, 0x22),
+		HasPaneAxis: func(pane scene.PaneID, axis scene.AxisID) bool {
+			for _, p := range model.Panes() {
+				if p.ID != pane {
+					continue
+				}
+				for _, a := range p.Axes {
+					if a.ID == axis {
+						return true
+					}
+				}
+			}
+			return false
+		},
+	}
+	return &store, model, vp, ctx
+}
+
+func TestOrthogonalHSMDraftPreservedAcrossViewportPan(t *testing.T) {
+	_, _, _, ctx := makeInteractFixture(t, 200)
+	clk := &fakeClock{now: time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)}
+	ctrl := NewController(nil, clk)
+
+	ctrl.SetTool(ToolDrawing, KindTrendLine)
+	p1 := gfx.Point{X: 300, Y: 200}
+	ctrl.OnMouseDown(ctx, p1, Modifiers{})
+	ctrl.OnMouseUp(ctx, p1, Modifiers{})
+
+	if _, ok := ctrl.Draft(); !ok {
+		t.Fatal("expected active TrendLine draft after point 1")
+	}
+
+	// Drag across viewport (> 6 pt) while in draft step 1 -> must pan WITHOUT losing draft!
+	dragStart := gfx.Point{X: 400, Y: 200}
+	ctrl.OnMouseDown(ctx, dragStart, Modifiers{})
+	rPan := ctrl.OnMouseMove(ctx, gfx.Point{X: 430, Y: 200}, true, Modifiers{})
+	if ctrl.Gesture() != GestureViewportPan || rPan.PanDeltaBars == 0 {
+		t.Fatalf("expected GestureViewportPan with pan delta, got gesture=%v delta=%v", ctrl.Gesture(), rPan.PanDeltaBars)
+	}
+	rUp := ctrl.OnMouseUp(ctx, gfx.Point{X: 430, Y: 200}, Modifiers{})
+	if !rUp.PanFinished {
+		t.Fatal("expected PanFinished on mouse up")
+	}
+	if _, ok := ctrl.Draft(); !ok || ctrl.ToolMode() != ToolDrawing {
+		t.Fatal("viewport pan unexpectedly cancelled TrendLine draft")
+	}
+
+	// Now click point 2 to commit the TrendLine.
+	p2 := gfx.Point{X: 520, Y: 160}
+	ctrl.OnMouseDown(ctx, p2, Modifiers{})
+	rCommit := ctrl.OnMouseUp(ctx, p2, Modifiers{})
+	if !rCommit.MetaChanged || ctrl.Store().Len() != 1 || ctrl.ToolMode() != ToolIdle {
+		t.Fatalf("failed to commit TrendLine after pan: len=%d tool=%v", ctrl.Store().Len(), ctrl.ToolMode())
+	}
+}
+
+func TestFocusLossAndEscapeGestureConsumed(t *testing.T) {
+	_, _, _, ctx := makeInteractFixture(t, 200)
+	clk := &fakeClock{now: time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)}
+	ctrl := NewController(nil, clk)
+
+	// Start box zoom drag then interrupt with Escape -> must enter GestureConsumed.
+	ctrl.SetTool(ToolBoxZoom, "")
+	ctrl.OnMouseDown(ctx, gfx.Point{X: 200, Y: 200}, Modifiers{Shift: true, Ctrl: true})
+	ctrl.OnMouseMove(ctx, gfx.Point{X: 260, Y: 220}, true, Modifiers{Shift: true, Ctrl: true})
+	if ctrl.Gesture() != GestureBoxZoomDrag {
+		t.Fatalf("gesture = %v, want GestureBoxZoomDrag", ctrl.Gesture())
+	}
+	ctrl.OnKeyDown("Escape", Modifiers{})
+	if ctrl.Gesture() != GestureConsumed || ctrl.BoxZoom().Active {
+		t.Fatalf("Escape mid-drag should enter GestureConsumed and cancel box zoom, got gesture=%v box=%+v", ctrl.Gesture(), ctrl.BoxZoom())
+	}
+	// Subsequent mouse move/up must be swallowed.
+	rUp := ctrl.OnMouseUp(ctx, gfx.Point{X: 300, Y: 220}, Modifiers{})
+	if rUp.FocusRange != nil || ctrl.Gesture() != GestureNone {
+		t.Fatalf("GestureConsumed did not absorb MouseUp cleanly: focus=%v gesture=%v", rUp.FocusRange, ctrl.Gesture())
+	}
+
+	// Test Alt+Tab / OnBlur clears stuck Shift/Ctrl and rolls back pan.
+	ctrl.OnMouseDown(ctx, gfx.Point{X: 300, Y: 200}, Modifiers{Shift: true, Ctrl: true})
+	ctrl.OnMouseMove(ctx, gfx.Point{X: 330, Y: 200}, true, Modifiers{Shift: true, Ctrl: true})
+	rBlur := ctrl.OnBlur()
+	if !rBlur.PanFinished || ctrl.ShiftHeld() || ctrl.CtrlHeld() || ctrl.Gesture() != GestureNone {
+		t.Fatalf("OnBlur failed to clear modifiers/gesture: panFin=%v shift=%v ctrl=%v gesture=%v",
+			rBlur.PanFinished, ctrl.ShiftHeld(), ctrl.CtrlHeld(), ctrl.Gesture())
+	}
+}
+
+func TestClockDeterministicAxisDoubleClickAndWheelDebounce(t *testing.T) {
+	_, _, _, ctx := makeInteractFixture(t, 200)
+	clk := &fakeClock{now: time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)}
+	ctrl := NewController(nil, clk)
+
+	// Right axis double-click within 350ms triggers ResetManualScale.
+	axisPt := gfx.Point{X: ctx.Layout.PlotRight() + 20, Y: 200}
+	r1 := ctrl.OnMouseDown(ctx, axisPt, Modifiers{})
+	ctrl.OnMouseUp(ctx, axisPt, Modifiers{})
+	if r1.ResetManualScale != nil {
+		t.Fatal("first axis click should not reset manual scale")
+	}
+	clk.Advance(200 * time.Millisecond)
+	r2 := ctrl.OnMouseDown(ctx, axisPt, Modifiers{})
+	if r2.ResetManualScale == nil {
+		t.Fatal("second axis click within 350ms should trigger ResetManualScale")
+	}
+
+	// Wheel history-edge debounce (200ms) with zero time.Sleep.
+	var vp scene.Viewport
+	vp.Reset(200)
+	vp.Resize(1210)
+	vp.Pan(-200) // scroll to oldest bar (vis.From == 0)
+	model := scene.DefaultStockPreset(2)
+	ctx.Layout = model.Layout(1280, 720, vp)
+	w1 := ctrl.OnWheel(ctx, gfx.Point{X: 300, Y: 200}, -30, 0, 1.0, Modifiers{})
+	if !w1.RequestHistory {
+		t.Fatal("first wheel at left edge should request history")
+	}
+	clk.Advance(100 * time.Millisecond)
+	w2 := ctrl.OnWheel(ctx, gfx.Point{X: 300, Y: 200}, -30, 0, 1.0, Modifiers{})
+	if w2.RequestHistory {
+		t.Fatal("wheel within 200ms debounce window should not re-request history")
+	}
+	clk.Advance(150 * time.Millisecond)
+	w3 := ctrl.OnWheel(ctx, gfx.Point{X: 300, Y: 200}, -30, 0, 1.0, Modifiers{})
+	if !w3.RequestHistory {
+		t.Fatal("wheel after 200ms debounce window should request history again")
+	}
+}
+
+func TestFutureWhitespaceAnchorHitTestNotFiltered(t *testing.T) {
+	store, model, vp, ctx := makeInteractFixture(t, 120)
+	// Place a TrendLine anchored at bar 0 with OffsetBars=125 (lands in future whitespace beyond bar 119!),
+	// then zoom/pan so bar 0 is scrolled OFF the left edge while the future zone is visible!
+	vp.Zoom(12, 1210)
+	ctx.Layout = model.Layout(1280, 720, vp)
+	ctx.Scales = model.ComputeScales(store, nil, ctx.Layout, ctx.Layout.Time.Visible())
+
+	ctrl := NewController(nil, nil)
+	ov := Overlay{
+		ID:   "future-line",
+		Kind: KindTrendLine,
+		Pane: scene.PricePane,
+		Axis: scene.DefaultAxis,
+		Points: []scene.Anchor{
+			{Timestamp: store.Timestamp(0), OffsetBars: 122, Value: 100},
+			{Timestamp: store.Timestamp(0), OffsetBars: 128, Value: 101},
+		},
+	}
+	if err := ctrl.Store().Add(ov, ctrl.Registry(), ctx.HasPaneAxis); err != nil {
+		t.Fatalf("Add future overlay failed: %v", err)
+	}
+	frame, ok := ctrl.frameFor(ctx, scene.PricePane, scene.DefaultAxis)
+	if !ok {
+		t.Fatal("frameFor failed")
+	}
+	p0, ok := frame.AnchorToScreen(ov.Points[0])
+	if !ok {
+		t.Fatal("AnchorToScreen failed for future offset anchor")
+	}
+	hit := ctrl.HitTest(ctx, p0)
+	if hit.Kind != HitOverlayHandle || hit.OverlayID != "future-line" || hit.Handle != 0 {
+		t.Fatalf("future anchor HitTest was wrongly filtered: got %+v", hit)
+	}
+}
+
+func TestOverlayDocumentVersion2AtomicRejectAndPrunePaneUndo(t *testing.T) {
+	store, model, _, ctx := makeInteractFixture(t, 100)
+	if err := model.AddPane(scene.PaneSpec{ID: "macd", Label: "MACD"}); err != nil {
+		t.Fatal(err)
+	}
+	ctrl := NewController(nil, nil)
+	validOv := Overlay{
+		ID:   "ov-keep",
+		Kind: KindHorizontalLine,
+		Pane: scene.PricePane,
+		Axis: scene.DefaultAxis,
+		Points: []scene.Anchor{
+			{Timestamp: store.Timestamp(50), Value: 101.5},
+		},
+		Props: json.RawMessage(`{"tag":"support"}`),
+	}
+	if err := ctrl.Store().Add(validOv, ctrl.Registry(), ctx.HasPaneAxis); err != nil {
+		t.Fatal(err)
+	}
+
+	// Version 1 document must be rejected atomically without altering existing overlays.
+	v1Doc := OverlayDocument{Version: 1, Symbol: "600519.SH", Overlays: []Overlay{validOv}}
+	if err := ctrl.Store().Restore(v1Doc, "600519.SH", ctrl.Registry(), ctx.HasPaneAxis); err != ErrInvalidDocument {
+		t.Fatalf("Restore v1 err = %v, want ErrInvalidDocument", err)
+	}
+	// Cross-symbol mismatch must be rejected atomically.
+	crossSym := ctrl.Store().Snapshot("000001.SZ", "1d")
+	if err := ctrl.Store().Restore(crossSym, "600519.SH", ctrl.Registry(), ctx.HasPaneAxis); err != ErrInvalidDocument {
+		t.Fatalf("Restore cross-symbol err = %v, want ErrInvalidDocument", err)
+	}
+	// Invalid OffsetBars must be rejected atomically.
+	badOffset := OverlayDocument{
+		Version: 2,
+		Overlays: []Overlay{{
+			ID:     "bad",
+			Kind:   KindHorizontalLine,
+			Pane:   scene.PricePane,
+			Points: []scene.Anchor{{Timestamp: store.Timestamp(10), OffsetBars: scene.MaxOffsetBars + 1, Value: 100}},
+		}},
+	}
+	if err := ctrl.Store().Restore(badOffset, "", ctrl.Registry(), ctx.HasPaneAxis); err != ErrInvalidDocument {
+		t.Fatalf("Restore bad offset err = %v, want ErrInvalidDocument", err)
+	}
+	if ctrl.Store().Len() != 1 {
+		t.Fatalf("atomic rejection mutated existing overlays: len=%d", ctrl.Store().Len())
+	}
+
+	// PrunePane must purge undo history so Ctrl+Z cannot resurrect overlays on removed pane.
+	macdOv := Overlay{
+		ID:     "ov-macd",
+		Kind:   KindHorizontalLine,
+		Pane:   "macd",
+		Axis:   scene.DefaultAxis,
+		Points: []scene.Anchor{{Timestamp: store.Timestamp(20), Value: 0.5}},
+	}
+	if err := ctrl.Store().Add(macdOv, ctrl.Registry(), ctx.HasPaneAxis); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.Store().PrunePane("macd")
+	if ctrl.Store().Len() != 1 {
+		t.Fatalf("PrunePane did not remove macd overlay: len=%d", ctrl.Store().Len())
+	}
+	// Undo should undo validOv (not resurrect macdOv), and Redo should never restore macdOv.
+	ctrl.Store().Undo()
+	ctrl.Store().Redo()
+	if _, exists := ctrl.Store().Get("ov-macd"); exists {
+		t.Fatal("Undo/Redo resurrected pruned pane overlay")
+	}
+}
+
+func TestMeasureStatsUsesStoreRangeAgg(t *testing.T) {
+	store, _, _, _ := makeInteractFixture(t, 100)
+	m := MeasureState{
+		Visible: true,
+		Pane:    scene.PricePane,
+		Axis:    scene.DefaultAxis,
+		Start:   scene.Anchor{Timestamp: store.Timestamp(10), Value: 100},
+		End:     scene.Anchor{Timestamp: store.Timestamp(20), Value: 110},
+	}
+	stats, ok := ComputeMeasureStats(store, m)
+	if !ok {
+		t.Fatal("ComputeMeasureStats failed")
+	}
+	wantVol := store.RangeAgg(10, 21).SumVolume
+	if stats.BarCount != 11 || stats.PriceDelta != 10 || math.Abs(stats.PercentChange-10) > 1e-9 || stats.SumVolume != wantVol {
+		t.Fatalf("unexpected MeasureStats: %+v (want vol=%v)", stats, wantVol)
+	}
+}
