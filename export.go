@@ -211,7 +211,7 @@ func (c *Chart) recordExport(d *core.Drawing, w, h int, opts ExportOptions) {
 	// 3. Drawings & measure ruler.
 	if !opts.HideDrawings {
 		c.paintDrawingsWithHitCache(d, frame, false)
-		c.paintMeasure(d, frame)
+		c.paintMeasure(d, frame, false)
 	}
 
 	// 4. Bar markers.

@@ -84,10 +84,10 @@ func (c *Chart) MeasureActive() bool {
 func (c *Chart) MeasureResult() (MeasureStats, bool) {
 	c.measure.revision.Get()
 	c.dataRevision.Get()
-	return c.computeMeasureStats()
+	return c.computeMeasureStats(true)
 }
 
-func (c *Chart) computeMeasureStats() (MeasureStats, bool) {
+func (c *Chart) computeMeasureStats(cacheHistory bool) (MeasureStats, bool) {
 	m := &c.measure
 	if m.start == nil || m.end == nil || c.data.Len() == 0 {
 		return MeasureStats{}, false
@@ -132,7 +132,9 @@ func (c *Chart) computeMeasureStats() (MeasureStats, bool) {
 				values.add(c.data.Bar(i))
 			}
 			values.from, values.to = from, to
-			*cache = values
+			if cacheHistory {
+				*cache = values
+			}
 		}
 	}
 	if hi > historyEnd {
@@ -201,7 +203,7 @@ func (c *Chart) drawMeasure(d *core.Drawing, size core.Size) {
 			c.tailRevision.Get()
 		}
 	}
-	c.paintMeasure(d, c.coordinateFrameFor(size))
+	c.paintMeasure(d, c.coordinateFrameFor(size), true)
 }
 
 func (c *Chart) previewMeasure(p PlotPoint) bool {
@@ -348,7 +350,7 @@ func formatMeasureDuration(ms int64) string {
 	return fmt.Sprintf("%dd", days)
 }
 
-func (c *Chart) paintMeasure(d *core.Drawing, f coordinateFrame) {
+func (c *Chart) paintMeasure(d *core.Drawing, f coordinateFrame, cacheHistory bool) {
 	m := &c.measure
 	if m.start == nil {
 		return
@@ -375,7 +377,7 @@ func (c *Chart) paintMeasure(d *core.Drawing, f coordinateFrame) {
 	if !ok2 {
 		return
 	}
-	stats, ok := c.computeMeasureStats()
+	stats, ok := c.computeMeasureStats(cacheHistory)
 	if !ok {
 		return
 	}
