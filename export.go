@@ -30,7 +30,7 @@ var ErrExport = errors.New("cannot export chart image")
 type ExportOptions struct {
 	Width            int     // Logical width; <=0 uses current layout width (or 1280), clamped to [136, 4096]
 	Height           int     // Logical height; <=0 uses current layout height (or 720), clamped to [140, 4096]
-	PixelRatio       float64 // Output scale; <=0 defaults to 1.0, range [1.0, 3.0]; total pixels <= 16,000,000
+	PixelRatio       float64 // Output scale; 0 and values below 1 default to 1.0; negative, >3.0 or non-finite values return ErrExport; total pixels <= 16,000,000
 	FontData         []byte  // Optional TTF/OTF/TTC font bytes; nil uses platform font then bitmap fallback
 	HideDrawings     bool    // Omit user drawings and measure ruler
 	HideMarkers      bool    // Omit bar markers

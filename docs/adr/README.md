@@ -12,6 +12,7 @@
 | [ADR-0004](0004-single-thread-nsgo-and-untracked-dynamic.md) | 单线程引擎模型、代次校验与 `core.Untracked` 动态挂载隔离 | Accepted | `chart.go`、`series.go`、`history.go`、`sync.go` |
 | [ADR-0005](0005-zero-cgo-offscreen-export-and-v1-json.md) | 纯 Go 零 CGO 离屏光栅导出与 JSON `v1` 向后兼容持久化 | Accepted | `export.go`、`export_raster.go`、`overlays.go` |
 | [ADR-0006](0006-non-bloat-host-boundary.md) | 组件防膨胀边界（网络、复权、日历与复杂配置 UI 归宿主） | Accepted | 全仓库公开 API 与 `examples/` |
+| [ADR-0007](0007-hover-overlay-layer.md) | 空闲悬停高亮独立图层与派生目标 | Accepted | `hover.go`、`render_overlays.go`、`chart.go` |
 
 ## 新增 ADR 规则
 

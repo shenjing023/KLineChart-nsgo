@@ -214,7 +214,8 @@ func TestThemeCompatibility(t *testing.T) {
 		Tooltip:    core.RGBA(0x000000, 0),
 		Average:    [3]core.Color{core.RGBA(0xf4bb67, 1), core.RGBA(0x73b7fa, 1), core.RGBA(0xc9a4f7, 1)},
 	}
-	if transparent != transparent || !map[chart.Theme]bool{transparent: true}[transparent] {
+	same := transparent
+	if same != transparent || !map[chart.Theme]bool{transparent: true}[transparent] {
 		t.Fatal("a theme with transparent black fields lost comparability")
 	}
 	var zero core.Color

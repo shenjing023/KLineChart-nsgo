@@ -115,8 +115,8 @@
 
 - [ ] `README.md` 增加最小可运行示例、四皮肤实机截图、分层图和带版本的性能摘要。`docs/INTEGRATION.md` 收纳快速接入和场景配方，沿用顶层四份基线的[目录契约](../rules/directory-and-naming.md)。
 - [ ] 补全 GoDoc 和可运行的 `Example*`，通过 `go doc -all .` 对照候选前后的导出符号、参数、常量、错误和零值。配方覆盖有界行情回投、分页重试、指标热更新、JSON v1、联动、动态挂载及后台编码。`PreparePNG` 在引擎线程执行，返回的编码函数可在后台使用。
-- [ ] 同步 `export.go`、`series.go`、`docs/API-STABILITY.md` 与对应规则。明确负倍率返回 `ErrExport`，0 至小于 1 回落为 1，大于 3 或非有限值拒绝，最小逻辑尺寸为 136×140。说明切换时区会影响 VWAP 的自然日边界。补倍率、像素上限及跨日测试。
-- [ ] 更新 `AGENTS.md` 中受影响的文件路由和验收命令。新增悬停层时按 [ADR 索引](../adr/README.md) 记录分层决策并同步渲染规则。将 `docs/COMPATIBILITY.md` 的历史结果与候选验收记录分开。
+- [x] 同步 `export.go`、`series.go`、`docs/API-STABILITY.md` 与对应规则。明确负倍率返回 `ErrExport`，0 至小于 1 回落为 1，大于 3 或非有限值拒绝，最小逻辑尺寸为 136×140。说明切换时区会影响 VWAP 的自然日边界。补倍率、像素上限及跨日测试。
+- [x] 更新 `AGENTS.md` 中受影响的文件路由和验收命令。新增悬停层时按 [ADR 索引](../adr/README.md) 记录分层决策并同步渲染规则。将 `docs/COMPATIBILITY.md` 的历史结果与候选验收记录分开。
 
 ## 4. 通用检查与发布验收
 

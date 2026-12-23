@@ -344,3 +344,52 @@ func TestPreparePNGSnapshotSurvivesLiveChartMutation(t *testing.T) {
 		t.Fatal("background snapshot changed with chart state")
 	}
 }
+
+func TestExportRatioAndMinimumSizeBoundaries(t *testing.T) {
+	app, c := withChart(t, historyBars(60))
+	for _, tc := range []struct {
+		name    string
+		ratio   float64
+		wantErr bool
+		wantW   int
+		wantH   int
+	}{
+		{"zero defaults to one", 0, false, 240, 160},
+		{"fraction falls back to one", 0.5, false, 240, 160},
+		{"negative rejected", -1, true, 0, 0},
+		{"above max rejected", 3.01, true, 0, 0},
+		{"not a number rejected", math.NaN(), true, 0, 0},
+		{"infinity rejected", math.Inf(1), true, 0, 0},
+		{"three times accepted", 3, false, 720, 480},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var img *image.RGBA
+			var err error
+			app.Post(func() {
+				img, err = c.ExportImage(ExportOptions{Width: 240, Height: 160, PixelRatio: tc.ratio})
+			})
+			app.Settle()
+			if tc.wantErr {
+				if !errors.Is(err, ErrExport) {
+					t.Fatalf("err = %v, want ErrExport", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ExportImage failed: %v", err)
+			}
+			if img.Bounds().Dx() != tc.wantW || img.Bounds().Dy() != tc.wantH {
+				t.Fatalf("size = %dx%d, want %dx%d", img.Bounds().Dx(), img.Bounds().Dy(), tc.wantW, tc.wantH)
+			}
+		})
+	}
+	var img *image.RGBA
+	var err error
+	app.Post(func() {
+		img, err = c.ExportImage(ExportOptions{Width: 40, Height: 50, PixelRatio: 1})
+	})
+	app.Settle()
+	if err != nil || img.Bounds().Dx() != 136 || img.Bounds().Dy() != 140 {
+		t.Fatalf("minimum logical size = %v, %v; want 136x140", img, err)
+	}
+}

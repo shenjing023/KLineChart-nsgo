@@ -28,7 +28,7 @@
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1
    ```
-   `-Quick` 仅用于开发期快速自检，不能作为正式版本验收结论。
+   `-Quick` 仅用于开发期快速自检，不能作为正式版本验收结论。正式验收使用 `-RequireOfficial`：拒绝快速模式、单场景、非默认参数与脏工作树，并校验两场景各唯一的第 1–3 轮、六条记录的 `official_fixture`/`pass_all` 与汇总 `official`；未满足时返回非零并列出条件。`scripts/run_winbench.tests.ps1` 使用固定 JSON 夹具覆盖缺轮、重复、非正式与指标失败，并验证真实检出的脏树判定。
 2. **证据归档**：正式 6 轮（`baseline` / `features` 各 3 轮）结果需记录硬件/DPI/窗口所在显示器的真实刷新率/干净提交的完整 SHA 与树/二进制 SHA256/Go 与 NSGo 版本，并同步归档到 `docs/PERFORMANCE.md`；Linux 无窗口测试或 GitHub Windows 构建**不能**替代 Windows 实机验收。WinBench 另外区分配对率、配对样本未舍入 P95（≤33.3 ms）和全部目标中按时的比例（≥95%），超时和漏样不能算按时。正式场景可由脚本校验 Windows 11、干净工作树、显示器刷新和数据尺寸，但是否物理屏幕仍需附设备证据。
 
 ## 4. `v1.0.0` API 冻结门禁

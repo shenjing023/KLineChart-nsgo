@@ -251,3 +251,13 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1
 | features #1 | 17.63 / 18.74 | 144/144 (0) | 17.23 / 18.68 | 107/107 (0) | 24.65 / 21.84 |
 | features #2 | 17.75 / 19.06 | 144/144 (0) | 17.26 / 18.37 | 108/108 (0) | 24.70 / 21.84 |
 | features #3 | 17.74 / 18.85 | 144/144 (0) | 17.15 / 18.21 | 107/107 (0) | 24.57 / 21.84 |
+
+## v1.0.0 工程升级基准（2026-12-23）
+
+在 Windows 11 x64（AMD Ryzen 7 7735H、150% DPI）上以 Go 1.27.5 / NSGo v0.7.0 运行 `go test -run '^$' -bench '^Benchmark(RecordPlot250|PaneScales|TailUpdate|PanSlabReuse|HoverHit)$' -benchmem -count=10 .`，10 万根历史、250 根真实可见（1280×720 逻辑点）。原始结果保存在干净检出目录外，按提交与批次区分。
+
+- 批次 00 基线提交 `7530c96`（仅新增基准夹具）：`BenchmarkPaneScales` 无指标 `7773 ns/op / 0 allocs/op`，主图 MA(1) 与 MACD 各 `464 B/op / 2 allocs/op`，与审核记录一致；主图 MA(1) 同量程尾区更新 `294122 ns/op / 449600 B/op / 31 allocs/op`。
+- 批次 01 修复后（`e9ab2b2` map 版本）：MA(1) 同量程尾区更新降至 `46529 ns/op / 14056 B/op / 11 allocs/op`，底图零重录。
+- 批次 04 定长槽位集合（`eeeedac`，与 `e9ab2b2` 同机各采样 10 次并复测尾区/拖动）：`BenchmarkPaneScales` 无指标 `4875 ns/op / 0 B / 0 allocs`、MA(1) `6273 / 0 / 0`、MACD `8546 / 0 / 0`、八窗格 `31048 / 0 / 0`；尾区同量程与拖动复用/重建复测无一致回退（偏差位于噪声范围，分配数下降或持平）。
+- `BenchmarkHoverHit`（0/100/512 条画线，首个命中、末端命中、完全未命中）：全部 `0 allocs/op`，512 条最坏扫描约 `40 µs/op`，末端命中约 `0.12 µs/op`。
+- `BenchmarkFormatting` 覆盖小数位 0/2/8、科学计数与 K/M/B/T 临界值；当前实现约 `35–74 ns/op`、1–2 allocs/op，未引入共享可变缓冲，保留原文本所有权。

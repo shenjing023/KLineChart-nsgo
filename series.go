@@ -64,7 +64,9 @@ func (c *Chart) SetTheme(theme Theme) {
 	c.invalidate()
 }
 
-// SetTimezone changes only display labels. A nil timezone means UTC.
+// SetTimezone changes time-axis labels and the VWAP daily boundary. A nil
+// timezone means UTC. Changing it resets the VWAP cache and may change the
+// automatic price range while the average price line is visible.
 func (c *Chart) SetTimezone(tz *time.Location) {
 	if tz == nil {
 		tz = time.UTC

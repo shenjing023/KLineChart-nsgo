@@ -31,14 +31,14 @@
 
 ```text
 .
-├── *.go                     # 根包 klinechart：NSGo 视图调度、交互、渲染、指标/画线/联动/导出公开 API
+├── *.go                     # 根包 klinechart：NSGo 视图调度、交互（input.go/hover.go）、渲染、指标/画线/联动/导出公开 API
 ├── internal/chartcore/      # 纯 Go 零外部依赖内核：Store、Viewport/Projection、Geometry/PriceScale、Ticks、IndicatorSeries
 ├── cmd/winbench/            # Windows 11 实机端到端压测程序（非 Windows 为构建占位）
 ├── examples/
 │   ├── basic/               # 最小可运行嵌入示例
 │   ├── workstation/         # 原生中文四皮肤桌面工作台（仅用公开 API）
 │   └── external-host/       # 独立 Go Module 回归夹具（验证外部宿主集成）
-├── scripts/                 # Windows 实机压测脚本（run_winbench.ps1）
+├── scripts/                 # Windows 实机压测（run_winbench.ps1）、严格判定夹具（run_winbench.tests.ps1）与工作台截图（capture_workstation.ps1）
 └── docs/
     ├── rules/               # 按需加载的工程规范模块（当前生效）
     ├── adr/                 # 架构决策记录（ADR-0001+）
@@ -59,9 +59,16 @@ go vet ./...
 # 3. 独立外部宿主模块回归（CI 强制）
 Push-Location examples/external-host; go test -race ./...; go vet ./...; Pop-Location
 
-# 4. Windows 实机压测（仅涉及渲染/交互/性能变更时）
-powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1 -Quick   # 快速自检
-powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1          # 正式 6 轮（baseline/features 各 3 轮）
+# 4. 静态检查（锁定 v2.16.0，Go 1.27.5 验证）
+golangci-lint run ./...
+Push-Location examples/external-host; golangci-lint run ./...; Pop-Location
+
+# 5. Windows 实机压测（仅涉及渲染/交互/性能变更时）
+powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1 -Quick            # 快速自检
+powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1                   # 正式 6 轮（baseline/features 各 3 轮）
+powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1 -RequireOfficial  # 严格验收：拒绝快速/单场景/脏树并校验六条记录
+powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.tests.ps1             # 严格判定夹具与脏树检查
+powershell -ExecutionPolicy Bypass -File .\scripts\capture_workstation.ps1 -AllSkins -OutDir ..\klinechart-screenshots  # 四皮肤窗口截图
 ```
 
 ## 5. 工作流约束

@@ -8,7 +8,7 @@
 - MA5 / MA10 / MA20（支持显隐切换），红涨绿跌为默认配色，可通过 Theme 改为其他配色。
 - 十字光标和三态 OHLCV 信息框（悬浮 / 固定顶栏 / 隐藏）、多图表联动控制器（`SyncGroup`，支持跨周期时间戳对齐与可选时间范围联动）、横向拖动、滚轮（可调灵敏度）与触摸捏合缩放、框选区间放大（按钮或 `Shift + 拖动`）、右轴手势缩放与双击复位、多窗格分割线拖拽改高度与折叠/最大化，以及返回最新行情。
 - 成批设置历史、更新当前 K 线、追加新 K 线。停在最新位置时自动跟随，查看历史时保持视窗。
-- 十种原生绘图：水平线、趋势线段、垂直线、矩形（半透明填充）、斐波那契回撤（色带填充）、射线、无限直线、水平射线、三点平行通道和文字标注，支持 OHLC 弱/强磁铁吸附、价格/时间区间测距尺、单图样式/锁定/显隐与 100 步画线撤销/重做（`Ctrl+Z` / `Ctrl+Y`），按数据坐标编辑并保存；支持 K 线事件标记层（买卖箭头、点/方标、文本与同柱自动堆叠）及成交量自定义着色/空心柱回调。
+- 十种原生绘图：水平线、趋势线段、垂直线、矩形（半透明填充）、斐波那契回撤（色带填充）、射线、无限直线、水平射线、三点平行通道和文字标注，支持 OHLC 弱/强磁铁吸附、价格/时间区间测距尺、单图样式/锁定/显隐与 100 步画线撤销/重做（`Ctrl+Z` / `Ctrl+Y`），按数据坐标编辑并保存；支持 K 线事件标记层（买卖箭头、点/方标、文本与同柱自动堆叠）、成交量自定义着色/空心柱回调与空闲悬停高亮（画线轮廓/端点、窗格分割线）。
 - Go 指标注册、参数化指标工厂与热更新，内置 13 个指标（MACD / EMA / BOLL / RSI / RSI-WILDER / KDJ / VOL-MA / SAR / OBV / CCI / WR / ATR / DMI），图上切换附图；纯 Go 零 CGO 离屏快照导出（`ExportImage` / `ExportPNG`）；独立 CSV 历史和实时管道输入。
 
 ## 运行示例
@@ -116,7 +116,15 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1 -Quick
 
 # 正式 6 轮：baseline / features 各 3 轮（10 万根历史 / 250 根真实可见 / 30 秒拖动+十字线 / 300 次 10 Hz 更新）
 powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1
+
+# 严格验收：拒绝快速/单场景/非正式参数与脏工作树，并校验六条 official_fixture/pass_all 记录
+powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1 -RequireOfficial
+
+# 严格判定夹具（缺轮、重复、非正式、指标失败）与真实检出工作树检查
+powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.tests.ps1
 ```
+
+四皮肤（暗夜、纸墨、复盘、极客）× 100% / 125% / 150% 的窗口截图可用 `scripts/capture_workstation.ps1 -AllSkins -OutDir <目录>` 采集；脚本按窗口句柄截取并记录皮肤、窗口大小、DPI 倍率与提交，避免截入无关窗口。
 
 默认输出 `winbench-report.md` 报告，历史实测结果见[绘制性能复验](docs/PERFORMANCE.md)。分发二进制时随包附带实际项目及依赖的许可证与 NOTICE；可用 `go version -m <binary>` 核对二进制的模块列表，并独立列出嵌入资源和原生运行依赖。
 
