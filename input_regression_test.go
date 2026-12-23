@@ -446,12 +446,12 @@ func TestGestureBeganDispatchesEachOwnerOnce(t *testing.T) {
 			if c.measure.pendingStart == nil {
 				t.Fatal("measure press did not prepare anchor")
 			}
-			before := c.drawing.revision.Get()
+			before := c.measure.revision.Get()
 			view.OnPan(core.PanEvent{Phase: core.GestureBegan, Position: at})
 			if !c.measure.dragging || c.measure.start == nil || c.measure.pendingStart != nil {
 				t.Fatal("measure GestureBegan did not start the drag once")
 			}
-			if got := c.drawing.revision.Get() - before; got != 1 {
+			if got := c.measure.revision.Get() - before; got != 1 {
 				t.Fatalf("measure GestureBegan updated revision %d times, want 1", got)
 			}
 			next := bars[min(len(bars)-1, idx+10)]

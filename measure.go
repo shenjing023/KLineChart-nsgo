@@ -37,7 +37,6 @@ type measureState struct {
 func (c *Chart) touchMeasure() {
 	c.measure.visible.Set(c.measure.start != nil)
 	c.measure.revision.Update(func(n uint64) uint64 { return n + 1 })
-	c.drawing.touch()
 }
 
 // BeginMeasure arms the transient price & date range ruler tool.
@@ -58,7 +57,7 @@ func (c *Chart) CancelMeasure() bool {
 	m.start = nil
 	m.end = nil
 	m.active.Set(false)
-	c.magnetSnap = nil
+	c.clearMagnetSnap()
 	c.touchMeasure()
 	return true
 }
@@ -257,7 +256,7 @@ func (c *Chart) dragMeasure(e core.PanEvent) bool {
 		m.pendingStart = nil
 		m.start = nil
 		m.end = nil
-		c.magnetSnap = nil
+		c.clearMagnetSnap()
 		c.touchMeasure()
 		return true
 	default:
@@ -286,7 +285,7 @@ func (c *Chart) dragMeasure(e core.PanEvent) bool {
 		m.dragging = false
 		m.armed = false
 		m.active.Set(false)
-		c.magnetSnap = nil
+		c.clearMagnetSnap()
 	}
 	c.touchMeasure()
 	return true
@@ -314,7 +313,7 @@ func (c *Chart) pressMeasure(p PlotPoint) bool {
 	m.end = &anchor
 	m.armed = false
 	m.active.Set(false)
-	c.magnetSnap = nil
+	c.clearMagnetSnap()
 	c.touchMeasure()
 	return true
 }

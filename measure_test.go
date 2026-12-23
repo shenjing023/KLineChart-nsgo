@@ -229,3 +229,69 @@ func TestFinalizedRulerRefreshesWhenOnlyTheTailChanges(t *testing.T) {
 		t.Fatal("a tick outside the finalized selection re-recorded the ruler")
 	}
 }
+
+func TestMeasurePreviewAndDragKeepDrawingsLayerStable(t *testing.T) {
+	bars := historyBars(160)
+	app, c := withChart(t, bars)
+	var start, hover core.Point
+	app.Post(func() {
+		if err := c.SetMagnetMode(MagnetOff); err != nil {
+			t.Fatal(err)
+		}
+		g := c.geometry(c.bounds)
+		vr := g.Time.Visible()
+		mid := (vr.From + vr.To) / 2
+		anchor := DataPoint{Pane: PricePane, Timestamp: bars[mid].Timestamp, Value: bars[mid].Close}
+		if err := c.AddDrawing(Drawing{ID: "keep", Kind: HorizontalLine, Start: anchor}); err != nil {
+			t.Fatal(err)
+		}
+		c.BeginMeasure()
+		start = core.Point{X: core.Points(g.Time.Center(mid)), Y: core.Points((g.PriceTop + g.PriceBottom) / 2)}
+		hover = core.Point{X: core.Points(g.Time.Center(mid + 10)), Y: core.Points((g.PriceTop+g.PriceBottom)/2 + 24)}
+	})
+	app.Settle()
+	drawings := app.Find("id:klinechart-drawings").Drawing
+	if drawings == nil {
+		t.Fatal("missing drawings layer")
+	}
+
+	app.PressAt("id:klinechart", start)
+	app.Settle()
+	if app.Find("id:klinechart-drawings").Drawing != drawings {
+		t.Fatal("placing the measure start re-recorded the drawings layer")
+	}
+	measure := app.Find("id:klinechart-measure").Drawing
+	app.HoverAt("id:klinechart", hover)
+	app.Settle()
+	if app.Find("id:klinechart-drawings").Drawing != drawings {
+		t.Fatal("measure preview re-recorded the drawings layer")
+	}
+	if app.Find("id:klinechart-measure").Drawing == measure {
+		t.Fatal("measure preview did not update the measure layer")
+	}
+	app.PressAt("id:klinechart", hover)
+	app.Settle()
+	if app.Find("id:klinechart-drawings").Drawing != drawings {
+		t.Fatal("finalizing measure re-recorded the drawings layer")
+	}
+	var stats MeasureStats
+	var measured bool
+	app.Post(func() {
+		stats, measured = c.MeasureResult()
+		c.BeginMeasure()
+	})
+	app.Settle()
+	if !measured || stats.TotalVolume <= 0 {
+		t.Fatalf("unexpected measure result: %+v ok=%v", stats, measured)
+	}
+	app.DragAt("id:klinechart", start, core.Point{X: hover.X - start.X, Y: hover.Y - start.Y})
+	app.Settle()
+	if app.Find("id:klinechart-drawings").Drawing != drawings {
+		t.Fatal("measure drag re-recorded the drawings layer")
+	}
+	app.Post(func() { _, measured = c.MeasureResult() })
+	app.Settle()
+	if !measured {
+		t.Fatal("measure drag did not finalize")
+	}
+}
