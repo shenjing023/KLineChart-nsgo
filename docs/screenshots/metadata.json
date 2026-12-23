@@ -1,9 +1,9 @@
 {
-  "capture_commit": "c88371585b0ebc89a007779ef964ac0aa7b3de6f",
-  "capture_tree": "342903a1f641b67deee34112f10b8c3509321614",
+  "capture_commit": "dd09c7a9a83667f81599f1eb84d23d1d622b172e",
+  "capture_tree": "af68ae2700b6862bc39ec4f9a2dc24eee6c9dc2d",
   "git_clean": true,
-  "exe_sha256": "37EE294AAA462B150EDECB090458E1DF06CCDCE38BE1B34749753E522395DDC3",
-  "exe_revision": "c88371585b0ebc89a007779ef964ac0aa7b3de6f",
+  "exe_sha256": "29D3DEFBD8BF42BBA16B09FB4896697DFB71BDC2A0D986A2CB523B7145EC04DE",
+  "exe_revision": "dd09c7a9a83667f81599f1eb84d23d1d622b172e",
   "exe_modified": false,
   "host": "Windows 11 x64, display recommended scale 150% (logical 1707x1067); capture scales 100%, 125%, 150%",
   "screenshots": [
@@ -14,7 +14,7 @@
       "window_width": 1206,
       "window_height": 799,
       "file": "obsidian-100.png",
-      "captured_at": "2026-12-23 19:37:02 +08:00"
+      "captured_at": "2026-12-23 20:44:16 +08:00"
     },
     {
       "skin": "obsidian",
@@ -23,7 +23,7 @@
       "window_width": 1506,
       "window_height": 997,
       "file": "obsidian-125.png",
-      "captured_at": "2026-12-23 19:37:17 +08:00"
+      "captured_at": "2026-12-23 20:44:29 +08:00"
     },
     {
       "skin": "obsidian",
@@ -32,7 +32,7 @@
       "window_width": 1807,
       "window_height": 1196,
       "file": "obsidian-150.png",
-      "captured_at": "2026-12-23 19:37:31 +08:00"
+      "captured_at": "2026-12-23 20:44:43 +08:00"
     },
     {
       "skin": "paper",
@@ -41,7 +41,7 @@
       "window_width": 1206,
       "window_height": 799,
       "file": "paper-100.png",
-      "captured_at": "2026-12-23 19:37:06 +08:00"
+      "captured_at": "2026-12-23 20:44:19 +08:00"
     },
     {
       "skin": "paper",
@@ -50,7 +50,7 @@
       "window_width": 1506,
       "window_height": 997,
       "file": "paper-125.png",
-      "captured_at": "2026-12-23 19:37:20 +08:00"
+      "captured_at": "2026-12-23 20:44:33 +08:00"
     },
     {
       "skin": "paper",
@@ -59,7 +59,7 @@
       "window_width": 1807,
       "window_height": 1196,
       "file": "paper-150.png",
-      "captured_at": "2026-12-23 19:37:34 +08:00"
+      "captured_at": "2026-12-23 20:44:46 +08:00"
     },
     {
       "skin": "studio",
@@ -68,7 +68,7 @@
       "window_width": 1206,
       "window_height": 799,
       "file": "studio-100.png",
-      "captured_at": "2026-12-23 19:37:09 +08:00"
+      "captured_at": "2026-12-23 20:44:22 +08:00"
     },
     {
       "skin": "studio",
@@ -77,7 +77,7 @@
       "window_width": 1506,
       "window_height": 997,
       "file": "studio-125.png",
-      "captured_at": "2026-12-23 19:37:23 +08:00"
+      "captured_at": "2026-12-23 20:44:36 +08:00"
     },
     {
       "skin": "studio",
@@ -86,7 +86,7 @@
       "window_width": 1807,
       "window_height": 1196,
       "file": "studio-150.png",
-      "captured_at": "2026-12-23 19:37:37 +08:00"
+      "captured_at": "2026-12-23 20:44:50 +08:00"
     },
     {
       "skin": "terminal",
@@ -95,7 +95,7 @@
       "window_width": 1206,
       "window_height": 799,
       "file": "terminal-100.png",
-      "captured_at": "2026-12-23 19:37:12 +08:00"
+      "captured_at": "2026-12-23 20:44:25 +08:00"
     },
     {
       "skin": "terminal",
@@ -104,7 +104,7 @@
       "window_width": 1506,
       "window_height": 997,
       "file": "terminal-125.png",
-      "captured_at": "2026-12-23 19:37:27 +08:00"
+      "captured_at": "2026-12-23 20:44:39 +08:00"
     },
     {
       "skin": "terminal",
@@ -113,7 +113,7 @@
       "window_width": 1807,
       "window_height": 1196,
       "file": "terminal-150.png",
-      "captured_at": "2026-12-23 19:37:41 +08:00"
+      "captured_at": "2026-12-23 20:44:53 +08:00"
     }
   ]
 }

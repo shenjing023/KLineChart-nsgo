@@ -262,7 +262,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1
 - `BenchmarkHoverHit`（0/100/512 条画线，首个命中、末端命中、完全未命中）：全部 `0 allocs/op`，512 条最坏扫描约 `40 µs/op`，末端命中约 `0.12 µs/op`。
 - `BenchmarkFormatting` 覆盖小数位 0/2/8、科学计数与 K/M/B/T 临界值；当前实现约 `35–74 ns/op`、1–2 allocs/op，未引入共享可变缓冲，保留原文本所有权。
 
-## v1.0.0 候选正式六轮压测（2026-12-23，Commit `933ff1b`）
+## v1.0.0 候选正式六轮压测（2026-12-23，Commit `933ff1b`，上一候选）
 
 使用 `powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1 -RequireOfficial` 在干净提交 `933ff1b`（tree `2b96b01`、发行构建 SHA-256 `67ED5EC24FDEC66A6A378E36EE658F74F67197CAB9D71D459D7C57D2A8E93284`、Go 1.27.5 / NSGo v0.7.0，Windows 11 x64、150% DPI（144 DPI）、60 Hz、1280×720 逻辑点、10 万根历史、250 根真实可见）完成 baseline / features 各 3 轮。六条记录 `official_fixture` 与 `pass_all` 均为真，脚本汇总为正式 PASS。原始 JSON 与报告保存在检出目录外，按提交归档。
 
@@ -276,3 +276,18 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1
 | features #3 | 35.48 | 17.68 / 18.66 | 271/272 | 17.22 / 24.14 | 300/300 | 21.98 | **PASS** |
 
 本轮前定位到 live 阶段迟到的原因：旧像素前置采集落在计划时刻至提交之间，BitBlt 生效时中位耗时约 9.6 ms（按时组）与 17.1 ms（迟到组）。现将前置旧状态采集移到上一事件观测完成后预取，并保留计划时刻、旧状态像素校验、全部 300 个目标分母与 33.3 ms 判定口径；每事件同时记录 `wake_ms`、`before_capture_*_ms`、`submitted_ms`、`engine_received_ms`、`update_done_ms`、`observed_ms` 供复核。
+
+## v1.0.0 候选修复后正式六轮压测（2026-12-23，Commit `dd09c7a`）
+
+针对第七节审核修复（`input.go` 在 `GestureBegan` 非平移手势单次派发；`legends.go` 预生成占位符字符串并缓存测量宽度），在干净提交 `dd09c7a`（tree `af68ae2`、发行构建 SHA-256 `B94D679628AAC3128006F66F69BD2E8B1A52EA43587D5DAE51DE67C9E81CFFBA`、Go 1.27.5 / NSGo v0.7.0，Windows 11 x64、150% DPI（144 DPI）、60 Hz、1280×720 逻辑点、10 万根历史、250 根真实可见）完成 baseline / features 各 3 轮。六条记录 `official_fixture` 与 `pass_all` 均为真，脚本汇总为正式 PASS。原始 JSON 与报告保存在检出目录外，按提交归档。
+
+| 模式 / 轮次 | 首帧 (ms, ≤2000) | 拖动+悬停 P50 / P95 (ms, ≤33.3) | 拖动+悬停按时 | 10 Hz P50 / P95 (ms, ≤33.3) | 10 Hz 按时 | 回收后 Go 堆 (MB, ≤35) | 结论 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| baseline #1 | 34.81 | 17.65 / 19.14 | 271/272 | 13.44 / 21.16 | 300/300 | 15.66 | **PASS** |
+| baseline #2 | 34.09 | 17.58 / 18.71 | 272/272 | 13.76 / 20.96 | 300/300 | 16.12 | **PASS** |
+| baseline #3 | 35.34 | 17.65 / 18.80 | 272/272 | 14.92 / 20.62 | 300/300 | 15.66 | **PASS** |
+| features #1 | 53.93 | 17.66 / 18.67 | 273/273 | 17.74 / 24.09 | 300/300 | 21.98 | **PASS** |
+| features #2 | 50.55 | 17.70 / 18.86 | 272/273 | 18.01 / 24.66 | 300/300 | 21.98 | **PASS** |
+| features #3 | 51.89 | 17.60 / 18.96 | 270/273 | 17.72 / 24.52 | 299/300 | 21.98 | **PASS** |
+
+与上一候选相比，拖动+悬停和 10 Hz 更新的 P95 均保持在 33.3 ms 预算内；features 首帧为 50.55–53.93 ms，低于 2000 ms 预算。12 张四皮肤 × 100% / 125% / 150% 窗口截图已在该候选重新采集，PNG 与 `c883715` 产物逐字节一致，确认手势修复与 legend 占位符缓存不改变静态像素输出。

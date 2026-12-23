@@ -1,11 +1,11 @@
 # 公共 Go API 稳定性审计与 v1.0.0 冻结清单
 
-本文档基于 `v0.6.0` 候选基线（`go doc -all github.com/shenjing023/KLineChart-nsgo`）梳理全部公开 Go API、错误 Sentinel、零值与线程契约及 JSON `v1` 持久化兼容承诺，作为 `v1.0.0` 正式冻结前的审计依据。
+本文档基于 `v1.0.0` 候选基线（`go doc -all github.com/shenjing023/KLineChart-nsgo`）梳理全部公开 Go API、错误 Sentinel、零值与线程契约及 JSON `v1` 持久化兼容承诺，作为 `v1.0.0` 正式冻结前的审计依据。
 
 ## 1. 版本与冻结状态
 
-- **当前版本定位**：`v0.6.0`（核心功能与仓内独立模块 `examples/external-host` 回归已完成）。
-- **v1.0.0 冻结门禁**：在独立维护的生产宿主完成真实历史分页与实盘行情回归，并勾选 [兼容矩阵](COMPATIBILITY.md) 最后一条门禁后，正式冻结 `v1` 公共 API。
+- **当前版本定位**：`v1.0.0` 候选（核心功能、视觉与交互修复、正式六轮压测及仓内独立模块回归已完成；待独立生产宿主回归后打标签）。
+- **v1.0.0 冻结门禁**：在独立维护的生产宿主完成真实历史分页与实盘行情回归，并勾选 [兼容矩阵](COMPATIBILITY.md) 最后一条门禁后，正式冻结 `v1` 公共 API。当前候选已完成 `input.go` GestureBegan 单次派发修复与 `legends.go` 占位符宽度缓存，回归测试与正式六轮压测通过。
 - **兼容性策略**：冻结后在 `v1.x` 生命周期内不删除或破坏性修改已导出类型、方法签名、常量值与错误 Sentinel；`Options`、`Theme`、`ExportOptions`、`SyncOptions` 与 `DrawingDocument` 不把“加字段”自动视为兼容：新增字段可能破坏非键控结构体字面量，新增函数、切片或映射字段则可能破坏 `==` 和 map 键用法。公共示例使用键控字面量；保留现有可比较类型的可比较性，优先增加 setter 或独立可选类型。
 - **候选 GoDoc 对照（2026-12-23）**：对 `main`（`2d89ce9`）与 `v1.0.0-upgrade` 候选分别执行 `go doc -all .`，导出函数、方法、类型、常量、错误变量与字段签名一致；差异仅为 `ExportOptions.PixelRatio`、`SetTimezone` 与部分错误 Sentinel 的注释补充。`go test -run '^Example'` 覆盖 `ValidateData`（含 `ErrInvalidBar`）、`NewMA`、`NewMACD`、`DrawingDocument` JSON v1、主题与形态枚举。
 

@@ -70,7 +70,7 @@ func root(cx *core.Scope) core.Node {
 
 ## 四皮肤实机截图
 
-Windows 11 x64 上由 `scripts/capture_workstation.ps1 -AllSkins -Scales 100,125,150` 采集（提交 `c883715`，干净工作树，程序版本经 `go version -m` 核对）。每套皮肤覆盖 100%（96 DPI，1206×799）、125%（120 DPI，1506×997）与 150%（144 DPI，1807×1196）三档。下表为 150% 画面，全部 12 张截图索引见 [docs/screenshots/metadata.json](docs/screenshots/metadata.json)。
+Windows 11 x64 上由 `scripts/capture_workstation.ps1 -AllSkins -Scales 100,125,150` 采集（最终候选提交 `dd09c7a`，干净工作树，程序版本经 `go version -m` 核对；12 张 PNG 与此前 `c883715` 采集结果逐字节一致）。每套皮肤覆盖 100%（96 DPI，1206×799）、125%（120 DPI，1506×997）与 150%（144 DPI，1807×1196）三档。下表为 150% 画面，全部 12 张截图索引见 [docs/screenshots/metadata.json](docs/screenshots/metadata.json)。
 
 | 暗夜（obsidian） | 纸墨（paper） |
 | --- | --- |
@@ -118,7 +118,7 @@ KLineChart 的上游实现为 Apache-2.0；本项目借鉴架构与行为，使�
 
 核心功能以纯 Go 内核提供历史前插与连续位置锚定，现已交付多窗格、参数化指标、十种画线、多图联动、零 CGO 离屏导出及中文四皮肤桌面工作台。详见[兼容矩阵](docs/COMPATIBILITY.md)与[API 稳定性审计](docs/API-STABILITY.md)。
 
-Windows 11 x64 是首个计划支持的平台。`v1.0.0` 候选（提交 `933ff1b`）在 150% DPI、10 万根历史、250 根可见条件下通过 `-RequireOfficial` 正式六轮压测，详见[绘制性能复验](docs/PERFORMANCE.md)。
+Windows 11 x64 是首个计划支持的平台。`v1.0.0` 候选（提交 `dd09c7a`）在 150% DPI、10 万根历史、250 根可见条件下通过 `-RequireOfficial` 正式六轮压测，详见[绘制性能复验](docs/PERFORMANCE.md)。
 
 基础示例中的 **Older → Load history → Next live bar** 用来验证浏览历史时补数据、收实时数据不会把视窗拉走；**Latest** 恢复跟随。`PrependHistory` 只接受严格早于当前首根的有序数据，不负责向外部获取行情。使用 `VisibleRange` 查询数据索引时，请在图表布局后读取。
 
@@ -186,13 +186,13 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1 -RequireOffi
 powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.tests.ps1
 ```
 
-v1.0.0 候选（提交 `933ff1b`，tree `2b96b01`，2026-12-23）正式六轮结果：
+v1.0.0 候选（提交 `dd09c7a`，tree `af68ae2`，2026-12-23）正式六轮结果：
 
 | 指标 | 预算 | 实测 |
 | --- | --- | --- |
-| 首帧 | ≤ 2000 ms | 34.34–40.32 ms |
-| 拖动 + 十字线 P95 | ≤ 33.3 ms | 18.52–19.23 ms |
-| 10 Hz 实时更新 P95 | ≤ 33.3 ms | 20.99–24.22 ms |
+| 首帧 | ≤ 2000 ms | 34.09–53.93 ms |
+| 拖动 + 十字线 P95 | ≤ 33.3 ms | 18.67–19.14 ms |
+| 10 Hz 实时更新 P95 | ≤ 33.3 ms | 20.62–24.66 ms |
 | 10 Hz 按时次数 | ≥ 95% | 299–300 / 300 |
 | 回收后 Go 堆 | 记录值 | 15.66–21.98 MB |
 

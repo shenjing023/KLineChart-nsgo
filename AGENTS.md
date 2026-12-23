@@ -1,6 +1,6 @@
 # AGENTS.md — KLineChart-nsgo 工程协作入口
 
-> **项目定位**：基于 Go `1.27.5` + [NSGo](https://github.com/nsgo-dev/nsgo) `v0.7.0` 的原生 K 线图表组件（零 WebView、零 CGO、对标 KLineChart `v10.1.1` 可观察行为，不移植 JS API）。当前基线：`v0.6.0`（待独立生产宿主回归后冻结 `v1.0.0`）。
+> **项目定位**：基于 Go `1.27.5` + [NSGo](https://github.com/nsgo-dev/nsgo) `v0.7.0` 的原生 K 线图表组件（零 WebView、零 CGO、对标 KLineChart `v10.1.1` 可观察行为，不移植 JS API）。当前基线：`v1.0.0` 候选（待独立生产宿主回归后打标签）。
 
 ## 1. 不可违背的红线
 
