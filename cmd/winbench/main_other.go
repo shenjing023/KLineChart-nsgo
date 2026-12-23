@@ -1,5 +1,6 @@
 //go:build !windows
 
+// Command winbench is the non-Windows build placeholder.
 package main
 
 import (
