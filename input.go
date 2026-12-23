@@ -257,9 +257,14 @@ func (c *Chart) bindInput(v *core.View) {
 				owner = c.dragOwner(e)
 				if owner == gestureNone {
 					owner = gesturePan
+				} else {
+					if e.Phase == core.GestureEnded || e.Phase == core.GestureCancelled {
+						owner = gestureNone
+						c.pressing.Set(false)
+					}
+					return
 				}
-			}
-			if owner != gesturePan {
+			} else if owner != gesturePan {
 				c.dragOwned(e, owner)
 				if e.Phase == core.GestureEnded || e.Phase == core.GestureCancelled {
 					owner = gestureNone

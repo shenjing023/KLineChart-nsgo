@@ -348,6 +348,162 @@ func TestInputDispatchOrderAndEscapeSequence(t *testing.T) {
 	app.Settle()
 }
 
+func TestGestureBeganDispatchesEachOwnerOnce(t *testing.T) {
+	bars := historyBars(400)
+
+	t.Run("axis", func(t *testing.T) {
+		app, c, view := inputChart(t, bars, nil)
+		app.Post(func() {
+			g := c.displayFrame().geometry
+			at := core.Point{X: core.Points(g.Width + 12), Y: core.Points((g.PriceTop + g.PriceBottom) / 2)}
+			view.OnPressDown(core.PressEvent{Position: at})
+			if c.axisDrag == nil {
+				t.Fatal("right-axis press did not prepare a drag")
+			}
+			before := c.plotRevision.Get()
+			view.OnPan(core.PanEvent{Phase: core.GestureBegan, Position: at})
+			if !c.axisDrag.active {
+				t.Fatal("right-axis GestureBegan did not activate the drag")
+			}
+			if got := c.plotRevision.Get() - before; got != 1 {
+				t.Fatalf("right-axis GestureBegan mutated plot revision %d times, want 1", got)
+			}
+		})
+		app.Settle()
+	})
+
+	t.Run("divider", func(t *testing.T) {
+		app, c, view := inputChart(t, bars, func(c *Chart) {
+			if err := c.AddPane(PaneOptions{ID: "sub", Label: "Sub"}); err != nil {
+				t.Error(err)
+			}
+		})
+		app.Post(func() {
+			vis := c.displayFrame().geometry.VisiblePanes()
+			if len(vis) != 3 {
+				t.Fatalf("expected price, volume and sub panes, got %d", len(vis))
+			}
+			at := core.Point{X: core.Points(200), Y: core.Points((vis[1].Bottom + vis[2].Top) / 2)}
+			view.OnPressDown(core.PressEvent{Position: at})
+			if c.dividerDrag == nil {
+				t.Fatal("divider press did not prepare a drag")
+			}
+			before := c.plotRevision.Get()
+			view.OnPan(core.PanEvent{Phase: core.GestureBegan, Position: at})
+			if !c.dividerDrag.active {
+				t.Fatal("divider GestureBegan did not activate the drag")
+			}
+			if got := c.plotRevision.Get() - before; got != 1 {
+				t.Fatalf("divider GestureBegan mutated plot revision %d times, want 1", got)
+			}
+		})
+		app.Settle()
+	})
+
+	t.Run("box-zoom", func(t *testing.T) {
+		app, c, view := inputChart(t, bars, nil)
+		app.Post(func() {
+			c.BeginBoxZoom()
+			g := c.displayFrame().geometry
+			at := core.Point{X: core.Points(g.Width * 0.3), Y: core.Points((g.PriceTop + g.PriceBottom) / 2)}
+			view.OnPressDown(core.PressEvent{Position: at})
+			if c.boxZoomDrag == nil {
+				t.Fatal("box zoom press did not prepare a drag")
+			}
+			view.OnPan(core.PanEvent{Phase: core.GestureBegan, Position: at})
+			if !c.boxZoomDrag.active || !c.BoxZoomActive() {
+				t.Fatal("box zoom GestureBegan did not activate the drag")
+			}
+			if frame := c.boxZoomOverlay.Get(); !frame.shown || frame.left != c.boxZoomDrag.startX {
+				t.Fatalf("box zoom GestureBegan overlay = %+v, startX=%g", frame, c.boxZoomDrag.startX)
+			}
+			moved := core.Point{X: core.Points(g.Width * 0.6), Y: at.Y}
+			view.OnPan(core.PanEvent{Phase: core.GestureChanged, Position: moved, Translation: core.Point{X: moved.X - at.X}})
+			if frame := c.boxZoomOverlay.Get(); !frame.shown || frame.w <= 1 {
+				t.Fatalf("box zoom did not track the drag: %+v", frame)
+			}
+			view.OnPan(core.PanEvent{Phase: core.GestureEnded, Position: moved, Translation: core.Point{X: moved.X - at.X}})
+			if c.BoxZoomActive() || c.boxZoomDrag != nil {
+				t.Fatal("box zoom did not finish after one drag")
+			}
+		})
+		app.Settle()
+	})
+
+	t.Run("measure", func(t *testing.T) {
+		app, c, view := inputChart(t, bars, nil)
+		app.Post(func() {
+			c.BeginMeasure()
+			vr := c.VisibleRange()
+			idx := (vr.From + vr.To) / 2
+			f := c.coordinateFrameFor(c.bounds)
+			start, ok := c.screenAt(f, DataPoint{Pane: PricePane, Timestamp: bars[idx].Timestamp, Value: bars[idx].Low})
+			if !ok {
+				t.Fatal("measure start point is not convertible")
+			}
+			at := core.Point{X: core.Points(start.X), Y: core.Points(start.Y)}
+			view.OnPressDown(core.PressEvent{Position: at})
+			if c.measure.pendingStart == nil {
+				t.Fatal("measure press did not prepare anchor")
+			}
+			before := c.drawing.revision.Get()
+			view.OnPan(core.PanEvent{Phase: core.GestureBegan, Position: at})
+			if !c.measure.dragging || c.measure.start == nil || c.measure.pendingStart != nil {
+				t.Fatal("measure GestureBegan did not start the drag once")
+			}
+			if got := c.drawing.revision.Get() - before; got != 1 {
+				t.Fatalf("measure GestureBegan updated revision %d times, want 1", got)
+			}
+			next := bars[min(len(bars)-1, idx+10)]
+			end, ok := c.screenAt(f, DataPoint{Pane: PricePane, Timestamp: next.Timestamp, Value: next.High})
+			if !ok {
+				t.Fatal("measure end point is not convertible")
+			}
+			moved := core.Point{X: core.Points(end.X), Y: core.Points(end.Y)}
+			view.OnPan(core.PanEvent{Phase: core.GestureChanged, Position: moved, Translation: core.Point{X: moved.X - at.X}})
+			if c.measure.end == nil {
+				t.Fatal("measure drag did not track the second anchor")
+			}
+			view.OnPan(core.PanEvent{Phase: core.GestureEnded, Position: moved, Translation: core.Point{X: moved.X - at.X}})
+			if _, ok := c.MeasureResult(); !ok || c.measure.dragging || c.measure.armed || c.MeasureActive() {
+				t.Fatal("measure drag did not finish cleanly")
+			}
+		})
+		app.Settle()
+	})
+
+	t.Run("drawing", func(t *testing.T) {
+		app, c, view := inputChart(t, bars, nil)
+		app.Post(func() {
+			vr := c.VisibleRange()
+			idx := (vr.From + vr.To) / 2
+			anchor := DataPoint{Pane: PricePane, Timestamp: bars[idx].Timestamp, Value: bars[idx].Close}
+			if err := c.AddDrawing(Drawing{ID: "drag-me", Kind: HorizontalLine, Start: anchor}); err != nil {
+				t.Fatal(err)
+			}
+			f := c.coordinateFrameFor(c.bounds)
+			p, ok := c.screenAt(f, anchor)
+			if !ok {
+				t.Fatal("drawing point is not convertible")
+			}
+			at := core.Point{X: core.Points(p.X), Y: core.Points(p.Y)}
+			view.OnPressDown(core.PressEvent{Position: at})
+			if c.drawing.drag == nil {
+				t.Fatal("drawing press did not prepare a drag")
+			}
+			before := c.drawing.revision.Get()
+			view.OnPan(core.PanEvent{Phase: core.GestureBegan, Position: at})
+			if c.drawing.drag == nil || !c.drawing.drag.active || c.SelectedDrawing() != "drag-me" {
+				t.Fatal("drawing GestureBegan did not activate the drag")
+			}
+			if got := c.drawing.revision.Get() - before; got != 2 {
+				t.Fatalf("drawing GestureBegan updated revision %d times, want 2", got)
+			}
+		})
+		app.Settle()
+	})
+}
+
 func TestInputPaginationDedupAndStalePage(t *testing.T) {
 	bars := historyBars(100)
 	var requests []HistoryRequest
