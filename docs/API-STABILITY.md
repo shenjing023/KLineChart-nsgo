@@ -41,7 +41,7 @@
 
 ### 2.6 光标提示、多图联动与快照导出（v0.6.0）
 - 十字光标与信息框：`CrosshairState`、`(*Chart).Crosshair() (CrosshairState, bool)`、`TooltipMode`（`TooltipFloating` / `TooltipFixed` / `TooltipHidden`）、`(TooltipMode).Valid() bool`、`(*Chart).TooltipMode() TooltipMode`、`(*Chart).SetTooltipMode(TooltipMode) error`
-- 多图联动：`SyncOptions`、`SyncGroup`、`NewSyncGroup(SyncOptions) *SyncGroup`、`(*SyncGroup).Add(*Chart) error`、`(*SyncGroup).Remove(*Chart) bool`、`(*SyncGroup).Charts() []*Chart`、`(*SyncGroup).SetSyncCrosshair(bool)` / `SyncCrosshair() bool`、`(*SyncGroup).SetSyncTimeRange(bool)` / `SyncTimeRange() bool`、`(*Chart).SyncedTimestamp() (int64, bool)`
+- 多图联动：`SyncOptions`、`SyncGroup`、`NewSyncGroup(SyncOptions) *SyncGroup`、`(*SyncGroup).Add(*Chart) error`、`(*SyncGroup).Remove(*Chart) bool`、`(*SyncGroup).Charts() []*Chart`、`(*SyncGroup).SetSyncCrosshair(bool)` / `SyncCrosshair() bool`、`(*SyncGroup).SetSyncTimeRange(bool)` / `SyncTimeRange() bool`、`(*Chart).SyncedTimestamp() (int64, bool)`、`(*Chart).SetSyncLatestBarEnd(end int64) bool`
 - 离屏快照导出：`ExportOptions`、`(*Chart).ExportImage(ExportOptions) (*image.RGBA, error)`、`(*Chart).ExportPNG(io.Writer, ExportOptions) error`、`(*Chart).PreparePNG(ExportOptions) (func(io.Writer) error, error)`
 
 ## 3. 统一错误 Sentinel 契约
@@ -82,3 +82,5 @@
 - 除权除息复权计算、交易所休市日历、K 线周期合成；
 - 上游 JavaScript/DOM API 1:1 复刻或复杂弹窗/配置表单 UI；
 - 未经实机验证的移动端与 Web 平台支持承诺。
+
+联动时间契约：`SyncedTimestamp` 是从源图收到的时间，不保证目标有可见匹配。最新粗周期可由宿主在引擎线程调用 `SetSyncLatestBarEnd` 明确当前末根右开区间上界（Unix 毫秒）；0 清除，末根被追加或历史替换时自动失效。缺失可靠上界时不把最新粗周期游标误画至前一交易段；不推断交易日历。

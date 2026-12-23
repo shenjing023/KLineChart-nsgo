@@ -280,3 +280,112 @@ func TestV06SyncReviewRegressions(t *testing.T) {
 		t.Fatal("expected short pan GestureEnded on source to sync TimeRange and exit following on peer")
 	}
 }
+
+// A source timestamp alone does not prove where the remote glyph and readout land.
+func TestReviewLatestCoarseCursorRequiresKnownBound(t *testing.T) {
+	day := time.Date(2026, 1, 8, 0, 0, 0, 0, time.UTC)
+	bar := func(ts time.Time, close float64) Bar {
+		return Bar{Timestamp: ts.UnixMilli(), Open: close, High: close + 1, Low: close - 1, Close: close, Volume: 1}
+	}
+	daily := []Bar{bar(day, 10), bar(day.AddDate(0, 0, 1), 12)}
+	hourly := []Bar{bar(day.Add(11*time.Hour+30*time.Minute), 20), bar(day.Add(12*time.Hour+30*time.Minute), 30), bar(day.AddDate(0, 0, 1).Add(9*time.Hour+30*time.Minute), 40), bar(day.AddDate(0, 0, 1).Add(10*time.Hour+30*time.Minute), 50)}
+	var a, b *Chart
+	g := NewSyncGroup(SyncOptions{Crosshair: true})
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		a = New(cx, Options{Height: 200, TestID: "review-daily"})
+		b = New(cx, Options{Height: 200, TestID: "review-hourly"})
+		_ = a.SetData(daily)
+		_ = b.SetData(hourly)
+		_ = b.SetTooltipMode(TooltipFixed)
+		_ = g.Add(a)
+		_ = g.Add(b)
+		return core.View{Children: []core.Node{a.View(), b.View()}}
+	}, nsgotest.Size(960, 400))
+	app.Settle()
+	base := app.Find("id:review-hourly-plot").Drawing
+	hover := func(i int) {
+		app.HoverAt("id:review-daily", core.Point{X: core.Points(a.geometry(a.bounds).Time.Center(i)), Y: 80})
+	}
+	hover(1)
+	if b.cursorFrame.Get().shown || len(app.Query("id:review-hourly-crosshair-x")) != 0 {
+		t.Fatal("unknown last-day boundary mapped onto preceding session")
+	}
+	app.Post(func() {
+		if !a.SetSyncLatestBarEnd(day.AddDate(0, 0, 2).UnixMilli()) {
+			t.Error("valid source boundary rejected")
+		}
+	})
+	app.Settle()
+	f := b.cursorFrame.Get()
+	if !f.shown || f.index != 2 || f.x != b.geometry(b.bounds).Time.Center(2) {
+		t.Fatalf("actual rendered cursor resolves index %d at %.2f, want first Jan 9 bar", f.index, f.x)
+	}
+	if !hasDrawText(app.Find("id:review-hourly-tooltip-fixed").Drawing, func(s string) bool { return s == "C 40.00" }) {
+		t.Fatal("wrong rendered OHLC")
+	}
+	if app.Find("id:review-hourly-plot").Drawing != base {
+		t.Fatal("cursor sync re-recorded destination base")
+	}
+	// A known historical interval without target bars must not floor to old bars.
+	if i, ok := b.resolveSyncedIndex(syncedCursor{shown: true, ts: day.AddDate(0, 0, 2).UnixMilli(), nextTS: day.AddDate(0, 0, 3).UnixMilli(), hasNext: true, step: time.Hour.Milliseconds() * 24}); ok {
+		t.Fatalf("unexpected gap index %d", i)
+	}
+	// Bounds expire with replacement; an exact timestamp still works.
+	app.Post(func() { _ = a.SetData(daily) })
+	app.Settle()
+	hover(1)
+	if b.cursorFrame.Get().shown {
+		t.Fatal("replacement reused expired latest bound")
+	}
+}
+
+func TestReviewSyncRangeStableAndCursorOwner(t *testing.T) {
+	bars := historyBars(400)
+	var a, b *Chart
+	g := NewSyncGroup(SyncOptions{Crosshair: true, TimeRange: true})
+	var effectSig *core.Signal[bool]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		a = New(cx, Options{Height: 220, TestID: "review-a"})
+		b = New(cx, Options{Height: 220, TestID: "review-b"})
+		_ = a.SetData(bars)
+		_ = b.SetData(bars)
+		a.SetRightOffsetBars(8)
+		b.SetRightOffsetBars(8)
+		_ = g.Add(b)
+		effectSig = core.NewSignal(cx, true)
+		cx.Effect(func() {
+			if effectSig.Get() {
+				_ = g.Add(a)
+			}
+		})
+		return core.View{Children: []core.Node{a.View(), b.View()}}
+	}, nsgotest.Size(1100, 440))
+	app.Settle()
+	app.Post(func() { effectSig.Set(false); a.ZoomAt(108, 1) })
+	app.Settle()
+	if len(g.Charts()) != 2 {
+		t.Fatal("transient effect rerun detached living chart")
+	}
+	if a.VisibleRange() != b.VisibleRange() {
+		t.Fatalf("following range differs: %v != %v", a.VisibleRange(), b.VisibleRange())
+	}
+	app.Post(func() { a.PanBars(-120); a.broadcastTimeRange(); a.broadcastTimeRange() })
+	app.Settle()
+	if a.VisibleRange() != b.VisibleRange() {
+		t.Fatalf("historical range differs: %v != %v", a.VisibleRange(), b.VisibleRange())
+	}
+	idx := a.VisibleRange().From + 5
+	app.HoverAt("id:review-a", core.Point{X: core.Points(a.geometry(a.bounds).Time.Center(idx)), Y: 80})
+	app.Post(func() { a.PanBars(3) })
+	app.Settle()
+	local, ok := a.Crosshair()
+	remote, rok := b.SyncedTimestamp()
+	if !ok || !rok || remote != local.Bar.Timestamp {
+		t.Fatalf("fixed mouse and remote desync: %d != %v", remote, local.Bar.Timestamp)
+	}
+	app.Post(func() { g.Remove(a) })
+	app.Settle()
+	if _, ok := b.SyncedTimestamp(); ok {
+		t.Fatal("peer retained cursor from removed source")
+	}
+}
