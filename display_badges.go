@@ -120,12 +120,12 @@ func (c *Chart) makeCursorTimeBadge() displayBadge {
 
 // Each badge separates geometry from paint: a position-only change is a native
 // transform without re-recording Draw, and a text-only change skips StyleFunc.
-func (c *Chart) badgeLayer(id string, b *core.Memo[displayBadge]) core.Node {
-	geom := core.NewMemo(c.scope, func() badgeGeom {
+func (c *Chart) badgeLayer(sc *core.Scope, id string, b *core.Memo[displayBadge]) core.Node {
+	geom := core.NewMemo(sc, func() badgeGeom {
 		v := b.Get()
 		return badgeGeom{v.x, v.y, v.paint.width, v.paint.height}
 	})
-	paint := core.NewMemo(c.scope, func() badgePaint { return b.Get().paint })
+	paint := core.NewMemo(sc, func() badgePaint { return b.Get().paint })
 	return core.Canvas{
 		TestID: id,
 		StyleFunc: func() core.Style {

@@ -58,3 +58,38 @@ func TestLatestLineUsesOffscreenCloseWithoutChangingHistoricalPlot(t *testing.T)
 		t.Fatal("out-of-range latest value expanded the historic chart or left its line visible")
 	}
 }
+
+func TestLastPriceLayerSurvivesRepeatedToggle(t *testing.T) {
+	bars := historyBars(150)
+	app, c := withChart(t, bars)
+	app.Post(func() {
+		for range 100 {
+			c.SetLastPriceLineVisible(true)
+			c.SetLastPriceLineVisible(false)
+		}
+		c.SetLastPriceLineVisible(true)
+	})
+	app.Settle()
+	if len(app.Query("id:klinechart-last-price")) != 1 || len(app.Query("id:klinechart-last-price-value")) != 1 {
+		t.Fatal("last price layer did not mount exactly once after repeated toggles")
+	}
+	app.Post(func() { c.SetLastPriceLineVisible(false) })
+	app.Settle()
+	if len(app.Query("id:klinechart-last-price")) != 0 || len(app.Query("id:klinechart-last-price-value")) != 0 {
+		t.Fatal("last price layer did not unmount completely")
+	}
+	app.Post(func() { c.SetLastPriceLineVisible(true) })
+	app.Settle()
+	before := app.Find("id:klinechart-last-price-value").Drawing
+	last := bars[len(bars)-1]
+	last.Close++
+	app.Post(func() {
+		if err := c.UpdateBar(last); err != nil {
+			t.Fatal(err)
+		}
+	})
+	app.Settle()
+	if app.Find("id:klinechart-last-price-value").Drawing == before {
+		t.Fatal("re-enabled last price layer did not redraw on a tail update")
+	}
+}

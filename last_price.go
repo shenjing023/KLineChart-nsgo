@@ -73,13 +73,13 @@ type lastPriceGeom struct {
 	y, width float64
 }
 
-func (c *Chart) lastPriceLayer(id string) core.Node {
+func (c *Chart) lastPriceLayer(sc *core.Scope, id string) core.Node {
 	const strip = 3.0
-	geom := core.NewMemo(c.scope, func() lastPriceGeom {
+	geom := core.NewMemo(sc, func() lastPriceGeom {
 		f := c.lastPrice.Get()
 		return lastPriceGeom{f.y, f.ink.width}
 	})
-	ink := core.NewMemo(c.scope, func() lastPriceInk { return c.lastPrice.Get().ink })
+	ink := core.NewMemo(sc, func() lastPriceInk { return c.lastPrice.Get().ink })
 	return core.Canvas{TestID: id,
 		StyleFunc: func() core.Style {
 			f := geom.Get()

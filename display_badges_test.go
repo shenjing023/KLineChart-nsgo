@@ -68,3 +68,38 @@ func TestDualAxisBadgesRetainPlotAndUseSignedVolumeScale(t *testing.T) {
 		t.Fatal("future whitespace displayed a badge")
 	}
 }
+
+func TestCursorBadgeLayerSurvivesRepeatedToggle(t *testing.T) {
+	bars := historyBars(150)
+	app, c := withChart(t, bars)
+	var pos core.Point
+	app.Post(func() {
+		for range 100 {
+			c.SetCursorAxisBadgesVisible(true)
+			c.SetCursorAxisBadgesVisible(false)
+		}
+		c.SetCursorAxisBadgesVisible(true)
+		g := c.geometry(c.bounds)
+		pos = core.Point{X: core.Points(g.Time.Center(len(bars) / 2)), Y: core.Points((g.PriceTop + g.PriceBottom) / 2)}
+	})
+	app.Settle()
+	app.HoverAt("id:klinechart", pos)
+	if len(app.Query("id:klinechart-cursor-price")) != 1 || len(app.Query("id:klinechart-cursor-time")) != 1 {
+		t.Fatal("cursor badge layer did not mount exactly once after repeated toggles")
+	}
+	if app.Find("id:klinechart-cursor-price").Drawing == nil || app.Find("id:klinechart-cursor-time").Drawing == nil {
+		t.Fatal("cursor badge layer did not record its canvas")
+	}
+	app.Post(func() { c.SetCursorAxisBadgesVisible(false) })
+	app.Settle()
+	app.HoverAt("id:klinechart", pos)
+	if len(app.Query("id:klinechart-cursor-price")) != 0 || len(app.Query("id:klinechart-cursor-time")) != 0 {
+		t.Fatal("cursor badge layer did not unmount completely")
+	}
+	app.Post(func() { c.SetCursorAxisBadgesVisible(true) })
+	app.Settle()
+	app.HoverAt("id:klinechart", pos)
+	if len(app.Query("id:klinechart-cursor-price")) != 1 || len(app.Query("id:klinechart-cursor-time")) != 1 {
+		t.Fatal("re-enabled cursor badge layer did not remount")
+	}
+}

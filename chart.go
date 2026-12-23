@@ -483,13 +483,13 @@ func (c *Chart) View() core.Node {
 				core.Canvas{Style: canvasSize, TestID: id + "-tail", Draw: c.drawTail},
 			}},
 			c.panLayer(id + "-pan"),
-			core.Dynamic(func(_ *core.Scope) core.Node {
+			core.Dynamic(func(sc *core.Scope) core.Node {
 				if !c.lastPriceEnabled.Get() {
 					return nil
 				}
 				return core.View{PointerEvents: core.PointerEventsNone, Style: absolute, Children: []core.Node{
-					c.lastPriceLayer(id + "-last-price"),
-					c.badgeLayer(id+"-last-price-value", c.lastPriceBadge),
+					c.lastPriceLayer(sc, id+"-last-price"),
+					c.badgeLayer(sc, id+"-last-price-value", c.lastPriceBadge),
 				}}
 			}),
 			c.legendLayer(id + "-legends"),
@@ -524,13 +524,13 @@ func (c *Chart) View() core.Node {
 				}
 				return c.cursorLayer(id+"-cursor-indicators", cursorIndicatorReadout)
 			}),
-			core.Dynamic(func(_ *core.Scope) core.Node {
+			core.Dynamic(func(sc *core.Scope) core.Node {
 				if !c.cursorBadges.Get() {
 					return nil
 				}
 				return core.View{PointerEvents: core.PointerEventsNone, Style: absolute, Children: []core.Node{
-					c.badgeLayer(id+"-cursor-price", c.cursorValueBadge),
-					c.badgeLayer(id+"-cursor-time", c.cursorTimeBadge),
+					c.badgeLayer(sc, id+"-cursor-price", c.cursorValueBadge),
+					c.badgeLayer(sc, id+"-cursor-time", c.cursorTimeBadge),
 				}}
 			}),
 			core.Dynamic(func(_ *core.Scope) core.Node {
