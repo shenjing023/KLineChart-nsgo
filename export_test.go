@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"io"
 	"math"
 	"testing"
 
@@ -311,4 +312,32 @@ func TestExportKeepsLiveTextHitBoundsAndReprojectsCursor(t *testing.T) {
 		}
 	})
 	app.Settle()
+}
+
+func TestPreparePNGSnapshotSurvivesLiveChartMutation(t *testing.T) {
+	app, c := withChart(t, historyBars(100))
+	var encode func(io.Writer) error
+	var want bytes.Buffer
+	app.Post(func() {
+		opts := ExportOptions{Width: 280, Height: 180, FontData: gomono.TTF}
+		var err error
+		encode, err = c.PreparePNG(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.ExportPNG(&want, opts); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.SetData(historyBars(20)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	app.Settle()
+	var got bytes.Buffer
+	if err := encode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got.Bytes(), want.Bytes()) {
+		t.Fatal("background snapshot changed with chart state")
+	}
 }

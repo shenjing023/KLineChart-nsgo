@@ -596,6 +596,11 @@ func (a *workstationApp) toggleSyncTime() {
 }
 
 func (a *workstationApp) exportPNG() {
+	if a.exportBusy {
+		a.status.Set("PNG 正在导出")
+		return
+	}
+
 	dir := strings.TrimSpace(a.o.exportDir)
 	if dir == "" {
 		dir = "."
@@ -625,17 +630,30 @@ func (a *workstationApp) exportPNG() {
 	if iv == "" {
 		iv = "1d"
 	}
-	if dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			a.notify("", err)
-			return
-		}
-	}
 	stem := fmt.Sprintf("%s-%s-%s", clean(sym), clean(iv), time.Now().Format("20060102-150405"))
-	name, err := writePNGExclusive(dir, stem, func(w io.Writer) error {
-		return a.c.ExportPNG(w, chart.ExportOptions{PixelRatio: 1.5})
-	})
-	a.notify("已导出: "+name, err)
+	encode, err := a.c.PreparePNG(chart.ExportOptions{PixelRatio: 1.5})
+	if err != nil {
+		a.notify("", err)
+		return
+	}
+	a.exportBusy = true
+	a.status.Set("PNG 正在导出")
+	// Only immutable data and the encoder are used off-thread. Post is the
+	// documented thread-safe engine entry; it drops callbacks after disposal.
+	// An already started file export may finish after the window is closed.
+	cx := a.cx
+	go func() {
+		err := os.MkdirAll(dir, 0o755)
+		var name string
+		if err == nil {
+			name, err = writePNGExclusive(dir, stem, encode)
+		}
+		cx.Post(func() {
+			a.exportBusy = false
+			a.notify("已导出: "+name, err)
+		})
+	}()
+
 }
 
 // writePNGExclusive creates an exclusive, uniquely named file in dir. On

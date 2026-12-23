@@ -120,6 +120,7 @@ type workstationApp struct {
 	savedOK    bool
 	stopReplay func() bool
 	lastSize   core.Size
+	exportBusy bool
 
 	status         *core.Signal[string]
 	hoverHint      *core.Signal[string]
