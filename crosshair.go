@@ -481,13 +481,13 @@ func (c *Chart) drawFixedTooltip(d *core.Drawing, p fixedTooltipPaint) {
 		}
 	}
 	var tokens [7]legendToken
-	tokens[0] = legendToken{c.date(p.bar.Timestamp, "2006-01-02 15:04"), p.text}
-	tokens[1] = legendToken{"O " + c.price(p.bar.Open), p.text}
-	tokens[2] = legendToken{"H " + c.price(p.bar.High), p.text}
-	tokens[3] = legendToken{"L " + c.price(p.bar.Low), p.text}
-	tokens[4] = legendToken{"C " + c.price(p.bar.Close), changeInk}
-	tokens[5] = legendToken{"VOL " + briefVolume(p.bar.Volume), p.text}
-	tokens[6] = legendToken{changeText, changeInk}
+	tokens[0] = legendToken{text: c.date(p.bar.Timestamp, "2006-01-02 15:04"), ink: p.text}
+	tokens[1] = legendToken{text: "O " + c.price(p.bar.Open), ink: p.text}
+	tokens[2] = legendToken{text: "H " + c.price(p.bar.High), ink: p.text}
+	tokens[3] = legendToken{text: "L " + c.price(p.bar.Low), ink: p.text}
+	tokens[4] = legendToken{text: "C " + c.price(p.bar.Close), ink: changeInk}
+	tokens[5] = legendToken{text: "VOL " + briefVolume(p.bar.Volume), ink: p.text}
+	tokens[6] = legendToken{text: changeText, ink: changeInk}
 
 	clip(d, 0, 0, p.width, p.height)
 	d.SetTextAlign(core.TextAlignStart).SetTextBaseline(core.BaselineMiddle)

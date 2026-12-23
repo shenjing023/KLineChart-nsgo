@@ -11,17 +11,19 @@ import (
 const legendRowHeight = 15.0
 
 type legendToken struct {
-	text string
-	ink  core.Color
+	text        string
+	ink         core.Color
+	placeholder string
 }
 type legendRow struct {
 	tokens [12]legendToken
 	count  int
 }
 
-func (r *legendRow) add(text string, ink core.Color) {
+func (r *legendRow) add(text string, ink core.Color, precision int) {
 	if r.count < len(r.tokens) {
-		r.tokens[r.count] = legendToken{text, ink}
+		placeholder, _ := legendSlotPlaceholder(text, precision)
+		r.tokens[r.count] = legendToken{text: text, ink: ink, placeholder: placeholder}
 		r.count++
 	}
 }
@@ -92,9 +94,9 @@ func (c *Chart) makeLegend(slot int, g chartcore.Geometry) legendDisplay {
 			out.y = 5
 			out.paint.height = legendRowHeight * 2
 			if g.Width >= 180 {
-				first.add("O "+c.price(bar.Open), t.Text)
-				first.add("H "+c.price(bar.High), t.Text)
-				first.add("L "+c.price(bar.Low), t.Text)
+				first.add("O "+c.price(bar.Open), t.Text, c.precision)
+				first.add("H "+c.price(bar.High), t.Text, c.precision)
+				first.add("L "+c.price(bar.Low), t.Text, c.precision)
 			}
 			ink := t.Unchanged
 			if i > 0 {
@@ -105,9 +107,9 @@ func (c *Chart) makeLegend(slot int, g chartcore.Geometry) legendDisplay {
 					ink = t.Falling
 				}
 			}
-			first.add("C "+c.price(bar.Close), ink)
+			first.add("C "+c.price(bar.Close), ink, c.precision)
 			if g.Width >= 180 {
-				first.add("VOL "+briefVolume(bar.Volume), t.Text)
+				first.add("VOL "+briefVolume(bar.Volume), t.Text, c.precision)
 			}
 			row = second
 		}
@@ -117,7 +119,7 @@ func (c *Chart) makeLegend(slot int, g chartcore.Geometry) legendDisplay {
 				if chartcore.Finite(value) {
 					label = c.price(value)
 				}
-				row.add(averageLabels[k]+" "+label, t.Average[k])
+				row.add(averageLabels[k]+" "+label, t.Average[k], c.precision)
 			}
 		}
 		if c.averagePriceLineVisible {
@@ -126,14 +128,14 @@ func (c *Chart) makeLegend(slot int, g chartcore.Geometry) legendDisplay {
 			if v, ok := c.vwap.value(i); ok {
 				label = c.price(v)
 			}
-			row.add("AVG "+label, t.Average[0])
+			row.add("AVG "+label, t.Average[0], c.precision)
 		}
 	case VolumePane:
-		first.add("VOL "+briefVolume(bar.Volume), t.Text)
+		first.add("VOL "+briefVolume(bar.Volume), t.Text, c.precision)
 	default:
 		for _, p := range c.panes {
 			if p.ID == pane {
-				first.add(p.Label, t.Text)
+				first.add(p.Label, t.Text, c.precision)
 				break
 			}
 		}
@@ -158,7 +160,7 @@ func (c *Chart) makeLegend(slot int, g chartcore.Geometry) legendDisplay {
 			if ink == 0 {
 				ink = t.Text
 			}
-			row.add(plot.Name+" "+label, ink)
+			row.add(plot.Name+" "+label, ink, c.precision)
 		}
 	}
 	if fixedTop {
@@ -199,10 +201,10 @@ func (c *Chart) makeLegend(slot int, g chartcore.Geometry) legendDisplay {
 		}
 		w := 14.0
 		for i := 0; i < row.count; i++ {
-			token := row.tokens[i].text
-			tokenW := estimateTextWidth(token)
-			if placeholder, ok := legendSlotPlaceholder(token, c.precision); ok {
-				tokenW = max(tokenW, estimateTextWidth(placeholder))
+			token := row.tokens[i]
+			tokenW := estimateTextWidth(token.text)
+			if token.placeholder != "" {
+				tokenW = max(tokenW, estimateTextWidth(token.placeholder))
 			}
 			w += tokenW
 			if i > 0 {
@@ -216,14 +218,33 @@ func (c *Chart) makeLegend(slot int, g chartcore.Geometry) legendDisplay {
 	return out
 }
 
-func legendSlotPlaceholder(text string, precision int) (string, bool) {
-	decimals := ""
-	if precision > 0 {
-		decimals = "." + strings.Repeat("0", precision)
+var legendSlotPrefixes = [...]string{"O ", "H ", "L ", "C ", "MA5 ", "MA10 ", "MA20 ", "AVG "}
+
+var legendSlotDecimals = func() [13]string {
+	var out [13]string
+	for i := range out {
+		if i > 0 {
+			out[i] = "." + strings.Repeat("0", i)
+		}
 	}
-	for _, prefix := range [...]string{"O ", "H ", "L ", "C ", "MA5 ", "MA10 ", "MA20 ", "AVG "} {
+	return out
+}()
+
+var legendSlotPricePlaceholders = func() [13][len(legendSlotPrefixes)]string {
+	var out [13][len(legendSlotPrefixes)]string
+	for precision := range out {
+		for i, prefix := range legendSlotPrefixes {
+			out[precision][i] = prefix + "-000000" + legendSlotDecimals[precision]
+		}
+	}
+	return out
+}()
+
+func legendSlotPlaceholder(text string, precision int) (string, bool) {
+	precision = min(max(precision, 0), len(legendSlotDecimals)-1)
+	for i, prefix := range legendSlotPrefixes {
 		if strings.HasPrefix(text, prefix) {
-			return prefix + "-000000" + decimals, true
+			return legendSlotPricePlaceholders[precision][i], true
 		}
 	}
 	if strings.HasPrefix(text, "VOL ") {
@@ -238,14 +259,19 @@ func legendSlotPlaceholder(text string, precision int) (string, bool) {
 	return "", false
 }
 
-func legendSlotWidth(d *core.Drawing, text string, precision int) float64 {
-	w := float64(d.MeasureText(text, smallFont))
-	if placeholder, ok := legendSlotPlaceholder(text, precision); ok {
-		if reserved := float64(d.MeasureText(placeholder, smallFont)); reserved > w {
-			w = reserved
+func legendSlotWidth(d *core.Drawing, token legendToken, placeholderWidths map[string]float64) float64 {
+	w := float64(d.MeasureText(token.text, smallFont))
+	if token.placeholder == "" {
+		return w
+	}
+	reserved, ok := placeholderWidths[token.placeholder]
+	if !ok {
+		reserved = float64(d.MeasureText(token.placeholder, smallFont))
+		if placeholderWidths != nil {
+			placeholderWidths[token.placeholder] = reserved
 		}
 	}
-	return w
+	return max(w, reserved)
 }
 
 func (c *Chart) legendLayer(id string) core.Node {
@@ -279,6 +305,7 @@ func (c *Chart) legendLayer(id string) core.Node {
 			} else if s == 1 {
 				name = "volume"
 			}
+			legendWidths := make(map[string]float64)
 			m := core.NewMemo(sc, func() legendDisplay {
 				return c.makeLegend(s, geomFrame.Get())
 			})
@@ -294,14 +321,14 @@ func (c *Chart) legendLayer(id string) core.Node {
 						Width: core.Pt(core.Points(d.width)), Height: core.Pt(core.Points(d.height)),
 						Transform: core.Transform{TranslateY: core.Points(d.y)}}
 				},
-				Draw: func(d *core.Drawing, _ core.Size) { drawLegend(d, paint.Get(), c.precision) },
+				Draw: func(d *core.Drawing, _ core.Size) { drawLegend(d, paint.Get(), legendWidths) },
 			})
 		}
 		return core.View{PointerEvents: core.PointerEventsNone, Style: absolute, Children: children}
 	})
 }
 
-func drawLegend(d *core.Drawing, p legendPaint, precision int) {
+func drawLegend(d *core.Drawing, p legendPaint, placeholderWidths map[string]float64) {
 	if p.width <= 0 || p.height <= 0 {
 		return
 	}
@@ -317,7 +344,7 @@ func drawLegend(d *core.Drawing, p legendPaint, precision int) {
 		x, top := 7.0, float64(y)*legendRowHeight
 		endX := x
 		for i, seg := range row.tokens[:row.count] {
-			w := legendSlotWidth(d, seg.text, precision)
+			w := legendSlotWidth(d, seg, placeholderWidths)
 			if x+w+6 > p.width {
 				if i == 0 && p.width > 28 {
 					xs[0] = x

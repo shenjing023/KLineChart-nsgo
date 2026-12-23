@@ -154,7 +154,7 @@ func (c *Chart) recordPlot(d *core.Drawing, size core.Size) {
 			m := c.makeLegend(slot, g)
 			if m.paint.height > 0 {
 				d.Save().Translate(0, float32(m.y))
-				drawLegend(d, m.paint, c.precision)
+				drawLegend(d, m.paint, nil)
 				d.Restore()
 			}
 		}
