@@ -249,9 +249,14 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 
 	if o.feed != nil {
 		ctx := cx.Context()
+		barCount := len(initialSlice)
 		go streamBars(ctx, o.feed, cx.Post, func(b chart.Bar) error {
 			if err := c.UpdateSeries(a.epoch, b); err != nil {
 				return err
+			}
+			previous := a.latestQuote.Get()
+			if !previous.valid || b.Timestamp > previous.bar.Timestamp {
+				barCount++
 			}
 			a.pushQuote(b)
 			return nil
@@ -260,9 +265,11 @@ func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawin
 				a.notify("", err)
 				return
 			}
-			a.loadedCount.Set(len(a.curBars) + n)
-			a.totalCount.Set(len(a.curBars) + n)
-			a.status.Set(fmt.Sprintf("已接收实时流 %d 条 · 最新时间戳 %d", n, last))
+			cx.Batch(func() {
+				a.loadedCount.Set(barCount)
+				a.totalCount.Set(barCount)
+				a.status.Set(fmt.Sprintf("已接收实时流 %d 条 · 最新时间戳 %d", n, last))
+			})
 		})
 	}
 
