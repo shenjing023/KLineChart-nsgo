@@ -131,20 +131,44 @@ type liveEvent struct {
 // same-frame always-filled and always-empty reference pixels. This tolerates
 // bull/bear color changes but rejects inverse, unrelated or partial transitions.
 func stateMatches(column []byte, filledRow, emptyRow int, rows []int, expected []bool) bool {
+	return stateMatchesBand(column, filledRow, emptyRow, rows, expected, false)
+}
+
+// Three-pixel bands avoid turning a single grid line or rasterized boundary
+// into a permanent miss. At least two adjacent measurements must agree.
+func stateMatchesBand(column []byte, filledRow, emptyRow int, rows []int, expected []bool, band bool) bool {
 	n := len(column) / 4
 	if len(rows) != len(expected) || len(rows) == 0 || filledRow < 0 || filledRow >= n || emptyRow < 0 || emptyRow >= n {
 		return false
 	}
-	pixel := func(row int) []byte { return column[row*4 : row*4+4] }
+	pixel := func(row int) []byte {
+		at := func(i int) []byte { return column[i*4 : i*4+4] }
+		if !band {
+			return at(row)
+		}
+		a, b, c := at(max(0, row-1)), at(row), at(min(n-1, row+1))
+		ab, bc, ac := colorDistance(a, b), colorDistance(b, c), colorDistance(a, c)
+		if min(ab, bc, ac) > 9 {
+			return nil
+		}
+		if min(ab, bc) <= ac {
+			return b
+		}
+		return a
+	}
 	fg, bg := pixel(filledRow), pixel(emptyRow)
-	if colorDistance(fg, bg) < 30 {
+	if fg == nil || bg == nil || colorDistance(fg, bg) < 30 {
 		return false
 	}
 	for i, row := range rows {
 		if row < 0 || row >= n {
 			return false
 		}
-		a, b := colorDistance(pixel(row), fg), colorDistance(pixel(row), bg)
+		sample := pixel(row)
+		if sample == nil {
+			return false
+		}
+		a, b := colorDistance(sample, fg), colorDistance(sample, bg)
 		if expected[i] {
 			if a > 9 || b < 20 {
 				return false

@@ -140,3 +140,21 @@ func TestLiveDeadlineDoesNotForgiveScheduleSlip(t *testing.T) {
 		t.Fatalf("count=%d want 1", count)
 	}
 }
+
+func TestVolumeProbeIgnoresSingleGridPixel(t *testing.T) {
+	b := make([]byte, 35*4)
+	for i := 18; i < 35; i++ {
+		b[i*4] = 120
+	}
+	rows := []int{6, 10, 14, 20, 24, 28}
+	exp := []bool{false, false, false, true, true, true}
+	b[20*4] = 65
+	if !stateMatchesBand(b, 33, 1, rows, exp, true) {
+		t.Fatal("single grid pixel rejected actual level")
+	}
+	b[19*4] = 0
+	b[21*4] = 30
+	if stateMatchesBand(b, 33, 1, rows, exp, true) {
+		t.Fatal("inconsistent state accepted")
+	}
+}

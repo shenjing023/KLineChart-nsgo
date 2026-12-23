@@ -776,8 +776,8 @@ func executeBenchmark(
 		}
 	}
 	gap := heights[0] - heights[1]
-	top := heights[7] - max(3, gap/3)
-	bottom := heights[0] + max(3, gap/3)
+	top := heights[7] - max(4, gap/3)
+	bottom := heights[0] + max(4, gap/3)
 	tailY := int(origin.Y) + top
 	tailH := bottom - top + 1
 	if top < 0 || bottom >= ch {
@@ -798,7 +798,7 @@ func executeBenchmark(
 		for i := range pattern {
 			pattern[i] = i+1 < level
 		}
-		return stateMatches(b, tailH-1, 0, rows, pattern[:])
+		return stateMatchesBand(b, tailH-2, 1, rows, pattern[:], true)
 	}
 	var liveSamples []float64
 	var events []liveEvent
