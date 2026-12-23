@@ -6,7 +6,7 @@
 
 - **当前版本定位**：`v0.6.0`（核心功能与仓内独立模块 `examples/external-host` 回归已完成）。
 - **v1.0.0 冻结门禁**：在独立维护的生产宿主完成真实历史分页与实盘行情回归，并勾选 [兼容矩阵](COMPATIBILITY.md) 最后一条门禁后，正式冻结 `v1` 公共 API。
-- **兼容性策略**：冻结后在 `v1.x` 生命周期内不删除或破坏性修改已导出类型、方法签名、常量值与错误 Sentinel；`Options`、`Theme`、`ExportOptions`、`SyncOptions` 与 `DrawingDocument` 仅做向后兼容的增量扩展。
+- **兼容性策略**：冻结后在 `v1.x` 生命周期内不删除或破坏性修改已导出类型、方法签名、常量值与错误 Sentinel；`Options`、`Theme`、`ExportOptions`、`SyncOptions` 与 `DrawingDocument` 不把“加字段”自动视为兼容：新增字段可能破坏非键控结构体字面量，新增函数、切片或映射字段则可能破坏 `==` 和 map 键用法。公共示例使用键控字面量；保留现有可比较类型的可比较性，优先增加 setter 或独立可选类型。
 
 ## 2. 公开 API 清单（按职责分组）
 
@@ -71,7 +71,7 @@
 1. **线程模型**：所有 `*Chart` 与 `*SyncGroup` 方法必须在同一 NSGo 引擎线程调用；后台 goroutine 采集行情或历史页必须经 `core.Scope.Post` 投递回引擎线程。
 2. **动态挂载隔离**：在 `core.Dynamic(func(sc *core.Scope) core.Node)` 中创建并配置子图表时，应将 `chart.New` 及初始 `SetSeries` / `SetTooltipMode` 包裹在 `core.Untracked(sc, ...)` 中，避免 `Dynamic` 订阅图表内部信号引发响应式循环。
 3. **零值默认值**：
-   - `Options{}`：高度回落默认逻辑高度、`Theme == nil` 使用 `DarkTheme()`、`Timezone == nil` 使用 UTC、`PriceDecimals <= 0` 默认 2 位小数。
+   - `Options{}`：高度回落默认逻辑高度、`Theme == nil` 使用 `DarkTheme()`、`Timezone == nil` 使用 UTC、`PriceDecimals == nil` 默认 2 位小数；非 nil 时钳制到 `[0,12]`，显式指向 0 表示不显示小数。
    - `ExportOptions{}`：`Width/Height <= 0` 使用当前布局尺寸（未布局回落 `1280×720`），`PixelRatio <= 0` 默认 `1.0`，默认包含画线/标记/图例/最新价线且不含鼠标十字线。
 4. **JSON `v1` 持久化承诺**：`DrawingDocument.Version` 固定为 `1`；扩展字段（如 `DrawingStyle`、`Text`）始终带 `omitempty`，保证旧版文档可无损恢复，未知 `kind` 或未知版本整批原子拒绝。
 

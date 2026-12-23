@@ -131,7 +131,7 @@ Series、绘图 ID、形状和时间戳/值/窗格 ID。不持久化像素、数
 ## v0.4 参数化指标、成交量增强与 K 线标记
 
 - **参数化指标工厂与热更新**：提供 `NewMA(periods...)`、`NewEMA(periods...)`、`NewMACD(fast, slow, signal)`、`NewBOLL(period, mult)`、`NewRSI(periods...)`、`NewRSIWilder(periods...)`、`NewKDJ(period, kSmooth, dSmooth)`、`NewVOLMA(periods...)`、`NewSAR(step, maxStep)`、`NewOBV(emaPeriod)`、`NewCCI(period)`、`NewWR(periods...)`、`NewATR(period)`、`NewDMI(period, adxPeriod)` 工厂函数（非法参数返回 `ErrIndicator`）。支持 `PlotDot` 点状绘图及 `IndicatorPlot.LineWidth` / `Dashed` 自定义样式；通过 `UpdateIndicator(instanceID, def)` 可原地替换已挂载指标实例的参数与计算器并自动重算，通过 `UnregisterIndicator(name)` 可注销未挂载指标。
-- **13 个默认内置指标**：初始化时自动注册 `EMA`、`MACD`、`BOLL`、`RSI`、`RSI-WILDER`、`KDJ`、`VOL-MA`（仅注册、不默认挂载；宿主可按需通过 `AddIndicator("VOL-MA", VolumePane)` 挂载）、`SAR`、`OBV`、`CCI`、`WR`、`ATR`、`DMI`（`MA` 为 `NewMA` 可选注册，原 `Store` 内置 `MA5/10/20` 与 `SetDefaultAveragesVisible` 保持不变）。
+- **13 个默认内置指标**：初始化时自动注册 `EMA`、`MACD`、`BOLL`、`RSI`、`RSI-WILDER`、`KDJ`、`VOL-MA`（仅注册、不默认挂载；宿主可按需通过 `AddIndicator("vol-ma-host", "VOL-MA", VolumePane)` 挂载）、`SAR`、`OBV`、`CCI`、`WR`、`ATR`、`DMI`（`MA` 为 `NewMA` 可选注册，原 `Store` 内置 `MA5/10/20` 与 `SetDefaultAveragesVisible` 保持不变）。
 - **成交量自定义着色与空心柱**：`SetVolumeStyleFunc(fn VolumeStyleFunc)` 允许按单根 K 线上下文（`VolumeBarContext`：索引、OHLCV、前一根成交量）返回自定义填充/描边颜色与空心模式（`VolumeBarStyle{Color, Hollow}`）；传 `nil` 恢复默认 3 色批量零开销快路径。
 - **K 线事件标记层（Bar Markers）**：提供 `SetMarkers(markers []BarMarker)`、`ClearMarkers()`、`Markers()`，支持 `MarkerAboveBar` / `MarkerBelowBar` / `MarkerInBar` 与 `MarkerArrowUp` / `MarkerArrowDown` / `MarkerCircle` / `MarkerSquare` / `MarkerText`，可独立挂载至 `PricePane`、`VolumePane` 或任意自定义附图窗格；单序列上限 `4096` 条，同时间戳同侧自动堆叠，复用现有 `drawings` 画布渲染（无标记时零额外节点，仅当可见末根存在标记时按需订阅 `tailRevision`）。`SetSeries` 自动清空标记，`RemovePane` 自动清理该窗格标记。
 
@@ -141,7 +141,7 @@ Series、绘图 ID、形状和时间戳/值/窗格 ID。不持久化像素、数
 - **价格 / 时间区间测距尺**：`BeginMeasure()`、`CancelMeasure()`、`MeasureActive()` 与 `MeasureResult() (MeasureStats, bool)` 提供两次点击区间测量（两击之间允许拖动画布平移视窗），实时与落点后显示价差、涨跌幅（%）、K 线柱数、时间跨度与区间成交量汇总，并适配对数 / 百分比价格轴。与 `BoxZoom` 及画线工具三向互斥，`Esc` 按层级依次退出当前工具 / 测距 / 选中状态。
 - **扩展画线工具与视觉增强**：新增 `HorizontalRay`（单点向右无限延伸）、`ParallelChannel`（三点平行通道，带视窗裁剪半透明填充与对数轴像素平移）和 `TextAnnotation`（经 `BeginTextDrawing(text)` 放置，支持命中选择与拖动）；`Rectangle` 增加半透明区域填充，`FibonacciRetracement` 增加交替色带填充及对数轴几何比例价位标签。
 - **单图样式、锁定与显隐**：通过 `DrawingStyle{Color, FillColor, FillAlpha, LineWidth, Dashed, Locked, Hidden}` 与 `UpdateDrawingStyle`、`UpdateDrawingText`、`SetDrawingLocked`、`SetDrawingHidden` 独立调整单条画线。`DrawingDocument.Version` 保持 `1`，新增 JSON 字段均带 `omitempty` 以兼容既有文档；锁定图形禁止拖动与删除但可点击解锁，隐藏图形不渲染、不参与命中且不污染坐标轴范围。
-- **画线撤销 / 重做**：提供 `CanUndoDrawing()`、`CanRedoDrawing()`、`UndoDrawing()`、`RedoDrawing()`，并在画布聚焦时响应 `Ctrl/Meta+Z` 与 `Ctrl/Meta+Y` / `Ctrl/Meta+Shift+Z`。内置 100 步有界历史栈，拖拽平移或调整端点在松手后合并为单次历史记录；`SetSeries` / `SetData` / `RestoreDrawings` 清空历史，`RemovePane` 同步清理对应窗格的历史条目。
+- **画线撤销 / 重做**：提供 `CanUndoDrawing()`、`CanRedoDrawing()`、`UndoDrawing()`、`RedoDrawing()`，并在画布聚焦时响应 `Ctrl/Meta+Z` 与 `Ctrl/Meta+Y` / `Ctrl/Meta+Shift+Z`。内置 100 步有界历史栈，拖拽平移或调整端点在松手后合并为单次历史记录；更换为不同品种/周期的 `SetSeries` 清空旧画线及其历史；同序列 `SetSeries` 和 `SetData` 保留画线及撤销历史。`RestoreDrawings` 替换画线时记录为一个可撤销操作，`RemovePane` 同步清理对应窗格的历史条目。
 
 ## v0.6 信息框模式、多图表联动与快照导出
 

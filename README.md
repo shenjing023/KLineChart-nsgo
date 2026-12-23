@@ -111,13 +111,13 @@ go run ./examples/workstation -csv history.csv -live-stdin -symbol SAMPLE -inter
 仓库提供独立的 `cmd/winbench`（仅在 Windows 下执行真实窗口测量，非 Windows 平台为占位入口，不影响 Linux CI）与一键脚本 `scripts/run_winbench.ps1`：
 
 ```powershell
-# 快速自检（1 轮，约 10 秒）
+# 快速自检（缩短场景，不能代替正式验收）
 powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1 -Quick
 
-# 正式 3 轮压测（10 万根历史 / 约 250 根可见 / 30 秒拖动+十字线 / 300 次 10 Hz 更新）
+# 正式 6 轮：baseline / features 各 3 轮（10 万根历史 / 250 根真实可见 / 30 秒拖动+十字线 / 300 次 10 Hz 更新）
 powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1
 ```
 
-默认输出 `winbench-report.md` 报告，历史实测结果见[绘制性能复验](docs/PERFORMANCE.md)。
+默认输出 `winbench-report.md` 报告，历史实测结果见[绘制性能复验](docs/PERFORMANCE.md)。分发二进制时随包附带实际项目及依赖的许可证与 NOTICE；可用 `go version -m <binary>` 核对二进制的模块列表，并独立列出嵌入资源和原生运行依赖。
 
 > 托管 CI 的 Windows 构建不代表实机交互或性能；完整验收口径见[测试、宿主与发布门禁](docs/rules/testing-and-release.md)与[Go 宿主集成](docs/INTEGRATION.md)。
