@@ -14,6 +14,8 @@
 | [ADR-0006](0006-non-bloat-host-boundary.md) | 组件防膨胀边界（网络、复权、日历与复杂配置 UI 归宿主） | Accepted | 全仓库公开 API 与 `examples/` |
 | [ADR-0007](0007-hover-overlay-layer.md) | 空闲悬停高亮独立图层与派生目标 | Accepted | `hover.go`、`render_overlays.go`、`chart.go` |
 | [ADR-0008](0008-refactor-scope-and-overlay-document-schema.md) | 内核重构范围边界、模块版本口径与覆盖层文档 Schema 策略 | Accepted | `go.mod`、`boundary_test.go`、`docs/architecture-refactor-m0-m4.md` |
+| [ADR-0009](0009-chunked-soa-and-lod-pyramid.md) | 分块列式存储（Chunked SoA）与块内聚合金字塔 | Accepted | `internal/data/` |
+| [ADR-0010](0010-unified-compute-dag.md) | 统一同步计算 DAG、无损尾根更新与 2 层指标金字塔 | Accepted | `internal/compute/`、`compute_api.go` |
 
 ## 新增 ADR 规则
 
