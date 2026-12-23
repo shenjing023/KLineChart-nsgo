@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -630,25 +631,32 @@ func (a *workstationApp) exportPNG() {
 			return
 		}
 	}
-	name := fmt.Sprintf("%s-%s-%s.png", clean(sym), clean(iv), time.Now().Format("20060102-150405"))
-	outPath := filepath.Join(dir, name)
-	f, err := os.Create(outPath)
+	stem := fmt.Sprintf("%s-%s-%s", clean(sym), clean(iv), time.Now().Format("20060102-150405"))
+	name, err := writePNGExclusive(dir, stem, func(w io.Writer) error {
+		return a.c.ExportPNG(w, chart.ExportOptions{PixelRatio: 1.5})
+	})
+	a.notify("已导出: "+name, err)
+}
+
+// writePNGExclusive creates an exclusive, uniquely named file in dir. On
+// failure only that invocation's file is removed, even if Close fails.
+func writePNGExclusive(dir, stem string, encode func(io.Writer) error) (string, error) {
+	f, err := os.CreateTemp(dir, stem+"-*.png")
 	if err != nil {
-		a.notify("", err)
-		return
+		return "", err
 	}
-	err = a.c.ExportPNG(f, chart.ExportOptions{PixelRatio: 1.5})
+	path := f.Name()
+	encodeErr := encode(f)
 	closeErr := f.Close()
-	if err != nil {
-		_ = os.Remove(outPath)
-		a.notify("", err)
-		return
+	if encodeErr == nil {
+		encodeErr = closeErr
 	}
-	if closeErr != nil {
-		a.notify("", closeErr)
-		return
+	if encodeErr != nil {
+		_ = os.Remove(path)
+		return "", encodeErr
 	}
-	a.status.Set("已导出: " + name)
+	return filepath.Base(path), nil
+
 }
 
 func (a *workstationApp) toggleInspector() {
