@@ -10,7 +10,7 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
-func TestV05DrawingsValidationAndV1JSONCompat(t *testing.T) {
+func TestDrawingsValidationAndV1JSONCompat(t *testing.T) {
 	bars := historyBars(120)
 	app, c := withChart(t, bars[40:])
 
@@ -102,7 +102,7 @@ func jsonInt64(v int64) string {
 	return string(b)
 }
 
-func TestV05NewToolsHorizontalRayParallelChannelText(t *testing.T) {
+func TestNewToolsHorizontalRayParallelChannelText(t *testing.T) {
 	bars := historyBars(120)
 	app, c := withChart(t, bars[40:])
 
@@ -259,7 +259,7 @@ func TestV05NewToolsHorizontalRayParallelChannelText(t *testing.T) {
 	})
 }
 
-func TestV05StyleLockedHiddenAndVisualClipping(t *testing.T) {
+func TestStyleLockedHiddenAndVisualClipping(t *testing.T) {
 	bars := historyBars(120)
 	app, c := withChart(t, bars[40:])
 

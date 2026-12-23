@@ -105,8 +105,8 @@ func TestDrawToolCanPanWithoutCompletingOrLosingItsAnchor(t *testing.T) {
 						t.Error("missing first point or preview")
 						return
 					}
-					copy := *c.drawing.start
-					anchor = &copy
+					anchorCopy := *c.drawing.start
+					anchor = &anchorCopy
 				})
 			}
 			app.DragAt("id:klinechart", core.Point{X: 380, Y: 155}, core.Point{X: 82}, core.Point{X: 230})

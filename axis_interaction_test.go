@@ -8,7 +8,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-func TestV03AxisDragScalesPanesIndependentlyAndLocksDuringPan(t *testing.T) {
+func TestAxisDragScalesPanesIndependentlyAndLocksDuringPan(t *testing.T) {
 	bars := historyBars(240)
 	for i := range bars {
 		v := 100.0 + float64(i)*0.5
@@ -137,7 +137,7 @@ func TestV03AxisDragScalesPanesIndependentlyAndLocksDuringPan(t *testing.T) {
 	app.Settle()
 }
 
-func TestV03AxisDoubleClickResetAndLifecycle(t *testing.T) {
+func TestAxisDoubleClickResetAndLifecycle(t *testing.T) {
 	bars := historyBars(120)
 	for i := range bars {
 		v := 50.0 * math.Pow(1.02, float64(i))

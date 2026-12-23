@@ -11,7 +11,7 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
-func TestV06SyncSameTimeframeLayerMatrixAndZeroBaseRepaint(t *testing.T) {
+func TestSyncSameTimeframeLayerMatrixAndZeroBaseRepaint(t *testing.T) {
 	bars := historyBars(120)
 	var c1, c2 *Chart
 	var group *SyncGroup
@@ -90,7 +90,7 @@ func TestV06SyncSameTimeframeLayerMatrixAndZeroBaseRepaint(t *testing.T) {
 	}
 }
 
-func TestV06SyncCrossTimeframeAndTimeRange(t *testing.T) {
+func TestSyncCrossTimeframeAndTimeRange(t *testing.T) {
 	baseDay := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC)
 	var daily, hourly []Bar
 	for d := 0; d < 120; d++ {
@@ -160,7 +160,7 @@ func TestV06SyncCrossTimeframeAndTimeRange(t *testing.T) {
 	_ = strings.Contains
 }
 
-func TestV06SyncLifecycleAndAutoCleanup(t *testing.T) {
+func TestSyncLifecycleAndAutoCleanup(t *testing.T) {
 	showChild := true
 	var showSig *core.Signal[bool]
 	var cMain, cChild *Chart
@@ -217,7 +217,7 @@ func TestV06SyncLifecycleAndAutoCleanup(t *testing.T) {
 	app.Settle()
 }
 
-func TestV06SyncReviewRegressions(t *testing.T) {
+func TestSyncReviewRegressions(t *testing.T) {
 	// 1. Cross-timeframe following mode must NOT crush finer 15m chart spacing to 2 pt when daily shows 250 bars.
 	base := time.Date(2025, time.January, 2, 0, 0, 0, 0, time.UTC)
 	daily := make([]Bar, 260)
@@ -284,8 +284,8 @@ func TestV06SyncReviewRegressions(t *testing.T) {
 // A source timestamp alone does not prove where the remote glyph and readout land.
 func TestReviewLatestCoarseCursorRequiresKnownBound(t *testing.T) {
 	day := time.Date(2026, 1, 8, 0, 0, 0, 0, time.UTC)
-	bar := func(ts time.Time, close float64) Bar {
-		return Bar{Timestamp: ts.UnixMilli(), Open: close, High: close + 1, Low: close - 1, Close: close, Volume: 1}
+	bar := func(ts time.Time, price float64) Bar {
+		return Bar{Timestamp: ts.UnixMilli(), Open: price, High: price + 1, Low: price - 1, Close: price, Volume: 1}
 	}
 	daily := []Bar{bar(day, 10), bar(day.AddDate(0, 0, 1), 12)}
 	hourly := []Bar{bar(day.Add(11*time.Hour+30*time.Minute), 20), bar(day.Add(12*time.Hour+30*time.Minute), 30), bar(day.AddDate(0, 0, 1).Add(9*time.Hour+30*time.Minute), 40), bar(day.AddDate(0, 0, 1).Add(10*time.Hour+30*time.Minute), 50)}

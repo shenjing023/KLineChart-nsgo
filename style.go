@@ -12,6 +12,7 @@ import (
 // overlays and the OHLCV cursor always refer to the original OHLCV data.
 type PriceStyle string
 
+// Price styles select the native price glyphs.
 const (
 	PriceCandles PriceStyle = "candle"
 	PriceHollow  PriceStyle = "hollow"
@@ -23,9 +24,12 @@ const (
 // ErrPriceStyle is returned when an unsupported PriceStyle is passed to SetPriceStyle.
 var ErrPriceStyle = errors.New("invalid price style")
 
+// Valid reports whether s is a supported PriceStyle.
 func (s PriceStyle) Valid() bool {
 	return s == PriceCandles || s == PriceHollow || s == PriceOHLC || s == PriceLine || s == PriceArea
 }
+
+// PriceStyle returns the configured price glyph style, defaulting to PriceCandles.
 func (c *Chart) PriceStyle() PriceStyle {
 	c.revision.Get()
 	if c.priceStyle == "" {
@@ -33,6 +37,8 @@ func (c *Chart) PriceStyle() PriceStyle {
 	}
 	return c.priceStyle
 }
+
+// SetPriceStyle selects the price glyph style and redraws when it changes.
 func (c *Chart) SetPriceStyle(s PriceStyle) error {
 	if !s.Valid() {
 		return ErrPriceStyle

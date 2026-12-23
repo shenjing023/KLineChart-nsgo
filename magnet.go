@@ -12,6 +12,7 @@ import (
 // MagnetMode controls how drawing anchors snap to OHLC prices on PricePane.
 type MagnetMode string
 
+// Magnet modes for drawing anchors and the range ruler.
 const (
 	MagnetOff    MagnetMode = "off"
 	MagnetWeak   MagnetMode = "weak"   // Snaps when within 16 logical pt of nearest OHLC price.
@@ -20,6 +21,7 @@ const (
 
 const magnetWeakThreshold = 16.0
 
+// ErrMagnet reports an unsupported MagnetMode.
 var ErrMagnet = errors.New("invalid magnet mode")
 
 // Valid reports whether m is a recognized MagnetMode.

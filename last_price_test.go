@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestV02LatestLineUsesOffscreenCloseWithoutChangingHistoricalPlot(t *testing.T) {
+func TestLatestLineUsesOffscreenCloseWithoutChangingHistoricalPlot(t *testing.T) {
 	bars := historyBars(240)
 	for i := range bars {
 		bars[i].Open, bars[i].High, bars[i].Low, bars[i].Close = 100, 105, 95, 100

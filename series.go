@@ -9,6 +9,7 @@ import (
 	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
 )
 
+// ErrSeries reports an invalid series or a stale generation token.
 var ErrSeries = errors.New("invalid series or stale generation")
 
 // Series identifies the host's current market symbol and interval. Interval

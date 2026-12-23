@@ -9,7 +9,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-func TestV04FactoryValidationAndStyleBounds(t *testing.T) {
+func TestFactoryValidationAndStyleBounds(t *testing.T) {
 	if _, err := NewMA(); !errors.Is(err, ErrIndicator) {
 		t.Fatalf("NewMA() err = %v, want ErrIndicator", err)
 	}
@@ -96,7 +96,7 @@ func TestV04FactoryValidationAndStyleBounds(t *testing.T) {
 	app.Settle()
 }
 
-func TestV04FactoriesPrependAndTailConsistency(t *testing.T) {
+func TestFactoriesPrependAndTailConsistency(t *testing.T) {
 	all := historyBars(160)
 	fullApp, full := withChart(t, all)
 	incApp, inc := withChart(t, all[80:159])
@@ -172,7 +172,7 @@ func TestV04FactoriesPrependAndTailConsistency(t *testing.T) {
 	incApp.Settle()
 }
 
-func TestV04UpdateAndUnregisterIndicatorAndPlotDotDashed(t *testing.T) {
+func TestUpdateAndUnregisterIndicatorAndPlotDotDashed(t *testing.T) {
 	bars := historyBars(80)
 	app, c := withChart(t, bars)
 

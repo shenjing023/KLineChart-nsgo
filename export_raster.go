@@ -659,6 +659,8 @@ func rasterizeDrawing(d *core.Drawing, width, height int, pixelRatio float64, fo
 					dst.Pix[off+0], dst.Pix[off+1], dst.Pix[off+2], dst.Pix[off+3] = 0, 0, 0, 0
 				}
 			}
+		default:
+			// Operations outside the vector subset are ignored.
 		}
 	}
 	return dst

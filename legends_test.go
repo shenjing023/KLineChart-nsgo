@@ -7,7 +7,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-func TestV02LegendTracksValueNotOnlyIndex(t *testing.T) {
+func TestLegendTracksValueNotOnlyIndex(t *testing.T) {
 	bars := historyBars(180)
 	fixture := len(bars) - 1
 	for i := range bars {
@@ -70,7 +70,7 @@ func TestV02LegendTracksValueNotOnlyIndex(t *testing.T) {
 	}
 }
 
-func TestV02LegendShowsWarmupAndRespectsHiddenMA(t *testing.T) {
+func TestLegendShowsWarmupAndRespectsHiddenMA(t *testing.T) {
 	app, c := withChart(t, historyBars(4))
 	app.Post(func() { c.SetPaneLegendsVisible(true) })
 	app.Settle()

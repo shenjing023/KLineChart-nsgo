@@ -11,7 +11,7 @@ import (
 	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
 )
 
-func TestV03PriceScaleRoundTripAndValidation(t *testing.T) {
+func TestPriceScaleRoundTripAndValidation(t *testing.T) {
 	bars := historyBars(120)
 	for i := range bars {
 		base := 10.0 * math.Pow(1.03, float64(i))
@@ -77,7 +77,7 @@ func TestV03PriceScaleRoundTripAndValidation(t *testing.T) {
 	app.Settle()
 }
 
-func TestV03LogScalePaddingAndNonPositiveFallback(t *testing.T) {
+func TestLogScalePaddingAndNonPositiveFallback(t *testing.T) {
 	// Low positive prices (0.10 ~ 0.15) must stay in log mode without falling back to linear.
 	lowBars := historyBars(60)
 	for i := range lowBars {
@@ -140,7 +140,7 @@ func TestV03LogScalePaddingAndNonPositiveFallback(t *testing.T) {
 	app2.Settle()
 }
 
-func TestV03PercentScalePanSlabReuseAndLabels(t *testing.T) {
+func TestPercentScalePanSlabReuseAndLabels(t *testing.T) {
 	bars := historyBars(400)
 	for i := range bars {
 		v := 100.0 + 5.0*math.Sin(float64(i)*0.3)
@@ -218,7 +218,7 @@ func TestV03PercentScalePanSlabReuseAndLabels(t *testing.T) {
 	app.Settle()
 }
 
-func TestV03LogScaleWholeLineDragPreservesVisualOffset(t *testing.T) {
+func TestLogScaleWholeLineDragPreservesVisualOffset(t *testing.T) {
 	bars := historyBars(120)
 	for i := range bars {
 		v := 10.0 * math.Pow(1.04, float64(i))
@@ -307,7 +307,7 @@ func TestV03LogScaleWholeLineDragPreservesVisualOffset(t *testing.T) {
 	app.Settle()
 }
 
-func TestV03LogScalePanAcrossNonPositiveRange(t *testing.T) {
+func TestLogScalePanAcrossNonPositiveRange(t *testing.T) {
 	bars := historyBars(260)
 	for i := range bars {
 		if i < 160 {

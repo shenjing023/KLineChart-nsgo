@@ -13,7 +13,7 @@ func hasDrawText(d *core.Drawing, accept func(string) bool) bool {
 	return d != nil && slices.ContainsFunc(d.Ops, func(op core.DrawOp) bool { return accept(op.Text) })
 }
 
-func TestV02DualAxisBadgesRetainPlotAndUseSignedVolumeScale(t *testing.T) {
+func TestDualAxisBadgesRetainPlotAndUseSignedVolumeScale(t *testing.T) {
 	bars := historyBars(150)
 	app, c := withChart(t, bars)
 	var x, priceY, volumeY, macdY, blank core.Points

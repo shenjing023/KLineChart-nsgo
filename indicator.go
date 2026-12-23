@@ -10,6 +10,7 @@ import (
 	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
 )
 
+// ErrIndicator reports an invalid, duplicate, or unknown indicator definition or instance.
 var ErrIndicator = errors.New("invalid, duplicate, or unknown indicator")
 
 // IndicatorInput exposes the current bar, a bounded lookback, and the
@@ -19,6 +20,7 @@ type IndicatorInput = chartcore.IndicatorInput
 // PlotKind defines how to render an output series.
 type PlotKind string
 
+// Plot kinds emitted by indicator definitions.
 const (
 	PlotLine      PlotKind = "line"
 	PlotHistogram PlotKind = "histogram"
@@ -198,13 +200,13 @@ func NewMACD(fast, slow, signal int) (IndicatorDefinition, error) {
 			{Name: "MACD", Kind: PlotHistogram, Color: core.RGBA(0xf47578, .8), NegativeColor: core.RGBA(0x38bc95, .8)},
 		},
 		Calculate: func(in IndicatorInput, values, state []float64) {
-			close := in.Current().Close
+			price := in.Current().Close
 			f, sl, sig, count := in.PreviousState(0), in.PreviousState(1), in.PreviousState(2), in.PreviousState(3)
 			if math.IsNaN(count) {
-				f, sl, sig, count = close, close, 0, 0
+				f, sl, sig, count = price, price, 0, 0
 			}
-			f += (close - f) * fastAlpha
-			sl += (close - sl) * slowAlpha
+			f += (price - f) * fastAlpha
+			sl += (price - sl) * slowAlpha
 			diff := f - sl
 			sig += (diff - sig) * sigAlpha
 			state[0], state[1], state[2], state[3] = f, sl, sig, min(maxCount, count+1)

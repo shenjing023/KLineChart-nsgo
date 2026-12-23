@@ -9,7 +9,7 @@ import (
 	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
 )
 
-func TestV04MarkersValidationLazyMountAndLifecycle(t *testing.T) {
+func TestMarkersValidationLazyMountAndLifecycle(t *testing.T) {
 	bars := historyBars(120)
 	app, c := withChart(t, bars[40:])
 
@@ -121,7 +121,7 @@ func TestV04MarkersValidationLazyMountAndLifecycle(t *testing.T) {
 	}
 }
 
-func TestV04MarkersScalesPanAndOffscreenFilter(t *testing.T) {
+func TestMarkersScalesPanAndOffscreenFilter(t *testing.T) {
 	bars := historyBars(160)
 	app, c := withChart(t, bars)
 

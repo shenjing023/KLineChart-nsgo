@@ -10,7 +10,7 @@ import (
 	chart "github.com/shenjing023/KLineChart-nsgo"
 )
 
-func TestV02HostPaginationRejectsLateSameGenerationAndAnchorsTwoPages(t *testing.T) {
+func TestHostPaginationRejectsLateSameGenerationAndAnchorsTwoPages(t *testing.T) {
 	bars := make([]chart.Bar, 360)
 	for i := range bars {
 		bars[i] = chart.Bar{Timestamp: int64(i+1) * 60000, Open: 100, High: 104, Low: 97, Close: 101, Volume: 8000}
@@ -123,7 +123,7 @@ func TestV02HostPaginationRejectsLateSameGenerationAndAnchorsTwoPages(t *testing
 	app.Settle()
 }
 
-func TestV02ManualPrependInvalidatesQueuedRequestAndInvalidPagesDoNotMuteProvider(t *testing.T) {
+func TestManualPrependInvalidatesQueuedRequestAndInvalidPagesDoNotMuteProvider(t *testing.T) {
 	bars := make([]chart.Bar, 100)
 	for i := range bars {
 		bars[i] = chart.Bar{Timestamp: int64(i+1) * 60000, Open: 4, High: 9, Low: 1, Close: 6, Volume: 50}

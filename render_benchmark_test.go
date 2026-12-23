@@ -45,10 +45,10 @@ func plotFixture(t testing.TB) *Chart {
 	bars := make([]Bar, 100_000)
 	for i := range bars {
 		p := 125 + math.Sin(float64(i)/20)*8
-		close := p + float64(i%3-1)
+		cl := p + float64(i%3-1)
 		bars[i] = Bar{Timestamp: 1_790_000_000_000 + int64(i)*60_000,
-			Open: p, High: max(p, close) + .8, Low: min(p, close) - .8,
-			Close: close, Volume: 100_000 + float64(i%17)*250}
+			Open: p, High: max(p, cl) + .8, Low: min(p, cl) - .8,
+			Close: cl, Volume: 100_000 + float64(i%17)*250}
 	}
 	if err := c.data.Replace(bars); err != nil {
 		t.Fatal(err)
@@ -224,13 +224,13 @@ func benchmarkChart(b *testing.B, setup func(*testing.B, *Chart)) (*nsgotest.App
 	bars := make([]Bar, 100_000)
 	for i := range bars {
 		p := 125 + math.Sin(float64(i)/20)*8
-		close := p + float64(i%3-1)
+		cl := p + float64(i%3-1)
 		bars[i] = Bar{
 			Timestamp: 1_790_000_000_000 + int64(i)*60_000,
 			Open:      p,
-			High:      max(p, close) + .8,
-			Low:       min(p, close) - .8,
-			Close:     close,
+			High:      max(p, cl) + .8,
+			Low:       min(p, cl) - .8,
+			Close:     cl,
 			Volume:    100_000 + float64(i%17)*250,
 		}
 	}

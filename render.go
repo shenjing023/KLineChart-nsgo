@@ -343,17 +343,18 @@ func (c *Chart) drawTail(d *core.Drawing, size core.Size) {
 
 	if g.PriceBottom > g.PriceTop {
 		clip(d, 0, g.PriceTop, tile.width, g.PriceBottom-g.PriceTop)
-		if c.priceStyle == "" || c.priceStyle == PriceCandles {
+		switch c.priceStyle {
+		case "", PriceCandles:
 			d.SetFillColor(ink)
 			if high, low := py(b.High), py(b.Low); low > high {
 				fill(d, localX-.5, high, 1, low-high)
 			}
 			yo, yc := py(b.Open), py(b.Close)
 			fill(d, localX-body/2, min(yo, yc), body, max(1, math.Abs(yc-yo)))
-		} else if c.priceStyle == PriceArea {
+		case PriceArea:
 			areaFrom := max(r.From, min(last-1, int(math.Floor(g.Time.U(tile.left)))))
 			c.recordStyledPrice(d, g, Range{From: areaFrom, To: last + 1}, body, py, colors, tile.left, areaFrom > r.From)
-		} else {
+		default:
 			c.recordStyledPrice(d, g, Range{From: last, To: last + 1}, body, py, colors, tile.left, last > r.From)
 		}
 		if !c.hideDefaultAverages && last > r.From {

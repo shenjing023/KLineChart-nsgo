@@ -12,6 +12,7 @@ import (
 // TooltipMode controls how the chart displays the OHLCV readout.
 type TooltipMode string
 
+// Tooltip placement modes for the OHLCV readout.
 const (
 	TooltipFloating TooltipMode = "floating"
 	TooltipFixed    TooltipMode = "fixed"
@@ -265,6 +266,8 @@ func (c *Chart) cursorLayer(id string, part cursorPart) core.Node {
 			case cursorIndicatorReadout:
 				c.drawCursorReadout(d)
 				return
+			default:
+				// The crosshair lines share the stroke below.
 			}
 			d.SetLineWidth(1).SetStrokeColor(c.cursorInk.Get()).SetLineDash(4, 4)
 			if part == cursorVertical {

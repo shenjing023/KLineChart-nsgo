@@ -163,7 +163,7 @@ func TestStudioInspectorDirectControlsAndTimeframes(t *testing.T) {
 	app.Press("id:markers-toggle")
 }
 
-func TestV05WorkstationSkinsAndControls(t *testing.T) {
+func TestWorkstationSkinsAndControls(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return makeWorkstation(cx, demoBars(), demoDataID, "", hostOptions{skin: skinStudio})
 	}, nsgotest.Size(1190, 760), nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}))
@@ -237,7 +237,7 @@ func TestV05WorkstationSkinsAndControls(t *testing.T) {
 	}
 }
 
-func TestV06WorkstationTooltipSplitAndExport(t *testing.T) {
+func TestWorkstationTooltipSplitAndExport(t *testing.T) {
 	exportDir := t.TempDir()
 	sg := chart.NewSyncGroup(chart.SyncOptions{Crosshair: true, TimeRange: false})
 

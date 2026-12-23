@@ -95,6 +95,8 @@ func (c *Chart) dragBoxZoom(e core.PanEvent) bool {
 			}
 		}
 		return true
+	default:
+		// GestureChanged updates the selection overlay below.
 	}
 	if !d.active {
 		return false

@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestV04ExtraIndicatorsValidation(t *testing.T) {
+func TestExtraIndicatorsValidation(t *testing.T) {
 	if _, err := NewSAR(0, 0.2); !errors.Is(err, ErrIndicator) {
 		t.Errorf("NewSAR(0, 0.2) err = %v", err)
 	}
@@ -45,7 +45,7 @@ func TestV04ExtraIndicatorsValidation(t *testing.T) {
 	}
 }
 
-func TestV04ExtraIndicatorsGoldenValues(t *testing.T) {
+func TestExtraIndicatorsGoldenValues(t *testing.T) {
 	// Carefully constructed 6-bar sequence for exact hand-calculated verification.
 	bars := []Bar{
 		{Timestamp: 1000, Open: 10, High: 12, Low: 9, Close: 11, Volume: 100},
@@ -165,7 +165,7 @@ func TestV04ExtraIndicatorsGoldenValues(t *testing.T) {
 	app.Settle()
 }
 
-func TestV04ExtraIndicatorsFlatZeroVolumeEdgeCases(t *testing.T) {
+func TestExtraIndicatorsFlatZeroVolumeEdgeCases(t *testing.T) {
 	flat := make([]Bar, 40)
 	for i := range flat {
 		flat[i] = Bar{

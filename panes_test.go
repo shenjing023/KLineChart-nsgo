@@ -9,7 +9,7 @@ import (
 	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
 )
 
-func TestV03DividerDragTwoPanesAndMultiPaneIsolation(t *testing.T) {
+func TestDividerDragTwoPanesAndMultiPaneIsolation(t *testing.T) {
 	bars := historyBars(160)
 	app, c := withChart(t, bars)
 
@@ -97,7 +97,7 @@ func TestV03DividerDragTwoPanesAndMultiPaneIsolation(t *testing.T) {
 	}
 }
 
-func TestV03PaneCollapseMaximizeAndPreservesState(t *testing.T) {
+func TestPaneCollapseMaximizeAndPreservesState(t *testing.T) {
 	bars := historyBars(120)
 	app, c := withChart(t, bars)
 

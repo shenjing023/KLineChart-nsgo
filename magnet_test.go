@@ -8,7 +8,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-func TestV05MagnetModesThresholdAndCtrlToggle(t *testing.T) {
+func TestMagnetModesThresholdAndCtrlToggle(t *testing.T) {
 	bars := historyBars(120)
 	// Make bar 100 have wide OHLC spread for unambiguous threshold testing.
 	bars[100].Open = 110
@@ -96,7 +96,7 @@ func TestV05MagnetModesThresholdAndCtrlToggle(t *testing.T) {
 	app.Settle()
 }
 
-func TestV05MagnetPlacementLogScaleAndIdleHoverZeroCost(t *testing.T) {
+func TestMagnetPlacementLogScaleAndIdleHoverZeroCost(t *testing.T) {
 	bars := historyBars(120)
 	app, c := withChart(t, bars[40:])
 

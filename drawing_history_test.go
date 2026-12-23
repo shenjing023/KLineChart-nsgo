@@ -8,7 +8,7 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
-func TestV05UndoRedoMutationsDragCoalescingAndNoOpGuards(t *testing.T) {
+func TestUndoRedoMutationsDragCoalescingAndNoOpGuards(t *testing.T) {
 	bars := historyBars(120)
 	app, c := withChart(t, bars[40:])
 
@@ -133,7 +133,7 @@ func TestV05UndoRedoMutationsDragCoalescingAndNoOpGuards(t *testing.T) {
 	})
 }
 
-func TestV05UndoRedoCapPanePruneAndSeriesLifecycle(t *testing.T) {
+func TestUndoRedoCapPanePruneAndSeriesLifecycle(t *testing.T) {
 	bars := historyBars(120)
 	app, c := withChart(t, bars[40:])
 
@@ -228,7 +228,7 @@ func TestV05UndoRedoCapPanePruneAndSeriesLifecycle(t *testing.T) {
 	})
 }
 
-func TestV05UndoRedoKeyboardShortcuts(t *testing.T) {
+func TestUndoRedoKeyboardShortcuts(t *testing.T) {
 	bars := historyBars(120)
 	var c *Chart
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {

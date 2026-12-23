@@ -11,6 +11,7 @@ import (
 	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
 )
 
+// ErrDrawing reports an invalid, duplicate, or unknown drawing.
 var ErrDrawing = errors.New("invalid, duplicate, or unknown drawing")
 
 // PlotPoint is a screen position in logical points relative to the chart.
@@ -27,6 +28,7 @@ type DataPoint struct {
 // DrawingKind is the geometry of a chart drawing.
 type DrawingKind string
 
+// Drawing kinds supported by the drawing tools and JSON v1 documents.
 const (
 	HorizontalLine       DrawingKind = "horizontal-line"
 	TrendLine            DrawingKind = "trend-line"
@@ -77,16 +79,18 @@ func (k DrawingKind) onePoint() bool {
 	switch k {
 	case HorizontalLine, VerticalLine, HorizontalRay, TextAnnotation:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 func (k DrawingKind) twoPoints() bool {
 	switch k {
 	case TrendLine, Rectangle, FibonacciRetracement, StraightLine, RayLine:
 		return true
+	default:
+		return false
 	}
-	return false
 }
 
 func (k DrawingKind) threePoints() bool {
@@ -658,6 +662,8 @@ func (c *Chart) dragDrawing(e core.PanEvent) bool {
 			s.drag = nil
 			c.clearMagnetSnap()
 		}()
+	default:
+		// GestureChanged moves the drawing below.
 	}
 	if !d.active {
 		return false

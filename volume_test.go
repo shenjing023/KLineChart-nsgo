@@ -7,7 +7,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-func TestV04VolumeMAAndLegendIntegration(t *testing.T) {
+func TestVolumeMAAndLegendIntegration(t *testing.T) {
 	bars := historyBars(120)
 	// Spike earlier bars so VOL-MA stays high even when recent bars have lower volume.
 	for i := 80; i < 110; i++ {
@@ -42,7 +42,7 @@ func TestV04VolumeMAAndLegendIntegration(t *testing.T) {
 	}
 }
 
-func TestV04VolumeCustomStyleTailPanAndOverflow(t *testing.T) {
+func TestVolumeCustomStyleTailPanAndOverflow(t *testing.T) {
 	bars := historyBars(120)
 	bars[len(bars)-1].Volume = bars[len(bars)-2].Volume * 3
 	app, c := withChart(t, bars)

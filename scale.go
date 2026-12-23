@@ -11,12 +11,14 @@ import (
 // PriceScaleMode controls how the price pane maps prices to vertical coordinates.
 type PriceScaleMode string
 
+// Price axis scale modes.
 const (
 	ScaleLinear  PriceScaleMode = "linear"
 	ScaleLog     PriceScaleMode = "log"
 	ScalePercent PriceScaleMode = "percent"
 )
 
+// ErrScaleMode reports an unsupported PriceScaleMode.
 var ErrScaleMode = errors.New("invalid price scale mode")
 
 // Valid reports whether m is a supported price axis scale mode.

@@ -9,7 +9,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-func TestV03PriceAreaAcrossScalesTailAndPan(t *testing.T) {
+func TestPriceAreaAcrossScalesTailAndPan(t *testing.T) {
 	bars := historyBars(120)
 	app, c := withChart(t, bars)
 
@@ -46,7 +46,7 @@ func TestV03PriceAreaAcrossScalesTailAndPan(t *testing.T) {
 	}
 }
 
-func TestV03LazyDailyVWAPAndTimezoneBoundary(t *testing.T) {
+func TestLazyDailyVWAPAndTimezoneBoundary(t *testing.T) {
 	// 4 hourly bars crossing UTC midnight: 22:00, 23:00 (Day 1), 00:00, 01:00 (Day 2).
 	base := time.Date(2026, 6, 1, 22, 0, 0, 0, time.UTC)
 	bars := []Bar{
@@ -115,7 +115,7 @@ func TestV03LazyDailyVWAPAndTimezoneBoundary(t *testing.T) {
 	app.Settle()
 }
 
-func TestV03BoxZoomAndWheelSensitivity(t *testing.T) {
+func TestBoxZoomAndWheelSensitivity(t *testing.T) {
 	bars := historyBars(200)
 	app, c := withChart(t, bars)
 
@@ -214,7 +214,7 @@ func TestV03BoxZoomAndWheelSensitivity(t *testing.T) {
 	}
 }
 
-func TestV03ReviewFixesBoxZoomMutualExclusionAndVWAPLegend(t *testing.T) {
+func TestReviewFixesBoxZoomMutualExclusionAndVWAPLegend(t *testing.T) {
 	bars := historyBars(120)
 	app, c := withChart(t, bars)
 

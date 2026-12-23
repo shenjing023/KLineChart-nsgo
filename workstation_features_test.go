@@ -51,7 +51,7 @@ func TestStylesAndDataAnchoredTools(t *testing.T) {
 		if err := c.SetPriceStyle("missing"); err == nil {
 			t.Fatal("accepted unknown style")
 		}
-		signatures := []any{}
+		signatures := make([]any, 0, 4)
 		for _, sty := range []PriceStyle{PriceCandles, PriceHollow, PriceOHLC, PriceLine} {
 			if e := c.SetPriceStyle(sty); e != nil || c.PriceStyle() != sty {
 				t.Fatal(sty, e)

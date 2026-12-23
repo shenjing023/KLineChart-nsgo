@@ -16,8 +16,10 @@ type Bar = chartcore.Bar
 type Range = chartcore.Range
 
 var (
+	// ErrInvalidBar reports an OHLCV row that violates finiteness, range, or volume rules.
 	ErrInvalidBar = chartcore.ErrInvalidBar
-	ErrBarOrder   = chartcore.ErrBarOrder
+	// ErrBarOrder reports bars whose timestamps are not strictly ascending.
+	ErrBarOrder = chartcore.ErrBarOrder
 )
 
 // Options customizes a chart. Height defaults to 380 logical points,

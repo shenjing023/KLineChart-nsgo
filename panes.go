@@ -13,11 +13,13 @@ import (
 // PaneID identifies a pane independently of its screen position.
 type PaneID string
 
+// Built-in panes present in every chart layout.
 const (
 	PricePane  PaneID = "price"
 	VolumePane PaneID = "volume"
 )
 
+// ErrPane reports an invalid, duplicate, reserved, occupied, or unknown pane.
 var ErrPane = errors.New("invalid, duplicate, reserved, occupied, or unknown pane")
 
 // PaneOptions describes a pane appended under the built-in price and volume panes.
@@ -362,6 +364,8 @@ func (c *Chart) dragAxis(e core.PanEvent) bool {
 		return true
 	case core.GestureEnded:
 		defer func() { c.axisDrag = nil }()
+	default:
+		// GestureChanged rescales the manual axis below.
 	}
 	if !d.active {
 		return false
@@ -596,6 +600,8 @@ func (c *Chart) dragDivider(e core.PanEvent) bool {
 			c.dividerDrag = nil
 			c.dividerGuide.Set(dividerGuideFrame{})
 		}()
+	default:
+		// GestureChanged moves the divider guide below.
 	}
 	if !d.active {
 		return false

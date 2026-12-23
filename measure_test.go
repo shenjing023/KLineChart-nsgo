@@ -8,7 +8,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-func TestV05MeasureClickDragStatsAndMutualExclusion(t *testing.T) {
+func TestMeasureClickDragStatsAndMutualExclusion(t *testing.T) {
 	bars := historyBars(120)
 	app, c := withChart(t, bars[40:])
 
@@ -118,7 +118,7 @@ func TestV05MeasureClickDragStatsAndMutualExclusion(t *testing.T) {
 	app.Settle()
 }
 
-func TestV05MeasureNegativeStartAndPaneRemoval(t *testing.T) {
+func TestMeasureNegativeStartAndPaneRemoval(t *testing.T) {
 	bars := historyBars(120)
 	app, c := withChart(t, bars)
 

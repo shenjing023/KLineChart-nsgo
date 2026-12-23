@@ -260,6 +260,8 @@ func (c *Chart) dragMeasure(e core.PanEvent) bool {
 		c.magnetSnap = nil
 		c.touchMeasure()
 		return true
+	default:
+		// GestureChanged and GestureEnded update the second anchor below.
 	}
 	if !m.dragging || m.start == nil {
 		return false

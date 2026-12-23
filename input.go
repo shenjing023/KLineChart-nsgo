@@ -66,6 +66,8 @@ func (c *Chart) beginTool(tool inputTool, kind DrawingKind, text string) {
 		c.drawing.tool = kind
 		c.drawing.pendingText = text
 		c.drawing.touch()
+	default:
+		// toolIdle never arms a tool.
 	}
 }
 

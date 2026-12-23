@@ -575,6 +575,8 @@ func (c *Chart) paintDrawingsWithHitCache(d *core.Drawing, f coordinateFrame, up
 			}
 			d.Restore()
 			return
+		default:
+			// Remaining kinds draw through the shared segment path below.
 		}
 
 		seg, ok := c.drawingSegment(f, item)

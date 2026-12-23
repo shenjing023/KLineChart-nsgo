@@ -112,7 +112,9 @@ func TestPanSlabInvalidationOnRevisionAndScaleChanges(t *testing.T) {
 		c.ZoomAt(160, .5)
 		cleared("zoom")
 		prep()
-		c.AddPane(PaneOptions{ID: "custom", Label: "Test"})
+		if err := c.AddPane(PaneOptions{ID: "custom", Label: "Test"}); err != nil {
+			t.Error(err)
+		}
 		cleared("pane")
 		prep()
 		b := bars[len(bars)-1]

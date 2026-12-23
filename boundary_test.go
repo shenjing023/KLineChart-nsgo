@@ -96,6 +96,62 @@ func TestArchitectureBoundaries(t *testing.T) {
 		}
 	})
 
+	t.Run("DocsRelativeLinksExist", func(t *testing.T) {
+		linkRe := regexp.MustCompile(`\]\(([^)]+)\)`)
+		err := filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				name := d.Name()
+				if name == ".git" || name == "Microsoft" || name == "node_modules" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(strings.ToLower(d.Name()), ".md") {
+				return nil
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			for _, m := range linkRe.FindAllStringSubmatch(string(raw), -1) {
+				target := strings.TrimSpace(m[1])
+				if target == "" || strings.HasPrefix(target, "#") {
+					continue
+				}
+				if i := strings.IndexAny(target, " \t"); i >= 0 {
+					target = target[:i]
+				}
+				target = strings.Trim(target, "<>")
+				if target == "" || strings.Contains(target, "://") || strings.HasPrefix(target, "mailto:") || strings.HasPrefix(target, "tel:") || strings.HasPrefix(target, "data:") {
+					continue
+				}
+				if i := strings.IndexByte(target, '#'); i >= 0 {
+					target = target[:i]
+				}
+				if target == "" {
+					continue
+				}
+				resolved := filepath.FromSlash(target)
+				if !filepath.IsAbs(resolved) && !strings.HasPrefix(target, "/") {
+					resolved = filepath.Join(filepath.Dir(path), resolved)
+				}
+				if strings.HasPrefix(target, "/") {
+					resolved = filepath.FromSlash(strings.TrimPrefix(target, "/"))
+				}
+				if _, err := os.Stat(resolved); err != nil {
+					t.Errorf("%s links to missing path %q (resolved %q): %v", filepath.ToSlash(path), target, filepath.ToSlash(resolved), err)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk markdown files: %v", err)
+		}
+	})
+
 	t.Run("TestFileNamingContract", func(t *testing.T) {
 		versionPrefixRe := regexp.MustCompile(`^v\d+_.*_test\.go$`)
 		err := filepath.WalkDir(".", func(path string, d fs.DirEntry, err error) error {

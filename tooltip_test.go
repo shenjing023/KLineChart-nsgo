@@ -9,7 +9,7 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 )
 
-func TestV06TooltipModesAndSentinels(t *testing.T) {
+func TestTooltipModesAndSentinels(t *testing.T) {
 	bars := historyBars(120)
 	bars[len(bars)-2].Open, bars[len(bars)-2].High, bars[len(bars)-2].Low, bars[len(bars)-2].Close = 100, 102, 98, 100
 	bars[len(bars)-1].Open, bars[len(bars)-1].High, bars[len(bars)-1].Low, bars[len(bars)-1].Close = 100, 108, 99, 105
@@ -113,7 +113,7 @@ func TestV06TooltipModesAndSentinels(t *testing.T) {
 	}
 }
 
-func TestV06TooltipFixedCoexistsWithLegendsAndMinHeight(t *testing.T) {
+func TestTooltipFixedCoexistsWithLegendsAndMinHeight(t *testing.T) {
 	bars := historyBars(60)
 	app, c := withChart(t, bars)
 

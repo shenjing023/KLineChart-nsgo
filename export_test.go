@@ -30,7 +30,7 @@ func countNonBackgroundPixels(img *image.RGBA, bg core.Color) int {
 	return count
 }
 
-func TestV06ExportPNGAndZeroSideEffects(t *testing.T) {
+func TestExportPNGAndZeroSideEffects(t *testing.T) {
 	bars := historyBars(120)
 	app, c := withChart(t, bars)
 
@@ -43,10 +43,12 @@ func TestV06ExportPNGAndZeroSideEffects(t *testing.T) {
 		_ = c.SetTooltipMode(TooltipFixed)
 		_ = c.SetPriceScaleMode(ScaleLog)
 		_ = c.SetPriceStyle(PriceArea)
-		c.SetMarkers([]BarMarker{
+		if err := c.SetMarkers([]BarMarker{
 			{Timestamp: bars[len(bars)-5].Timestamp, Position: MarkerAboveBar, Shape: MarkerArrowDown, Text: "SELL"},
 			{Timestamp: bars[len(bars)-15].Timestamp, Position: MarkerBelowBar, Shape: MarkerCircle, Text: "B"},
-		})
+		}); err != nil {
+			t.Error(err)
+		}
 		_ = c.RestoreDrawings(DrawingDocument{
 			Version: 1,
 			Drawings: []Drawing{
@@ -115,7 +117,7 @@ func TestV06ExportPNGAndZeroSideEffects(t *testing.T) {
 	app.Settle()
 }
 
-func TestV06ExportValidationAndUnmountedEmptyChart(t *testing.T) {
+func TestExportValidationAndUnmountedEmptyChart(t *testing.T) {
 	// Unmounted chart (never attached to View / OnLayout) + empty data must export cleanly.
 	var emptyImg *image.RGBA
 	var errNilW, errHuge, errRatio error
@@ -147,7 +149,7 @@ func TestV06ExportValidationAndUnmountedEmptyChart(t *testing.T) {
 	}
 }
 
-func TestV06ExportTextAlignmentAndBaseline(t *testing.T) {
+func TestExportTextAlignmentAndBaseline(t *testing.T) {
 	fonts := newExportFontEngine(nil)
 	d := core.NewDrawing(fonts)
 	bg := core.RGB(0x0b0f17)
@@ -204,7 +206,7 @@ func TestV06ExportTextAlignmentAndBaseline(t *testing.T) {
 	}
 }
 
-func TestV06ExportLastPriceColorMatchesPrevClose(t *testing.T) {
+func TestExportLastPriceColorMatchesPrevClose(t *testing.T) {
 	bars := historyBars(40)
 	// Make last bar a "fake bearish, true bullish" bar: prevClose=100, Open=104, Close=102 (Close < Open, Close > prevClose).
 	bars[len(bars)-2].Open = 99

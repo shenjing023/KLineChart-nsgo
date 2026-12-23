@@ -12,6 +12,7 @@ import (
 // MarkerPosition controls where a BarMarker anchors relative to its bar.
 type MarkerPosition string
 
+// Marker positions relative to the anchored bar.
 const (
 	MarkerAboveBar MarkerPosition = "above"
 	MarkerBelowBar MarkerPosition = "below"
@@ -21,6 +22,7 @@ const (
 // MarkerShape controls the glyph drawn for a BarMarker.
 type MarkerShape string
 
+// Marker glyph shapes.
 const (
 	MarkerText      MarkerShape = "text"
 	MarkerArrowUp   MarkerShape = "arrow-up"
@@ -41,6 +43,7 @@ type BarMarker struct {
 	TextColor core.Color
 }
 
+// ErrMarker reports an invalid bar marker or an exceeded marker limit.
 var ErrMarker = errors.New("invalid bar marker")
 
 const maxBarMarkers = 4096
