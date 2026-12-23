@@ -141,6 +141,19 @@ func (v *Viewport) FocusRange(from, to int) bool {
 	return *v != old
 }
 
+// CenterHistorical aligns the center without treating a right-edge clamp
+// as a user's explicit request to resume following.
+func (v *Viewport) CenterHistorical(index int) bool {
+	if index < 0 || index >= v.count || v.width <= 0 {
+		return false
+	}
+	old := *v
+	v.follow = false
+	v.left = float64(index) + .5 - (v.width/v.space)/2
+	v.clamp()
+	return *v != old
+}
+
 func (v Viewport) limits() (lo, hi float64) {
 	if v.count == 0 || v.space <= 0 {
 		return 0, 0

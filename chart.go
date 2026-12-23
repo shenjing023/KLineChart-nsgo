@@ -116,6 +116,8 @@ type Chart struct {
 	markers                           markerState
 	drawing                           drawingState
 	syncGroup                         *SyncGroup
+	syncDisposed                      bool
+	syncLatestStart, syncLatestEnd    int64
 	syncedCursor                      *core.Signal[syncedCursor]
 	panSyncAccum                      float64
 	series                            Series
@@ -157,6 +159,7 @@ func New(cx *core.Scope, options Options) *Chart {
 	c.boxZoomOverlay = core.NewSignal(cx, boxZoomFrame{})
 	c.measure.active = core.NewSignal(cx, false)
 	c.measure.revision = core.NewSignal(cx, uint64(0))
+	c.measure.visible = core.NewSignal(cx, false)
 	c.slide = core.NewSignal[*panSlab](cx, nil)
 	c.env = cx.Env()
 	c.tooltipMode = core.NewSignal(cx, TooltipFloating)
@@ -188,6 +191,13 @@ func New(cx *core.Scope, options Options) *Chart {
 	c.registry = make(map[string]IndicatorDefinition)
 	c.registerBuiltins()
 	c.window.Reset(0)
+	// Attach membership cleanup to the chart creation owner, not an Add caller.
+	cx.Cleanup(func() {
+		c.syncDisposed = true
+		if c.syncGroup != nil {
+			c.syncGroup.Remove(c)
+		}
+	})
 	return c
 }
 
@@ -223,6 +233,7 @@ func (c *Chart) replaceData(meta Series, bars []Bar) error {
 		c.series = meta
 		c.window.Reset(c.data.Len())
 		c.generation++
+		c.syncLatestStart, c.syncLatestEnd = 0, 0
 		c.resetHistory()
 		c.vwap.reset()
 		c.clearAllManualScales()
@@ -295,7 +306,9 @@ func (c *Chart) UpdateBar(b Bar) error {
 		c.vwap.updateLast(&c.data, c.options.Timezone, appended)
 	}
 	if appended {
+		c.syncLatestStart, c.syncLatestEnd = 0, 0
 		c.window.Append()
+		c.refreshSyncCursor()
 	}
 	after := c.window.Projection(c.window.Width())
 	if tile := c.slide.Get(); tile != nil && (appended && c.window.Following() || tile.geometry.Time.Visible().To >= c.data.Len()-1) {
@@ -390,6 +403,7 @@ func (c *Chart) RightOffsetBars() float64 { c.revision.Get(); return c.window.Ri
 func (c *Chart) SetRightOffsetBars(bars float64) {
 	if c.window.SetRightOffset(bars) {
 		c.invalidate()
+		c.broadcastTimeRange()
 	}
 }
 
@@ -448,6 +462,7 @@ func (c *Chart) View() core.Node {
 			w := chartcore.PlotWidth(float64(b.Size.Width), float64(b.Size.Height), c.precision)
 			if c.window.Resize(w) || sizeChanged {
 				c.invalidate()
+				c.refreshSyncCursor()
 			}
 		},
 		OnMouseMove: func(e core.MouseEvent) {
@@ -672,6 +687,7 @@ func (c *Chart) View() core.Node {
 			core.View{PointerEvents: core.PointerEventsNone, Style: absolute, Children: []core.Node{
 				core.Canvas{Style: canvasSize, TestID: id + "-drawings", Draw: c.drawOverlays},
 			}},
+			c.measureLayer(id+"-measure", absolute, canvasSize),
 			c.cursorLayer(id+"-crosshair-x", cursorVertical),
 			c.cursorLayer(id+"-crosshair-y", cursorHorizontal),
 			c.cursorLayer(id+"-cursor", cursorTooltip),

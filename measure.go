@@ -2,7 +2,6 @@ package klinechart
 
 import (
 	"fmt"
-	"math"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -30,10 +29,13 @@ type measureState struct {
 	start        *DataPoint
 	end          *DataPoint
 	active       *core.Signal[bool]
+	visible      *core.Signal[bool]
+	historical   measureAggregate
 	revision     *core.Signal[uint64]
 }
 
 func (c *Chart) touchMeasure() {
+	c.measure.visible.Set(c.measure.start != nil)
 	c.measure.revision.Update(func(n uint64) uint64 { return n + 1 })
 	c.drawing.touch()
 }
@@ -45,6 +47,7 @@ func (c *Chart) BeginMeasure() {
 		c.drawing.tool, c.drawing.start, c.drawing.draft = "", nil, nil
 	}
 	c.magnetSnap = nil
+	c.measure.historical = measureAggregate{}
 	c.measure.armed = true
 	c.measure.dragging = false
 	c.measure.pendingStart = nil
@@ -61,6 +64,7 @@ func (c *Chart) CancelMeasure() bool {
 		return false
 	}
 	m.armed = false
+	m.historical = measureAggregate{}
 	m.dragging = false
 	m.pendingStart = nil
 	m.start = nil
@@ -80,10 +84,10 @@ func (c *Chart) MeasureActive() bool {
 func (c *Chart) MeasureResult() (MeasureStats, bool) {
 	c.measure.revision.Get()
 	c.dataRevision.Get()
-	return c.computeMeasureStats()
+	return c.computeMeasureStats(true)
 }
 
-func (c *Chart) computeMeasureStats() (MeasureStats, bool) {
+func (c *Chart) computeMeasureStats(cacheHistory bool) (MeasureStats, bool) {
 	m := &c.measure
 	if m.start == nil || m.end == nil || c.data.Len() == 0 {
 		return MeasureStats{}, false
@@ -110,24 +114,34 @@ func (c *Chart) computeMeasureStats() (MeasureStats, bool) {
 			stats.HasPercent = true
 		}
 	}
-	minLow := math.Inf(1)
-	maxHigh := math.Inf(-1)
-	totalVol := 0.0
-	for i := lo; i <= hi; i++ {
-		b := c.data.Bar(i)
-		if chartcore.Finite(b.Volume) && b.Volume > 0 {
-			totalVol += b.Volume
-		}
-		if m.start.Pane == PricePane {
-			if b.Low < minLow {
-				minLow = b.Low
+	// Only the store tail is mutable. Cache the immutable portion by endpoint
+	// timestamps so a large finalized ruler can repaint in O(1) at 10 Hz.
+	historyEnd := min(hi, c.data.Len()-2)
+	var values measureAggregate
+	if lo <= historyEnd {
+		from, to := c.data.Bar(lo).Timestamp, c.data.Bar(historyEnd).Timestamp
+		cache := &m.historical
+		if cache.valid && cache.from == from && cache.to == to {
+			values = *cache
+		} else {
+			first := lo
+			if historyEnd > lo && cache.valid && cache.from == from && cache.to == c.data.Bar(historyEnd-1).Timestamp {
+				values, first = *cache, historyEnd
 			}
-			if b.High > maxHigh {
-				maxHigh = b.High
+			for i := first; i <= historyEnd; i++ {
+				values.add(c.data.Bar(i))
+			}
+			values.from, values.to = from, to
+			if cacheHistory {
+				*cache = values
 			}
 		}
 	}
-	stats.TotalVolume = totalVol
+	if hi > historyEnd {
+		values.add(c.data.Bar(hi))
+	}
+	stats.TotalVolume = values.volume
+	minLow, maxHigh := values.minLow, values.maxHigh
 	if m.start.Pane == PricePane && chartcore.Finite(minLow) && chartcore.Finite(maxHigh) && minLow > 0 {
 		amp := ((maxHigh - minLow) / minLow) * 100
 		if chartcore.Finite(amp) {
@@ -145,8 +159,51 @@ func absInt64(v int64) int64 {
 	return v
 }
 
-func (c *Chart) hasMeasureVisual() bool {
-	return c.measure.start != nil
+type measureAggregate struct {
+	from, to                int64
+	minLow, maxHigh, volume float64
+	valid                   bool
+}
+
+func (a *measureAggregate) add(b Bar) {
+	if !a.valid {
+		a.minLow, a.maxHigh = b.Low, b.High
+		a.valid = true
+	} else {
+		a.minLow, a.maxHigh = min(a.minLow, b.Low), max(a.maxHigh, b.High)
+	}
+	if chartcore.Finite(b.Volume) && b.Volume > 0 {
+		a.volume += b.Volume
+	}
+}
+
+func (c *Chart) measureLayer(id string, absolute, canvasSize core.Style) core.Node {
+	return core.Dynamic(func(_ *core.Scope) core.Node {
+		if !c.measure.visible.Get() {
+			return nil
+		}
+		return core.View{PointerEvents: core.PointerEventsNone, Style: absolute, Children: []core.Node{
+			core.Canvas{Style: canvasSize, TestID: id, Draw: c.drawMeasure},
+		}}
+	})
+}
+
+func (c *Chart) drawMeasure(d *core.Drawing, size core.Size) {
+	if c.slide.Get() != nil {
+		return // During retained panning the slab draws the ruler with the chart.
+	}
+	c.measure.revision.Get()
+	if c.measure.start == nil {
+		return
+	}
+	c.revision.Get()
+	if c.measure.end != nil && c.data.Len() > 0 {
+		tail := c.data.Bar(c.data.Len() - 1).Timestamp
+		if c.measure.start.Timestamp == tail || c.measure.end.Timestamp == tail {
+			c.tailRevision.Get()
+		}
+	}
+	c.paintMeasure(d, c.coordinateFrameFor(size), true)
 }
 
 func (c *Chart) previewMeasure(p PlotPoint) bool {
@@ -293,7 +350,7 @@ func formatMeasureDuration(ms int64) string {
 	return fmt.Sprintf("%dd", days)
 }
 
-func (c *Chart) paintMeasure(d *core.Drawing, f coordinateFrame) {
+func (c *Chart) paintMeasure(d *core.Drawing, f coordinateFrame, cacheHistory bool) {
 	m := &c.measure
 	if m.start == nil {
 		return
@@ -320,7 +377,7 @@ func (c *Chart) paintMeasure(d *core.Drawing, f coordinateFrame) {
 	if !ok2 {
 		return
 	}
-	stats, ok := c.computeMeasureStats()
+	stats, ok := c.computeMeasureStats(cacheHistory)
 	if !ok {
 		return
 	}

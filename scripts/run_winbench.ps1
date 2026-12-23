@@ -31,8 +31,14 @@ $gpus     = (Get-CimInstance Win32_VideoController | Select-Object -ExpandProper
 $refresh  = (Get-CimInstance Win32_VideoController | Where-Object { $_.CurrentRefreshRate -gt 0 } | Select-Object -First 1 -ExpandProperty CurrentRefreshRate)
 $goVer    = (go version).Trim()
 $nsgoVer  = ((Select-String -Path (Join-Path $repoRoot "go.mod") -Pattern 'github\.com/nsgo-dev/nsgo\s+(\S+)').Matches | Select-Object -First 1).Groups[1].Value
-$gitRev   = "unknown"
-try { $gitRev = (git rev-parse --short HEAD 2>$null).Trim() } catch {}
+$gitRev = "unknown"
+$gitTree = "unknown"
+$gitClean = $false
+try {
+    $gitRev = (git rev-parse HEAD 2>$null).Trim()
+    $gitTree = (git rev-parse 'HEAD^{tree}' 2>$null).Trim()
+    $gitClean = @(git status --porcelain --untracked-files=all).Count -eq 0
+} catch {}
 
 Write-Host "OS     : $($osInfo.Caption) (Build $($osInfo.BuildNumber))"
 Write-Host "CPU    : $cpuName"
@@ -47,7 +53,8 @@ go build -trimpath -ldflags="-s -w" -o $exePath ./cmd/winbench
 if ($LASTEXITCODE -ne 0) {
     throw "编译 winbench-release.exe 失败。"
 }
-Write-Host "已生成: $exePath"
+$exeSha256 = (Get-FileHash -Algorithm SHA256 $exePath).Hash
+Write-Host "已生成: $exePath (SHA256: $exeSha256)"
 
 Write-Host "`n=== 3/4 开始端到端实机压测（测试期间请勿移动鼠标或遮挡窗口）===" -ForegroundColor Cyan
 Start-Sleep -Seconds 2
@@ -76,7 +83,7 @@ foreach ($kind in $profiles) {
 
 Write-Host "`n=== 4/4 生成验收报告 ===" -ForegroundColor Cyan
 $allPassed = @($results | Where-Object { -not $_.pass_all }).Count -eq 0
-$official = (-not $Quick) -and ($Runs -eq 3) -and ($Profile -eq "both") -and ($refresh -eq 60) -and (@($results | Where-Object { -not $_.official_fixture }).Count -eq 0)
+$official = (-not $Quick) -and ($Runs -eq 3) -and ($Profile -eq "both") -and ($osInfo.Caption -match 'Windows 11') -and ($gitClean) -and ($gitRev -match '^[0-9a-f]{40}$') -and ($gitTree -match '^[0-9a-f]{40}$') -and (@($results | Where-Object { -not $_.official_fixture }).Count -eq 0)
 $statusText = if (-not $allPassed) { "存在未达标项 (FAIL)" } elseif ($official) { "两组正式压测通过 (PASS)" } else { "运行指标通过，非完整发布验收" }
 
 $sb = [System.Text.StringBuilder]::new()
@@ -86,9 +93,13 @@ $sb = [System.Text.StringBuilder]::new()
 [void]$sb.AppendLine("- **测试时间**：$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')")
 [void]$sb.AppendLine("- **操作系统**：$($osInfo.Caption) (Build $($osInfo.BuildNumber))")
 [void]$sb.AppendLine("- **处理器 / 内存**：$cpuName / ${ramGB} GB")
-[void]$sb.AppendLine("- **显卡 / 刷新率**：$gpus / ${refresh} Hz")
+[void]$sb.AppendLine("- **显卡枚举 / 首项刷新率（仅诊断）**：$gpus / ${refresh} Hz")
+[void]$sb.AppendLine("- **Git tree / clean / SHA256**：$gitTree / $gitClean / $exeSha256")
+foreach ($r in $results) {
+    [void]$sb.AppendLine("- $($r.profile) #$($r.run_index) 实际窗口显示器：$($r.monitor_device) @ $($r.monitor_refresh_hz) Hz；拖动/悬停/实时按时目标：$($r.drag.on_time_samples)/$($r.drag.target_samples)，$($r.hover.on_time_samples)/$($r.hover.target_samples)，$($r.live_10hz.on_time_samples)/$($r.live_10hz.target_samples)")
+}
 [void]$sb.AppendLine("- **代码版本**：Commit ``$gitRev`` · $goVer · NSGo ``$nsgoVer``")
-[void]$sb.AppendLine("- **压测条件**：$Bars 根内存历史 · 250 根真实可见（三个阶段起点，留白不计） · 1280x720 逻辑点 · 发行构建 · Win32 SendInput + 屏幕像素变化端到端测量")
+[void]$sb.AppendLine("- **压测条件**：$Bars 根内存历史 · 250 根真实可见（三个阶段起点，留白不计） · 1280x720 逻辑点 · 发行构建 · Win32 SendInput + 屏幕像素变化端到端测量；全部目标至少 95% 按时，实时阶段计入计划时间偏差；配对 P95 单独保留")
 [void]$sb.AppendLine()
 [void]$sb.AppendLine("## 三轮实测明细")
 [void]$sb.AppendLine()

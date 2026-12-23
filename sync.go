@@ -4,8 +4,6 @@ import (
 	"errors"
 	"math"
 	"slices"
-
-	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
 )
 
 const maxSyncCharts = 8
@@ -24,6 +22,7 @@ type syncedCursor struct {
 	ts      int64
 	nextTS  int64
 	hasNext bool
+	step    int64
 	shown   bool
 }
 
@@ -37,9 +36,10 @@ type syncedTimeRange struct {
 // SyncGroup coordinates crosshair timestamps and/or visible time ranges across
 // multiple Chart instances running on the same NSGo engine thread.
 type SyncGroup struct {
-	opts    SyncOptions
-	charts  []*Chart
-	syncing bool
+	opts         SyncOptions
+	charts       []*Chart
+	syncing      bool
+	cursorSource *Chart
 }
 
 // NewSyncGroup creates a new synchronization group with the given options.
@@ -50,7 +50,7 @@ func NewSyncGroup(opts SyncOptions) *SyncGroup {
 // Add binds c to g (up to 8 distinct charts). A chart can belong to at most
 // one SyncGroup. When c's Scope is disposed, c is automatically removed.
 func (g *SyncGroup) Add(c *Chart) error {
-	if g == nil || c == nil || c.syncGroup != nil || len(g.charts) >= maxSyncCharts {
+	if g == nil || c == nil || c.syncDisposed || c.syncGroup != nil || len(g.charts) >= maxSyncCharts {
 		return ErrSync
 	}
 	if slices.Contains(g.charts, c) {
@@ -58,9 +58,6 @@ func (g *SyncGroup) Add(c *Chart) error {
 	}
 	g.charts = append(g.charts, c)
 	c.syncGroup = g
-	if c.scope != nil {
-		c.scope.Cleanup(func() { g.Remove(c) })
-	}
 	return nil
 }
 
@@ -77,7 +74,13 @@ func (g *SyncGroup) Remove(c *Chart) bool {
 	if c.syncGroup == g {
 		c.syncGroup = nil
 	}
-	if c.syncedCursor != nil {
+	if g.cursorSource == c {
+		g.cursorSource = nil
+		for _, peer := range g.charts {
+			peer.syncedCursor.Set(syncedCursor{})
+		}
+	}
+	if c.syncedCursor != nil && !c.syncDisposed {
 		c.syncedCursor.Set(syncedCursor{})
 	}
 	return true
@@ -100,6 +103,7 @@ func (g *SyncGroup) SetSyncCrosshair(enabled bool) {
 	}
 	g.opts.Crosshair = enabled
 	if !enabled {
+		g.cursorSource = nil
 		for _, c := range g.charts {
 			if c.syncedCursor != nil {
 				c.syncedCursor.Set(syncedCursor{})
@@ -122,7 +126,8 @@ func (g *SyncGroup) SetSyncTimeRange(enabled bool) {
 // SyncTimeRange reports whether horizontal time-range synchronization is enabled.
 func (g *SyncGroup) SyncTimeRange() bool { return g != nil && g.opts.TimeRange }
 
-// SyncedTimestamp returns the remote synchronized timestamp currently shown on c.
+// SyncedTimestamp returns the source time of the remote cursor payload.
+// It can remain available when the destination has no unambiguous visible match.
 // Local pointer hover is still reported exclusively by Crosshair().
 func (c *Chart) SyncedTimestamp() (int64, bool) {
 	if c.syncedCursor == nil {
@@ -151,33 +156,58 @@ func (c *Chart) typicalBarInterval() int64 {
 	return minDelta
 }
 
+// SetSyncLatestBarEnd declares the exclusive end of the currently loaded
+// last bar for cursor synchronization. The host supplies an actual session or
+// aggregation bound; no interval string or exchange calendar is inferred.
+// The declaration expires when that bar is replaced as history or a new bar
+// is appended. Pass end == 0 to clear it. Returns false for invalid bounds.
+func (c *Chart) SetSyncLatestBarEnd(end int64) bool {
+	if end != 0 && (c.data.Len() == 0 || end <= c.data.Bar(c.data.Len()-1).Timestamp) {
+		return false
+	}
+	c.syncLatestEnd = end
+	c.syncLatestStart = 0
+	if c.data.Len() > 0 {
+		c.syncLatestStart = c.data.Bar(c.data.Len() - 1).Timestamp
+	}
+	c.refreshSyncCursor()
+	return true
+}
+
 func (c *Chart) resolveSyncedIndex(sc syncedCursor) (int, bool) {
 	if !sc.shown || c.data.Len() == 0 {
 		return 0, false
 	}
 	n := c.data.Len()
-	firstTS := c.data.Bar(0).Timestamp
-	lastTS := c.data.Bar(n - 1).Timestamp
-	if sc.ts < firstTS {
-		if sc.hasNext && firstTS < sc.nextTS {
-			return 0, true
+	idx, floor := c.data.FloorIndex(sc.ts)
+	if floor && c.data.Bar(idx).Timestamp == sc.ts {
+		return idx, true
+	}
+	targetStep := c.typicalBarInterval()
+	sourceStep := sc.step
+	if sourceStep <= 0 && sc.hasNext {
+		sourceStep = sc.nextTS - sc.ts
+	}
+	// A source interval containing finer bars maps forward only inside
+	// its known bounds. In particular, never floor the latest daily
+	// midnight to a prior trading session when its end is unknown.
+	if sc.hasNext && (targetStep <= 0 || sourceStep <= 0 || sourceStep > targetStep) {
+		next := 0
+		if floor {
+			next = idx + 1
+		}
+		if next < n && c.data.Bar(next).Timestamp < sc.nextTS {
+			return next, true
 		}
 		return 0, false
 	}
-	if interval := c.typicalBarInterval(); interval > 0 && sc.ts > lastTS+interval {
+	if sourceStep <= 0 || targetStep <= 0 || sourceStep > targetStep || !floor {
 		return 0, false
 	}
-	idx, ok := c.data.FloorIndex(sc.ts)
-	if !ok {
+	// For a finer point in a coarser bar, use the destination cadence to
+	// avoid mapping a gap into the preceding session.
+	if sc.ts-c.data.Bar(idx).Timestamp >= targetStep {
 		return 0, false
-	}
-	// When mapping a coarser bar (e.g. daily 00:00) into a finer series (e.g.
-	// intraday 09:30), prefer the first finer bar inside [ts, nextTS).
-	if sc.hasNext && idx+1 < n {
-		nextBarTS := c.data.Bar(idx + 1).Timestamp
-		if c.data.Bar(idx).Timestamp < sc.ts && nextBarTS >= sc.ts && nextBarTS < sc.nextTS {
-			return idx + 1, true
-		}
 	}
 	return idx, true
 }
@@ -188,30 +218,53 @@ func (c *Chart) broadcastCursor() {
 		return
 	}
 	var payload syncedCursor
-	if cur := c.cursor.Get(); cur.shown && c.data.Len() > 0 {
+	cur := c.cursor.GetUntracked()
+	if cur.shown && c.data.Len() > 0 {
 		geo := c.geometry(c.bounds)
 		if idx, ok := geo.Time.Pick(cur.x); ok && geo.Pane(cur.y) != "" {
 			payload.shown = true
 			payload.ts = c.data.Bar(idx).Timestamp
+			payload.step = c.typicalBarInterval()
 			if idx+1 < c.data.Len() {
 				payload.nextTS = c.data.Bar(idx + 1).Timestamp
+				payload.hasNext = true
+			} else if payload.ts == c.syncLatestStart && c.syncLatestEnd > payload.ts {
+				payload.nextTS = c.syncLatestEnd
 				payload.hasNext = true
 			}
 		}
 	}
+	if !cur.shown && g.cursorSource != c {
+		return
+	}
+	g.cursorSource = nil
+	if cur.shown {
+		g.cursorSource = c
+	}
 	g.syncing = true
 	defer func() { g.syncing = false }()
 	for _, peer := range g.charts {
-		if peer == c || peer.syncedCursor == nil {
+		if peer == c {
+			peer.syncedCursor.Set(syncedCursor{})
 			continue
 		}
-		if peer.syncedCursor.Get() != payload {
+		if peer.syncedCursor == nil {
+			continue
+		}
+		if peer.syncedCursor.GetUntracked() != payload {
 			peer.syncedCursor.Set(payload)
 		}
 	}
 }
 
+func (c *Chart) refreshSyncCursor() {
+	if c.syncGroup != nil && c.syncGroup.cursorSource == c {
+		c.broadcastCursor()
+	}
+}
+
 func (c *Chart) broadcastTimeRange() {
+	defer c.refreshSyncCursor()
 	g := c.syncGroup
 	if g == nil || !g.opts.TimeRange || g.syncing {
 		return
@@ -271,7 +324,7 @@ func (c *Chart) applySyncedTimeRange(tr syncedTimeRange) {
 			changed = true
 		}
 		if spanBars >= 2 {
-			targetSpace := w / spanBars
+			targetSpace := w / (spanBars + c.window.RightOffset())
 			if targetSpace >= 2.0 && targetSpace <= 36.0 && c.window.Zoom(targetSpace, w) {
 				changed = true
 			}
@@ -287,8 +340,10 @@ func (c *Chart) applySyncedTimeRange(tr syncedTimeRange) {
 	if toIdx-fromIdx+1 >= 2 {
 		targetSpace := w / spanBars
 		clamped := min(36.0, max(2.0, targetSpace))
-		if math.Abs(targetSpace-clamped) < 1e-6 && c.window.FocusRange(fromIdx, toIdx) {
-			c.invalidate()
+		if math.Abs(targetSpace-clamped) < 1e-6 {
+			if c.window.FocusRange(fromIdx, toIdx) {
+				c.invalidate()
+			}
 			return
 		}
 	}
@@ -296,13 +351,7 @@ func (c *Chart) applySyncedTimeRange(tr syncedTimeRange) {
 	if !okCenter {
 		centerIdx = 0
 	}
-	proj := c.window.Projection(w)
-	curCenter := proj.U(w / 2)
-	delta := float64(centerIdx) - curCenter
-	if !chartcore.Finite(delta) {
-		return
-	}
-	if c.window.Pan(delta) {
+	if c.window.CenterHistorical(centerIdx) {
 		c.invalidate()
 	}
 }

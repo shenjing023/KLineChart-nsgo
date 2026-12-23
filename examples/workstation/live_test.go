@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 	chart "github.com/shenjing023/KLineChart-nsgo"
 )
 
@@ -53,5 +55,53 @@ func TestBlockedReaderStopsOnWindowClose(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("reader leaked")
+	}
+}
+
+func TestWorkstationLiveCountSeparatesNewBarsAndEdits(t *testing.T) {
+	bars := demoBars()
+	last := bars[len(bars)-1]
+	nextTS := last.Timestamp + (last.Timestamp - bars[len(bars)-2].Timestamp)
+	var rows strings.Builder
+	for i, ts := range []int64{last.Timestamp, last.Timestamp, nextTS, nextTS, last.Timestamp} {
+		fmt.Fprintf(&rows, "%d,%.9f,%.9f,%.9f,%.9f,%.9f\n", ts, last.Open, last.High, last.Low, last.Close, last.Volume+float64(i+1))
+	}
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return makeWorkstation(cx, bars, demoDataID, "", hostOptions{
+			skin: skinStudio, feed: io.NopCloser(strings.NewReader(rows.String())), externalData: true,
+		})
+	}, nsgotest.Size(1190, 760))
+	app.Settle()
+	var state string
+	for until := time.Now().Add(2 * time.Second); time.Now().Before(until); {
+		app.Settle()
+		state = app.Find("id:work-state").Text
+		if strings.Contains(state, "feed row 5") {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if !strings.Contains(state, "feed row 5") || !strings.Contains(state, fmt.Sprintf(",%d)", len(bars)+1)) {
+		t.Fatalf("expected two replaces, one append, one replace, then rejected old edit: %q", state)
+	}
+	want := fmt.Sprintf("%d / %d 根", len(bars)+1, len(bars)+1)
+	var hasText func(*nsgotest.View) bool
+	hasText = func(v *nsgotest.View) bool {
+		if v.Drawing != nil {
+			for _, op := range v.Drawing.Ops {
+				if op.Text == want {
+					return true
+				}
+			}
+		}
+		for _, child := range v.Children {
+			if hasText(child) {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasText(app.Find("id:work-root")) {
+		t.Fatalf("expected real K-line count %q in inspector; status = %q", want, state)
 	}
 }

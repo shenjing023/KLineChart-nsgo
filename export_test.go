@@ -3,9 +3,13 @@ package klinechart
 import (
 	"bytes"
 	"errors"
+	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
+	"golang.org/x/image/font/gofont/gomono"
 	"image"
 	"image/color"
 	"image/png"
+	"io"
+	"math"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -240,5 +244,100 @@ func TestV06ExportLastPriceColorMatchesPrevClose(t *testing.T) {
 	}
 	if foundRising < 20 {
 		t.Fatalf("expected last-price badge to use Rising color (Close > prevClose), found only %d matching pixels", foundRising)
+	}
+}
+
+func TestExportKeepsLiveTextHitBoundsAndReprojectsCursor(t *testing.T) {
+	bars := historyBars(120)
+	app, c := withChart(t, bars)
+	var anchor core.Point
+	var prior textBoxRect
+	app.Post(func() {
+		err := c.RestoreDrawings(DrawingDocument{Version: 1, Drawings: []Drawing{{
+			ID: "text", Kind: TextAnnotation, Text: "Changing font must leave hit bounds untouched",
+			Start: DataPoint{Pane: PricePane, Timestamp: bars[len(bars)-12].Timestamp, Value: bars[len(bars)-12].Close},
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	})
+	app.Settle()
+	app.Post(func() {
+		var ok bool
+		prior, ok = c.drawing.textBoxes["text"]
+		if !ok {
+			t.Fatal("annotation not recorded")
+		}
+		frame := c.displayFrame()
+		axis, _, ok := frame.axis(VolumePane)
+		if !ok {
+			t.Fatal("volume pane hidden")
+		}
+		anchor = core.Point{X: core.Points(frame.geometry.Time.Center(len(bars) - 3)), Y: core.Points((axis.Top + axis.Bottom) / 2)}
+	})
+	app.Settle()
+	app.HoverAt("id:klinechart", anchor)
+	app.Post(func() {
+		opts := ExportOptions{Width: 600, Height: 240, PixelRatio: 1.5, IncludeCrosshair: true, FontData: gomono.TTF}
+		d := core.NewDrawing(newExportFontEngine(opts.FontData))
+		c.recordExport(d, opts.Width, opts.Height, opts)
+		if got := c.drawing.textBoxes["text"]; got != prior {
+			t.Errorf("text bounds changed: %+v -> %+v", prior, got)
+		}
+		f := c.cursorFrame.Get()
+		if !f.shown || f.pane != VolumePane {
+			t.Fatalf("hover not in volume pane: %+v", f)
+		}
+		g := c.window
+		g.Resize(chartcore.PlotWidth(float64(opts.Width), float64(opts.Height), c.precision))
+		geo := c.geometryForViewport(core.Size{Width: core.Points(opts.Width), Height: core.Points(opts.Height)}, g)
+		p, v, sc := c.paneScales(geo, geo.Time.Visible())
+		dest := coordinateFrame{geo, p, v, sc}
+		dstAxis, dstScale, _ := dest.axis(VolumePane)
+		srcAxis, srcScale, _ := c.displayFrame().axis(VolumePane)
+		want := dstScale.Y(srcScale.ValueAt(f.y, srcAxis.Top, srcAxis.Bottom), dstAxis.Top, dstAxis.Bottom)
+		var draw bool
+		for i := len(d.Ops) - 1; i > 0; i-- {
+			op := d.Ops[i]
+			prev := d.Ops[i-1]
+			if op.Kind == core.DrawLineTo && prev.Kind == core.DrawMoveTo &&
+				op.X == float32(geo.Width) && prev.X == 0 &&
+				math.Abs(float64(op.Y)-want) < 0.001 && math.Abs(float64(prev.Y)-want) < 0.001 {
+				draw = true
+				break
+			}
+		}
+		if !draw {
+			t.Fatalf("no horizontal cursor at projected volume y=%v (source y=%v)", want, f.y)
+		}
+	})
+	app.Settle()
+}
+
+func TestPreparePNGSnapshotSurvivesLiveChartMutation(t *testing.T) {
+	app, c := withChart(t, historyBars(100))
+	var encode func(io.Writer) error
+	var want bytes.Buffer
+	app.Post(func() {
+		opts := ExportOptions{Width: 280, Height: 180, FontData: gomono.TTF}
+		var err error
+		encode, err = c.PreparePNG(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.ExportPNG(&want, opts); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.SetData(historyBars(20)); err != nil {
+			t.Fatal(err)
+		}
+	})
+	app.Settle()
+	var got bytes.Buffer
+	if err := encode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got.Bytes(), want.Bytes()) {
+		t.Fatal("background snapshot changed with chart state")
 	}
 }

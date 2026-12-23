@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"path/filepath"
@@ -595,6 +596,11 @@ func (a *workstationApp) toggleSyncTime() {
 }
 
 func (a *workstationApp) exportPNG() {
+	if a.exportBusy {
+		a.status.Set("PNG 正在导出")
+		return
+	}
+
 	dir := strings.TrimSpace(a.o.exportDir)
 	if dir == "" {
 		dir = "."
@@ -624,31 +630,51 @@ func (a *workstationApp) exportPNG() {
 	if iv == "" {
 		iv = "1d"
 	}
-	if dir != "." {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			a.notify("", err)
-			return
+	stem := fmt.Sprintf("%s-%s-%s", clean(sym), clean(iv), time.Now().Format("20060102-150405"))
+	encode, err := a.c.PreparePNG(chart.ExportOptions{PixelRatio: 1.5})
+	if err != nil {
+		a.notify("", err)
+		return
+	}
+	a.exportBusy = true
+	a.status.Set("PNG 正在导出")
+	// Only immutable data and the encoder are used off-thread. Post is the
+	// documented thread-safe engine entry; it drops callbacks after disposal.
+	// An already started file export may finish after the window is closed.
+	cx := a.cx
+	go func() {
+		err := os.MkdirAll(dir, 0o755)
+		var name string
+		if err == nil {
+			name, err = writePNGExclusive(dir, stem, encode)
 		}
-	}
-	name := fmt.Sprintf("%s-%s-%s.png", clean(sym), clean(iv), time.Now().Format("20060102-150405"))
-	outPath := filepath.Join(dir, name)
-	f, err := os.Create(outPath)
+		cx.Post(func() {
+			a.exportBusy = false
+			a.notify("已导出: "+name, err)
+		})
+	}()
+
+}
+
+// writePNGExclusive creates an exclusive, uniquely named file in dir. On
+// failure only that invocation's file is removed, even if Close fails.
+func writePNGExclusive(dir, stem string, encode func(io.Writer) error) (string, error) {
+	f, err := os.CreateTemp(dir, stem+"-*.png")
 	if err != nil {
-		a.notify("", err)
-		return
+		return "", err
 	}
-	err = a.c.ExportPNG(f, chart.ExportOptions{PixelRatio: 1.5})
+	path := f.Name()
+	encodeErr := encode(f)
 	closeErr := f.Close()
-	if err != nil {
-		_ = os.Remove(outPath)
-		a.notify("", err)
-		return
+	if encodeErr == nil {
+		encodeErr = closeErr
 	}
-	if closeErr != nil {
-		a.notify("", closeErr)
-		return
+	if encodeErr != nil {
+		_ = os.Remove(path)
+		return "", encodeErr
 	}
-	a.status.Set("已导出: " + name)
+	return filepath.Base(path), nil
+
 }
 
 func (a *workstationApp) toggleInspector() {

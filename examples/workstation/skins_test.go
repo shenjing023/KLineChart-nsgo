@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -312,8 +313,17 @@ func TestV06WorkstationTooltipSplitAndExport(t *testing.T) {
 
 	// 3. One-click PNG export writes a valid decodable PNG file into -export-dir.
 	app.Press("id:export-png")
-	if st := app.Find("id:work-state").Text; !strings.Contains(st, "已导出:") || !strings.HasSuffix(st, ".png") {
-		t.Fatalf("unexpected export status: %q", st)
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		app.Settle()
+		st := app.Find("id:work-state").Text
+		if strings.Contains(st, "已导出:") && strings.HasSuffix(st, ".png") {
+			break
+		}
+		if time.Now().After(deadline) || strings.Contains(st, "错误:") {
+			t.Fatalf("unexpected export status: %q", st)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	entries, err := os.ReadDir(exportDir)
 	if err != nil {

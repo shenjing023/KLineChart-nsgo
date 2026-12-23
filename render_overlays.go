@@ -419,18 +419,14 @@ func (c *Chart) drawOverlays(d *core.Drawing, size core.Size) {
 	c.markers.revision.Get()
 	hasDrawings := len(c.drawing.items) > 0 || c.drawing.start != nil
 	hasMarkers := len(c.markers.items) > 0 && c.data.Len() > 0
-	hasMeasure := c.hasMeasureVisual()
 	hasMagnetPreview := c.magnetSnap != nil
-	if !hasDrawings && !hasMarkers && !hasMeasure && !hasMagnetPreview {
+	if !hasDrawings && !hasMarkers && !hasMagnetPreview {
 		return
 	}
 	c.revision.Get()
 	f := c.coordinateFrameFor(size)
 	if hasDrawings || hasMagnetPreview {
 		c.paintDrawings(d, f)
-	}
-	if hasMeasure {
-		c.paintMeasure(d, f)
 	}
 	if hasMarkers {
 		c.appearance.Get()
@@ -450,6 +446,12 @@ func (c *Chart) drawOverlays(d *core.Drawing, size core.Size) {
 }
 
 func (c *Chart) paintDrawings(d *core.Drawing, f coordinateFrame) {
+	c.paintDrawingsWithHitCache(d, f, true)
+}
+
+// Export uses its own geometry and font metrics and must never update
+// the live chart's hit-test cache.
+func (c *Chart) paintDrawingsWithHitCache(d *core.Drawing, f coordinateFrame, updateHitCache bool) {
 	s := &c.drawing
 	drawHandle := func(axis chartcore.PaneBounds, color core.Color, p PlotPoint) {
 		if p.X >= 0 && p.X < f.geometry.Width && p.Y >= axis.Top && p.Y < axis.Bottom {
@@ -498,7 +500,7 @@ func (c *Chart) paintDrawings(d *core.Drawing, f coordinateFrame) {
 			}
 			bw := max(28.0, tw+20)
 			bh := 20.0
-			if !draft && item.ID != "" {
+			if updateHitCache && !draft && item.ID != "" {
 				if s.textBoxes == nil {
 					s.textBoxes = make(map[string]textBoxRect)
 				}

@@ -13,7 +13,8 @@
 | `<id>-pan` | 保留式拖动条带（原生 DPI 快照平移） | `slide` | 拖动时直接 `Transform` 平移，避免每帧重绘全图 |
 | `<id>-last-price` + `-last-price-value` | 最新价水平虚线与右轴实时价签（按需 `Dynamic` 挂载） | `lastPriceEnabled`、`lastPrice`、`lastPriceBadge` | 关闭时零节点开销；末根更新轻量刷新 |
 | `<id>-legends` | 各窗格左上角动态数值图例（悬停读光标，离开读末根） | `legendsEnabled`、`legendIndex` | 移动光标仅刷图例层，不碰底图 |
-| `<id>-drawings` | 10 种画线、测距尺、K 线事件标记（按需订阅 `tailRevision`） | `drawing.revision`、`markers.revision`、`revision` | 画线编辑与底图解耦 |
+| `<id>-drawings` | 10 种画线、K 线事件标记（按需订阅 `tailRevision`） | `drawing.revision`、`markers.revision`、`revision` | 画线编辑与底图解耦 |
+| `<id>-measure` | 测距尺（首个锚点之后按需挂载） | `measure.revision`、`revision`；量尺包含末根时另订阅 `tailRevision` | 同量程实时更新只刷新受影响的量尺，不重录底图与画线；缓存选区的不可变历史部分 |
 | `<id>-crosshair-x` / `-crosshair-y` | 十字光标竖线（跨窗格）与横线（当前窗格） | `cursorFrame`、`cursorInk` | 仅移动已绘细线，零底图重录 |
 | `<id>-cursor` / `-tooltip-fixed` / `-cursor-indicators` | 悬浮 OHLCV 框 / 顶栏固定条 / 浮动指标读数 | `tooltipMode`、`cursorDetails`、`cursorReadout`、`legendsEnabled` | `TooltipFixed` 与 `PaneLegends` 自动避让 |
 | `<id>-cursor-price` / `-cursor-time` | 价格轴与时间轴光标浮标（按需 `Dynamic` 挂载） | `cursorBadges`、`cursorValueBadge`、`cursorTimeBadge` | 关闭时零开销；开启时独立平移更新 |

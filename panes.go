@@ -161,6 +161,14 @@ func (c *Chart) paneScales(g chartcore.Geometry, r Range) (chartcore.PriceScale,
 			}
 		}
 	}
+	// VWAP may depend on bars to the left of the viewport. Only its
+	// visible values belong to the automatic scale (like a price indicator).
+	// A user-defined manual price range must continue to clip overlays.
+	if _, manual := c.manualScales[PricePane]; c.averagePriceLineVisible && !manual {
+		c.vwap.ensure(&c.data, c.options.Timezone)
+		low, high := c.vwap.visibleExtents(r)
+		base.Low, base.High = min(base.Low, low), max(base.High, high)
+	}
 	price := paddedPriceRange(base.Low, base.High, precision, c.priceScaleMode, percentBase)
 	if len(c.manualScales) > 0 {
 		if ms, ok := c.manualScales[PricePane]; ok {

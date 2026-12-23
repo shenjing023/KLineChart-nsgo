@@ -169,3 +169,22 @@ func TestExternalHostPublicAPIRegression(t *testing.T) {
 		t.Fatal("switching symbol should clear previous series drawings")
 	}
 }
+
+func TestPublicOptionsRemainComparableAndDocumentedIndicatorCompiles(t *testing.T) {
+	prec := 0
+	opts := chart.Options{PriceDecimals: &prec}
+	// Preserve real host uses: comparison and map keys on public options.
+	if empty := (chart.Options{}); empty == opts || !map[chart.Options]bool{opts: true}[opts] {
+		t.Fatal("Options unexpectedly lost value/key semantics")
+	}
+	var registration error
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c := chart.New(cx, opts)
+		registration = c.AddIndicator("vol-ma-host", "VOL-MA", chart.VolumePane)
+		return c.View()
+	}, nsgotest.Size(640, 350))
+	app.Settle()
+	if registration != nil {
+		t.Fatalf("documented AddIndicator failed: %v", registration)
+	}
+}

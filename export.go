@@ -1,11 +1,13 @@
 package klinechart
 
 import (
+	"bytes"
 	"errors"
 	"image"
 	"image/png"
 	"io"
 	"math"
+	"sync"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
@@ -107,6 +109,29 @@ func (c *Chart) ExportPNG(w io.Writer, opts ExportOptions) error {
 	return png.Encode(w, img)
 }
 
+// PreparePNG records an immutable, independent snapshot on the chart's engine
+// thread. The returned encoder can run on a background goroutine even after
+// the chart changes or its scope is disposed. Encoding is serialized when the
+// same snapshot is reused. A separate snapshot may be prepared independently.
+func (c *Chart) PreparePNG(opts ExportOptions) (func(io.Writer) error, error) {
+	w, h, ratio, err := c.resolveExportParams(opts)
+	if err != nil {
+		return nil, err
+	}
+	fonts := newExportFontEngine(bytes.Clone(opts.FontData))
+	d := core.NewDrawing(fonts)
+	c.recordExport(d, w, h, opts)
+	var mu sync.Mutex
+	return func(dst io.Writer) error {
+		if dst == nil {
+			return ErrExport
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return png.Encode(dst, rasterizeDrawing(d, w, h, ratio, fonts))
+	}, nil
+}
+
 func (c *Chart) geometryForViewport(size core.Size, vp chartcore.Viewport) chartcore.Geometry {
 	var panes [8]chartcore.Pane
 	n := 0
@@ -185,8 +210,8 @@ func (c *Chart) recordExport(d *core.Drawing, w, h int, opts ExportOptions) {
 
 	// 3. Drawings & measure ruler.
 	if !opts.HideDrawings {
-		c.paintDrawings(d, frame)
-		c.paintMeasure(d, frame)
+		c.paintDrawingsWithHitCache(d, frame, false)
+		c.paintMeasure(d, frame, false)
 	}
 
 	// 4. Bar markers.
@@ -222,8 +247,19 @@ func (c *Chart) recordExport(d *core.Drawing, w, h int, opts ExportOptions) {
 				d.Save()
 				d.SetLineWidth(1).SetStrokeColor(c.theme.Cursor).SetLineDash(4, 4)
 				line(d, cx, g.Top(), cx, g.Bottom())
-				if !f.remote && f.y >= g.Top() && f.y <= g.Bottom() {
-					line(d, 0, f.y, g.Width, f.y)
+				if !f.remote {
+					// A live Y is a point in the source pane, not the export.
+					// Convert it to a value before projecting onto the
+					// independently laid out export pane and scale.
+					srcAxis, srcScale, srcOK := c.displayFrame().axis(f.pane)
+					dstAxis, dstScale, dstOK := frame.axis(f.pane)
+					if srcOK && dstOK {
+						value := srcScale.ValueAt(f.y, srcAxis.Top, srcAxis.Bottom)
+						y := dstScale.Y(value, dstAxis.Top, dstAxis.Bottom)
+						if chartcore.Finite(value) && chartcore.Finite(y) && y >= dstAxis.Top && y <= dstAxis.Bottom {
+							line(d, 0, y, g.Width, y)
+						}
+					}
 				}
 				d.Restore()
 			}

@@ -16,17 +16,23 @@ const (
 )
 
 type metricSummary struct {
-	TargetSamples  int     `json:"target_samples"`
-	MatchedSamples int     `json:"matched_samples"`
-	MissedSamples  int     `json:"missed_samples"`
-	MinMs          float64 `json:"min_ms"`
-	P50Ms          float64 `json:"p50_ms"`
-	P95Ms          float64 `json:"p95_ms"`
-	MaxMs          float64 `json:"max_ms"`
-	MeanMs         float64 `json:"mean_ms"`
+	TargetSamples  int       `json:"target_samples"`
+	MatchedSamples int       `json:"matched_samples"`
+	MissedSamples  int       `json:"missed_samples"`
+	OnTimeSamples  int       `json:"on_time_samples"`
+	RawP95Ms       float64   `json:"raw_p95_ms"`
+	SamplesMs      []float64 `json:"matched_samples_ms"`
+	MinMs          float64   `json:"min_ms"`
+	P50Ms          float64   `json:"p50_ms"`
+	P95Ms          float64   `json:"p95_ms"`
+	MaxMs          float64   `json:"max_ms"`
+	MeanMs         float64   `json:"mean_ms"`
 }
 
 type runReport struct {
+	LiveEvents       []liveEvent   `json:"live_events"`
+	MonitorDevice    string        `json:"monitor_device"`
+	MonitorRefreshHz int           `json:"monitor_refresh_hz"`
 	Profile          string        `json:"profile"`
 	OfficialFixture  bool          `json:"official_fixture"`
 	RightOffsetBars  int           `json:"right_offset_bars"`
@@ -108,6 +114,92 @@ func tailTickBar(base klinechart.Bar, step int) klinechart.Bar {
 	return base
 }
 
+const latencyBudgetMs = 33.3
+
+// All times use a common monotonic origin at the start of the live fixture.
+type liveEvent struct {
+	Index           int      `json:"index"`
+	ExpectedLevel   int      `json:"expected_level"`
+	PlannedMs       float64  `json:"planned_ms"`
+	SubmittedMs     *float64 `json:"submitted_ms"`
+	ObservedMs      *float64 `json:"observed_ms"`
+	PreviousStateOK bool     `json:"previous_state_ok"`
+	Status          string   `json:"status"`
+}
+
+// stateMatches classifies each interior probe pixel by comparing it to
+// same-frame always-filled and always-empty reference pixels. This tolerates
+// bull/bear color changes but rejects inverse, unrelated or partial transitions.
+func stateMatches(column []byte, filledRow, emptyRow int, rows []int, expected []bool) bool {
+	return stateMatchesBand(column, filledRow, emptyRow, rows, expected, false)
+}
+
+// Three-pixel bands avoid turning a single grid line or rasterized boundary
+// into a permanent miss. At least two adjacent measurements must agree.
+func stateMatchesBand(column []byte, filledRow, emptyRow int, rows []int, expected []bool, band bool) bool {
+	n := len(column) / 4
+	if len(rows) != len(expected) || len(rows) == 0 || filledRow < 0 || filledRow >= n || emptyRow < 0 || emptyRow >= n {
+		return false
+	}
+	pixel := func(row int) []byte {
+		at := func(i int) []byte { return column[i*4 : i*4+4] }
+		if !band {
+			return at(row)
+		}
+		a, b, c := at(max(0, row-1)), at(row), at(min(n-1, row+1))
+		ab, bc, ac := colorDistance(a, b), colorDistance(b, c), colorDistance(a, c)
+		if min(ab, bc, ac) > 9 {
+			return nil
+		}
+		if min(ab, bc) <= ac {
+			return b
+		}
+		return a
+	}
+	fg, bg := pixel(filledRow), pixel(emptyRow)
+	if fg == nil || bg == nil || colorDistance(fg, bg) < 30 {
+		return false
+	}
+	for i, row := range rows {
+		if row < 0 || row >= n {
+			return false
+		}
+		sample := pixel(row)
+		if sample == nil {
+			return false
+		}
+		a, b := colorDistance(sample, fg), colorDistance(sample, bg)
+		if expected[i] {
+			if a > 9 || b < 20 {
+				return false
+			}
+		} else {
+			if b > 9 || a < 20 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func colorDistance(a, b []byte) int {
+	return absDiff(a[0], b[0]) + absDiff(a[1], b[1]) + absDiff(a[2], b[2])
+}
+
+// scoreLiveDeadline counts only observed, correctly paired events measured
+// against the intended cadence, not the postponed actual submission.
+func scoreLiveDeadline(events []liveEvent) int {
+	n := 0
+	for _, e := range events {
+		if e.SubmittedMs != nil && e.ObservedMs != nil && e.PreviousStateOK &&
+			*e.SubmittedMs >= e.PlannedMs && *e.ObservedMs >= *e.SubmittedMs &&
+			*e.ObservedMs-e.PlannedMs <= latencyBudgetMs {
+			n++
+		}
+	}
+	return n
+}
+
 func summarize(samples []float64, target int) metricSummary {
 	out := metricSummary{
 		TargetSamples:  target,
@@ -117,6 +209,12 @@ func summarize(samples []float64, target int) metricSummary {
 	if len(samples) == 0 {
 		return out
 	}
+	out.SamplesMs = slices.Clone(samples)
+	for _, sample := range samples {
+		if sample >= 0 && sample <= latencyBudgetMs {
+			out.OnTimeSamples++
+		}
+	}
 	sorted := slices.Clone(samples)
 	slices.Sort(sorted)
 	sum := 0.0
@@ -125,7 +223,8 @@ func summarize(samples []float64, target int) metricSummary {
 	}
 	out.MinMs = round2(sorted[0])
 	out.P50Ms = round2(percentile(sorted, 0.50))
-	out.P95Ms = round2(percentile(sorted, 0.95))
+	out.RawP95Ms = percentile(sorted, 0.95)
+	out.P95Ms = round2(out.RawP95Ms)
 	out.MaxMs = round2(sorted[len(sorted)-1])
 	out.MeanMs = round2(sum / float64(len(sorted)))
 	return out
@@ -163,7 +262,10 @@ func visibleSpan(following bool, rightOffset int) int {
 
 func metricPass(m metricSummary, minMatch float64) bool {
 	return m.TargetSamples > 0 && m.MatchedSamples > 0 &&
-		float64(m.MatchedSamples)/float64(m.TargetSamples) >= minMatch && m.P95Ms > 0 && m.P95Ms <= 33.3
+		m.MatchedSamples <= m.TargetSamples &&
+		float64(m.MatchedSamples)/float64(m.TargetSamples) >= minMatch &&
+		float64(m.OnTimeSamples)/float64(m.TargetSamples) >= .95 &&
+		m.RawP95Ms > 0 && m.RawP95Ms <= latencyBudgetMs
 }
 
 func (r *runReport) score() {
