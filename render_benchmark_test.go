@@ -2,6 +2,8 @@ package klinechart
 
 import (
 	"fmt"
+	"image/png"
+	"io"
 	"math"
 	"testing"
 	"time"
@@ -9,6 +11,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 	"github.com/shenjing023/KLineChart-nsgo/internal/chartcore"
+	"golang.org/x/image/font/gofont/gomono"
 )
 
 // BenchmarkRecordPlot250 records the plot only, without native playback or
@@ -547,4 +550,77 @@ func BenchmarkHoverHit(b *testing.B) {
 			})
 		}
 	}
+}
+
+// BenchmarkExport1080p measures offscreen 1920x1080 PNG export breakdown
+// (record, raster, png_encode, and total) using fixed gomono.TTF font bytes
+// on 100k history with 250 visible bars, MACD, legends, and last price line.
+func BenchmarkExport1080p(b *testing.B) {
+	app, c, _ := benchmarkChart(b, func(b *testing.B, c *Chart) {
+		c.SetPaneLegendsVisible(true)
+		c.SetLastPriceLineVisible(true)
+		if err := c.AddPane(PaneOptions{ID: "macd", Label: "MACD", Weight: 1.0}); err != nil {
+			b.Fatal(err)
+		}
+		if err := c.AddIndicator("macd-bench", "MACD", "macd"); err != nil {
+			b.Fatal(err)
+		}
+	})
+	opts := ExportOptions{
+		Width:      1920,
+		Height:     1080,
+		PixelRatio: 1.0,
+		FontData:   gomono.TTF,
+	}
+	var fonts *exportFontEngine
+	var sample *core.Drawing
+	app.Post(func() {
+		fonts = newExportFontEngine(opts.FontData)
+		sample = core.NewDrawing(fonts)
+		c.recordExport(sample, opts.Width, opts.Height, opts)
+	})
+	app.Settle()
+
+	b.Run("record", func(b *testing.B) {
+		app.Post(func() {
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				d := core.NewDrawing(fonts)
+				c.recordExport(d, opts.Width, opts.Height, opts)
+			}
+			b.ReportMetric(float64(len(sample.Ops)), "commands/op")
+		})
+		app.Settle()
+	})
+
+	b.Run("raster", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			_ = rasterizeDrawing(sample, opts.Width, opts.Height, opts.PixelRatio, fonts)
+		}
+	})
+
+	img := rasterizeDrawing(sample, opts.Width, opts.Height, opts.PixelRatio, fonts)
+	b.Run("png_encode", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if err := png.Encode(io.Discard, img); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+
+	b.Run("total", func(b *testing.B) {
+		app.Post(func() {
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				if err := c.ExportPNG(io.Discard, opts); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+		app.Settle()
+	})
 }

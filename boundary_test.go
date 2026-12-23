@@ -12,35 +12,130 @@ import (
 	"testing"
 )
 
-const internalImportPrefix = "github.com/shenjing023/KLineChart-nsgo/internal/"
+const (
+	moduleImportPrefix   = "github.com/shenjing023/KLineChart-nsgo/"
+	internalImportPrefix = moduleImportPrefix + "internal/"
+)
+
+type internalBoundaryRule struct {
+	allowedInternal map[string]bool
+	allowedExternal map[string]bool
+}
+
+var internalBoundaryMatrix = map[string]internalBoundaryRule{
+	// Legacy kernel retained until M2 removes internal/chartcore.
+	"internal/chartcore": {},
+	"internal/gfx":       {},
+	"internal/data":      {},
+	"internal/compute": {
+		allowedInternal: map[string]bool{
+			"internal/data": true,
+		},
+	},
+	"internal/scene": {
+		allowedInternal: map[string]bool{
+			"internal/data":    true,
+			"internal/compute": true,
+		},
+	},
+	"internal/interact": {
+		allowedInternal: map[string]bool{
+			"internal/data":  true,
+			"internal/scene": true,
+			"internal/gfx":   true,
+		},
+	},
+	"internal/raster": {
+		allowedInternal: map[string]bool{
+			"internal/gfx": true,
+		},
+		allowedExternal: map[string]bool{
+			"golang.org/x/image": true,
+		},
+	},
+	"internal/render": {
+		allowedInternal: map[string]bool{
+			"internal/gfx":      true,
+			"internal/data":     true,
+			"internal/compute":  true,
+			"internal/scene":    true,
+			"internal/interact": true,
+			"internal/raster":   true,
+		},
+		allowedExternal: map[string]bool{
+			"github.com/nsgo-dev/nsgo/core": true,
+		},
+	},
+}
+
+func importAllowedExternal(importPath string, allowed map[string]bool) bool {
+	for prefix := range allowed {
+		if importPath == prefix || strings.HasPrefix(importPath, prefix+"/") {
+			return true
+		}
+	}
+	return false
+}
 
 func TestArchitectureBoundaries(t *testing.T) {
-	t.Run("ChartcoreStdlibOnly", func(t *testing.T) {
+	t.Run("InternalPackageDependencyMatrix", func(t *testing.T) {
+		entries, err := os.ReadDir("internal")
+		if err != nil {
+			t.Fatalf("read internal dir: %v", err)
+		}
 		fset := token.NewFileSet()
-		err := filepath.WalkDir("internal/chartcore", func(path string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return err
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
 			}
-			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-				return nil
+			pkgDir := "internal/" + entry.Name()
+			rule, ok := internalBoundaryMatrix[pkgDir]
+			if !ok {
+				t.Errorf("unregistered internal package %q; add it to internalBoundaryMatrix", pkgDir)
+				continue
 			}
-			f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
-			if err != nil {
-				return err
-			}
-			for _, imp := range f.Imports {
-				importPath, err := strconv.Unquote(imp.Path.Value)
+			err := filepath.WalkDir(filepath.FromSlash(pkgDir), func(path string, d fs.DirEntry, err error) error {
 				if err != nil {
 					return err
 				}
-				if strings.Contains(importPath, ".") {
-					t.Errorf("%s imports non-stdlib package %q; internal/chartcore must remain stdlib-only", filepath.ToSlash(path), importPath)
+				if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+					return nil
 				}
+				f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+				if err != nil {
+					return err
+				}
+				for _, imp := range f.Imports {
+					importPath, err := strconv.Unquote(imp.Path.Value)
+					if err != nil {
+						return err
+					}
+					if !strings.Contains(importPath, ".") {
+						continue
+					}
+					if strings.HasPrefix(importPath, internalImportPrefix) {
+						rel := strings.TrimPrefix(importPath, moduleImportPrefix)
+						if rel == pkgDir || strings.HasPrefix(rel, pkgDir+"/") {
+							continue
+						}
+						if !rule.allowedInternal[rel] {
+							t.Errorf("%s imports disallowed internal package %q", filepath.ToSlash(path), importPath)
+						}
+						continue
+					}
+					if strings.HasPrefix(importPath, moduleImportPrefix) || importPath == strings.TrimSuffix(moduleImportPrefix, "/") {
+						t.Errorf("%s imports disallowed module package %q", filepath.ToSlash(path), importPath)
+						continue
+					}
+					if !importAllowedExternal(importPath, rule.allowedExternal) {
+						t.Errorf("%s imports disallowed external package %q", filepath.ToSlash(path), importPath)
+					}
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("walk %s: %v", pkgDir, err)
 			}
-			return nil
-		})
-		if err != nil {
-			t.Fatalf("walk internal/chartcore: %v", err)
 		}
 	})
 

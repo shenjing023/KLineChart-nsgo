@@ -304,3 +304,13 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1
 实机 Quick 自检（`run_winbench.ps1 -Quick`）通过：baseline 首帧 `38.23 ms`、拖动+悬停 P95 `18.88 ms`、10 Hz P95 `22.59 ms`、回收后 Go 堆 `15.6 MB`；features 首帧 `53.50 ms`、拖动+悬停 P95 `18.78 ms`、10 Hz P95 `23.82 ms`、回收后 Go 堆 `18.8 MB`（上一候选 `21.98 MB`，下降 `3.1 MB / 14%`，与 MACD 每行 4 个 state 槽位（10 万行约 3.2 MB）移除一致）。前两次 Quick 的 features 拖动+悬停 P95 分别出现 `35.36` 与 `33.47 ms` 抖动；同期主机持续运行多个高 CPU 占用应用，两次 `-RequireOfficial` 正式六轮也出现 10 Hz P95 `31.27–33.68 ms`、局部悬停 P95 尖峰与一次匹配数异常（47/300），未取得正式 PASS，待在空闲实机环境重跑后更新结论。
 
 修复后在 `d20a0c2`（tree `8e49c72`）重新采集 12 张四皮肤 × 100% / 125% / 150% 截图，PNG 与 `docs/screenshots/` 既有文件全部逐字节一致。
+
+## M0 重构前微基准基线（2026-12-24，基于 `v1.0.1` / `161eaa9`）
+
+在 Windows 11 x64（AMD Ryzen 7 7735H、Go 1.27.5、NSGo v0.7.0）对当前 `v1.0.1` 实现补测 `BenchmarkExport1080p`（固定 `gomono.TTF`、1920×1080、1x、10 万根历史 / 250 根可见 + MACD + 图例 + 最新价，`-benchtime=3x -count=3`）并复测渲染微基准（`-benchtime=500ms -count=3`），作为 M2/M4 性能对照基线：
+
+- `BenchmarkExport1080p`：`record` `0.76–0.91 ms/op`（`3735 commands/op`、`3.93 MB/op`、`155 allocs/op`）；`raster` `35.31–37.76 ms/op`（`41.43 MB/op`、`7549–7557 allocs/op`）；`png_encode` `41.95–44.10 ms/op`（`1.15 MB/op`、`25 allocs/op`）；`total` `77.02–77.68 ms/op`（`46.52 MB/op`、`7748 allocs/op`）。
+- `BenchmarkRecordPlot250`：`fresh` `250–279 µs/op`（`1655 commands/op`、`1.32 MB/op`、`61 allocs/op`）；`reuse` `116–118 µs/op`（`662–717 B/op`、`16 allocs/op`）。
+- `BenchmarkTailUpdate` 同量程：`none` `23.6–24.2 µs/op / 11,032 B / 9 allocs`、`MA1` `40.9–50.2 µs/op / 13,592 B / 9 allocs`、`MACD` `53.0–81.9 µs/op / 17,912 B / 10 allocs`、`eight_panes` `94.6–108.8 µs/op / 52,248 B / 17 allocs`。
+- `BenchmarkPanSlabReuse` 复用路径：`none` `38.8–43.6 µs/op / 952 B / 6 allocs`、`MA1` `38.5–41.7 µs/op / 952 B / 6 allocs`、`MACD` `41.2–45.2 µs/op / 984 B / 7 allocs`、`eight_panes` `68.8–84.7 µs/op / 1,208 B / 7 allocs`。
+- `v1.0.1` 空闲实机正式六轮（`-RequireOfficial`）需在独立无高占用应用的桌面时段补跑归档；此前正式六轮 PASS 对照为 `dd09c7a`。
