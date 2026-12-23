@@ -314,3 +314,28 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1
 - `BenchmarkTailUpdate` 同量程：`none` `23.6–24.2 µs/op / 11,032 B / 9 allocs`、`MA1` `40.9–50.2 µs/op / 13,592 B / 9 allocs`、`MACD` `53.0–81.9 µs/op / 17,912 B / 10 allocs`、`eight_panes` `94.6–108.8 µs/op / 52,248 B / 17 allocs`。
 - `BenchmarkPanSlabReuse` 复用路径：`none` `38.8–43.6 µs/op / 952 B / 6 allocs`、`MA1` `38.5–41.7 µs/op / 952 B / 6 allocs`、`MACD` `41.2–45.2 µs/op / 984 B / 7 allocs`、`eight_panes` `68.8–84.7 µs/op / 1,208 B / 7 allocs`。
 - `v1.0.1` 空闲实机正式六轮（`-RequireOfficial`）需在独立无高占用应用的桌面时段补跑归档；此前正式六轮 PASS 对照为 `dd09c7a`。
+
+## M2/M3 新内核微基准与首次正式六轮压测（2026-12-24，Commit `bf11ffd`）
+
+在 Windows 11 x64（AMD Ryzen 7 7735H、150% DPI、60 Hz、Go 1.27.5、NSGo v0.7.0）对 `refactor/m0-m4` 分支 M2/M3 候选提交 `bf11ffd6b7f1d5b7e810f36d14468f37568c0c47`（发行构建 SHA-256 `9C734FBCCB76A26BB1303B4254F3FD317E56C9F5AE77547BF91F14D8574391DF`）完成全量微基准与首次正式六轮 `scripts/run_winbench.ps1 -RequireOfficial` 压测。
+
+### 微基准对照 M0 `v1.0.1` 基线
+
+- `BenchmarkRecordPlot250`：`fresh` `174–178 µs/op`（`917 commands/op`、`564 KB/op`、`71 allocs/op`，较 `v1.0.1` 提速约 36%，命令数降低 45%）；`reuse` `96.8–102.2 µs/op`（`1.2 KB/op`、`28 allocs/op`）。
+- `BenchmarkExport1080p`（固定 `gomono.TTF`、1920×1080、1x）：`record` `0.090–0.111 ms/op`（`76 batches/op`、`208 KB/op`、`142 allocs/op`）；`raster` `4.04–4.27 ms/op`（`8.32 MB/op`、`19–20 allocs/op`，较 `v1.0.1` `35.3 ms / 7550 allocs` 提速约 9 倍）；`png_encode` `31.0–32.0 ms/op`；`total` `35.7–36.4 ms/op`（`9.69 MB/op`、`214 allocs/op`，较 `v1.0.1` `77.0 ms` 提速超 2.1 倍）。
+- `BenchmarkTailUpdate` 同量程：`none` `28.7–29.6 µs/op`、`MA1` `29.4–30.5 µs/op`、`MACD` `31.1–32.4 µs/op`、`eight_panes` `56.3–60.2 µs/op`（较 `v1.0.1` 的 `MA1`/`MACD`/`eight_panes` 提速 35%–50%）。
+- `BenchmarkPanSlabReuse` 复用路径：`none` `31.2–40.2 µs/op`、`MA1` `30.2–31.9 µs/op`、`MACD` `30.4 µs/op`、`eight_panes` `37.2–46.4 µs/op`（全场景优于 `v1.0.1`）。
+- `BenchmarkFitAll100KDualAxis`（1280×720 开启双 Y 轴 + 100k `FitAll` + MA + BOLL + MACD + 2,000 标记）：`gfx.Tape` `79` 批（预算 ≤ 120）、`core.Drawing.Ops` `7,068` 条（预算 ≤ 8,000）、稳态录制 `0.89–0.91 ms/op`（目标 < 1 ms）。
+
+### M3 首次正式六轮压测（`-RequireOfficial`，6/6 PASS）
+
+| 模式 / 轮次 | 首帧 (ms, ≤2000) | 拖动+悬停 P50 / P95 (ms, ≤33.3) | 拖动+悬停匹配 | 10 Hz P50 / P95 (ms, ≤33.3) | 10 Hz 匹配 | 回收后 Go 堆 (MB, ≤35) | 结论 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| baseline #1 | 37.72 | 18.23 / 19.73 | 271/271 | 12.46 / 20.95 | 300/300 | 14.8 | **PASS** |
+| baseline #2 | 35.14 | 17.76 / 18.96 | 272/272 | 12.46 / 20.83 | 300/300 | 14.8 | **PASS** |
+| baseline #3 | 35.56 | 17.81 / 18.77 | 272/272 | 12.24 / 20.51 | 300/300 | 14.8 | **PASS** |
+| features #1 | 36.09 | 17.75 / 18.69 | 272/272 | 17.03 / 23.11 | 300/300 | 17.3 | **PASS** |
+| features #2 | 36.13 | 17.72 / 18.75 | 271/271 | 17.67 / 23.60 | 300/300 | 17.3 | **PASS** |
+| features #3 | 35.92 | 17.75 / 18.78 | 271/271 | 17.14 / 23.71 | 300/300 | 17.3 | **PASS** |
+
+- 相比 `dd09c7a`：`features` 首帧从 `50.55–53.93 ms` 降至 `35.92–36.13 ms`（降幅约 31%），回收后 Go 堆从 `21.98 MB` 降至 `17.3 MB`（降幅约 21%），`baseline` 回收后 Go 堆从 `15.66–16.12 MB` 降至 `14.8 MB`；全部 6 轮拖动+悬停与 10 Hz 实时更新零漏样（100% 命中）。
