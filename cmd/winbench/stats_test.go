@@ -81,3 +81,62 @@ func TestChangedRowsRejectsSingleOverlay(t *testing.T) {
 		t.Fatalf("fixture glyphs matched only %d rows", got)
 	}
 }
+
+func TestMetricRejectsMissingTargetsAndRawRounding(t *testing.T) {
+	samples := make([]float64, 285)
+	for i := range samples {
+		samples[i] = 17
+		if i >= 271 {
+			samples[i] = 80
+		}
+	}
+	m := summarize(samples, 300)
+	if m.P95Ms != 17 || m.OnTimeSamples != 271 || metricPass(m, .95) {
+		t.Fatalf("bad acceptance: %+v", m)
+	}
+	if metricPass(summarize([]float64{33.304}, 1), .95) {
+		t.Fatal("rounded latency passed")
+	}
+	for i := range samples {
+		samples[i] = 33.3
+	}
+	if !metricPass(summarize(samples, 300), .95) {
+		t.Fatal("exact boundary failed")
+	}
+}
+
+func TestVolumeProbePolarityAndIdentity(t *testing.T) {
+	rows := []int{1, 2, 3, 4, 5, 6, 7}
+	b := make([]byte, 9*4)
+	for i := 4; i < 9; i++ {
+		b[4*i] = 120
+	}
+	match := func(expected []bool) bool { return stateMatches(b, 8, 0, rows, expected) }
+	if !match([]bool{false, false, false, true, true, true, true}) {
+		t.Fatal("expected level not recognized")
+	}
+	if match([]bool{true, true, true, false, false, false, false}) {
+		t.Fatal("inverse transition passed")
+	}
+	if match([]bool{false, false, true, true, true, true, true}) {
+		t.Fatal("different level passed")
+	}
+	b[4*5] = 60
+	if match([]bool{false, false, false, true, true, true, true}) {
+		t.Fatal("ambiguous color passed")
+	}
+}
+
+func TestLiveDeadlineDoesNotForgiveScheduleSlip(t *testing.T) {
+	submit, obs := 110.0, 125.0
+	lateSubmit, lateObs := 230.0, 240.0
+	events := []liveEvent{
+		{PlannedMs: 100, SubmittedMs: &submit, ObservedMs: &obs, PreviousStateOK: true},
+		{PlannedMs: 200, SubmittedMs: &lateSubmit, ObservedMs: &lateObs, PreviousStateOK: true},
+		{PlannedMs: 300, Status: "expired_slot"},
+		{PlannedMs: 100, SubmittedMs: &submit, ObservedMs: &obs}, // previous state not confirmed
+	}
+	if count := scoreLiveDeadline(events); count != 1 {
+		t.Fatalf("count=%d want 1", count)
+	}
+}

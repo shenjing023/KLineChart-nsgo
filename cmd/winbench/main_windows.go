@@ -65,6 +65,9 @@ var (
 	procGetDC                    = user32.NewProc("GetDC")
 	procReleaseDC                = user32.NewProc("ReleaseDC")
 	procGetDpiForWindow          = user32.NewProc("GetDpiForWindow")
+	procMonitorFromWindow        = user32.NewProc("MonitorFromWindow")
+	procGetMonitorInfoW          = user32.NewProc("GetMonitorInfoW")
+	procEnumDisplaySettingsW     = user32.NewProc("EnumDisplaySettingsW")
 	procCreateCompatibleDC       = gdi32.NewProc("CreateCompatibleDC")
 	procDeleteDC                 = gdi32.NewProc("DeleteDC")
 	procCreateDIBSection         = gdi32.NewProc("CreateDIBSection")
@@ -473,6 +476,33 @@ func passTag(ok bool) string {
 	return "FAIL"
 }
 
+// monitorRefresh reads the current mode of the specific monitor containing
+// the benchmark window. Unknown is not a valid official refresh rate.
+func monitorRefresh(hwnd uintptr) (string, int) {
+	mon, _, _ := procMonitorFromWindow.Call(hwnd, 2)
+	if mon == 0 {
+		return "", 0
+	}
+	var info struct {
+		Size          uint32
+		Monitor, Work winRect
+		Flags         uint32
+		Device        [32]uint16
+	}
+	info.Size = uint32(unsafe.Sizeof(info))
+	ok, _, _ := procGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&info)))
+	if ok == 0 {
+		return "", 0
+	}
+	var mode [220]byte
+	*(*uint16)(unsafe.Pointer(&mode[68])) = 220
+	ok, _, _ = procEnumDisplaySettingsW.Call(uintptr(unsafe.Pointer(&info.Device[0])), ^uintptr(0), uintptr(unsafe.Pointer(&mode[0])))
+	if ok == 0 {
+		return syscall.UTF16ToString(info.Device[:]), 0
+	}
+	return syscall.UTF16ToString(info.Device[:]), int(*(*uint32)(unsafe.Pointer(&mode[184])))
+}
+
 func executeBenchmark(
 	cx *core.Scope,
 	c *klinechart.Chart,
@@ -513,7 +543,8 @@ func executeBenchmark(
 	rep.ClientPhysicalH = ch
 	rep.DPI = dpi
 	rep.ScalePercent = int(math.Round(scale * 100))
-	rep.OfficialFixture = dpi == 144 && cw == benchWindowWidth*3/2 && ch == benchWindowHeight*3/2 &&
+	rep.MonitorDevice, rep.MonitorRefreshHz = monitorRefresh(hwnd)
+	rep.OfficialFixture = rep.MonitorRefreshHz == 60 && dpi == 144 && cw == benchWindowWidth*3/2 && ch == benchWindowHeight*3/2 &&
 		len(bars) == benchBarCount && dragSec == 30 && liveTicks == 300
 
 	// Wait briefly for empty "No data" frame to settle cleanly.
@@ -647,7 +678,7 @@ func executeBenchmark(
 				return rep, perr
 			}
 			if ok {
-				ms := float64(lat.Microseconds()) / 1000.0
+				ms := float64(lat.Nanoseconds()) / 1e6
 				dragSamples = append(dragSamples, ms)
 				combinedSamples = append(combinedSamples, ms)
 			}
@@ -682,7 +713,7 @@ func executeBenchmark(
 				return rep, perr
 			}
 			if ok {
-				ms := float64(lat.Microseconds()) / 1000.0
+				ms := float64(lat.Nanoseconds()) / 1e6
 				hoverSamples = append(hoverSamples, ms)
 				combinedSamples = append(combinedSamples, ms)
 			}
@@ -732,43 +763,77 @@ func executeBenchmark(
 	}
 	time.Sleep(350 * time.Millisecond)
 
-	// Probe only inside the actual last volume column. For each update,
-	// sample where that specific height transition must add/remove pixels.
-	// Latest-price/legend/indicator pixels cannot satisfy this probe.
-	const tailW, tailH = 1, 3
+	// Read the full narrow column; sample all seven boundaries between
+	// fixture levels plus always-empty/always-filled interior reference pixels.
 	tailX := int(origin.X) + int(math.Round(pos.x*scale))
-	tailProbe, err := newScreenProbe(tailW, tailH)
+	var heights [8]int
+	for i := range heights {
+		heights[i] = int(math.Round(pos.ys[i+1] * scale))
+	}
+	for i := 1; i < len(heights); i++ {
+		if heights[i-1]-heights[i] < 8 {
+			return rep, errors.New("volume probe levels too close or inverted")
+		}
+	}
+	gap := heights[0] - heights[1]
+	top := heights[7] - max(3, gap/3)
+	bottom := heights[0] + max(3, gap/3)
+	tailY := int(origin.Y) + top
+	tailH := bottom - top + 1
+	if top < 0 || bottom >= ch {
+		return rep, errors.New("volume probe outside client")
+	}
+	rows := make([]int, 7)
+	for i := range rows {
+		rows[i] = (heights[i]+heights[i+1])/2 - top
+	}
+	tailProbe, err := newScreenProbe(1, tailH)
 	if err != nil {
 		return rep, err
 	}
 	defer tailProbe.Close()
-	beforeTail := make([]byte, tailW*tailH*4)
-	afterTail := make([]byte, tailW*tailH*4)
+	beforeTail, afterTail := make([]byte, tailH*4), make([]byte, tailH*4)
+	isLevel := func(b []byte, level int) bool {
+		var pattern [7]bool
+		for i := range pattern {
+			pattern[i] = i+1 < level
+		}
+		return stateMatches(b, tailH-1, 0, rows, pattern[:])
+	}
 	var liveSamples []float64
+	var events []liveEvent
 	liveStart := time.Now()
+	elapsed := func() float64 { return float64(time.Since(liveStart).Nanoseconds()) / 1e6 }
+	previous := 4 // initial fixture volume 160,000
 	for k := range liveTicks {
 		scheduled := liveStart.Add(time.Duration(k) * 100 * time.Millisecond)
 		if wait := time.Until(scheduled); wait > 0 {
 			time.Sleep(wait)
 		}
-		current, previous := k%8+1, 0
-		if k > 0 {
-			previous = (k-1)%8 + 1
+		current := k%8 + 1
+		e := liveEvent{Index: k, ExpectedLevel: current, PlannedMs: float64(k * 100)}
+		if time.Since(scheduled) >= 100*time.Millisecond {
+			e.Status = "expired_slot"
+			events = append(events, e)
+			continue
 		}
-		y0, y1 := pos.ys[previous]*scale, pos.ys[current]*scale
-		if math.Abs(y0-y1) < tailH+2 {
-			return rep, errors.New("last volume height transition is too small for a pixel probe")
-		}
-		tailY := int(origin.Y) + int(math.Round((y0+y1)/2)) - tailH/2
 		if err := tailProbe.Capture(tailX, tailY, beforeTail); err != nil {
 			return rep, err
+		}
+		e.PreviousStateOK = isLevel(beforeTail, previous) && previous != current
+		if time.Since(scheduled) >= 100*time.Millisecond {
+			e.Status = "expired_slot"
+			events = append(events, e)
+			continue
 		}
 		tickBar := tailTickBar(lastBase, k)
 		tickDone := make(chan error, 1)
 		tInput := time.Now()
+		submitted := elapsed()
+		e.SubmittedMs = &submitted
 		cx.Post(func() { tickDone <- c.UpdateBar(tickBar) })
 		lat, ok, perr := waitForPixels(tailProbe, tailX, tailY, afterTail, tInput, 90*time.Millisecond, func(b []byte) bool {
-			return changedPixels(beforeTail, b, 1) >= 2
+			return e.PreviousStateOK && isLevel(b, current)
 		})
 		select {
 		case err := <-tickDone:
@@ -781,11 +846,25 @@ func executeBenchmark(
 		if perr != nil {
 			return rep, perr
 		}
-		if ok {
-			liveSamples = append(liveSamples, float64(lat.Microseconds())/1000.0)
+		e.Status = "timeout"
+		if !e.PreviousStateOK {
+			e.Status = "previous_state_unconfirmed"
 		}
+		if ok {
+			ms := float64(lat.Nanoseconds()) / 1e6
+			obs := submitted + ms
+			e.ObservedMs = &obs
+			e.Status = "matched"
+			liveSamples = append(liveSamples, ms)
+		}
+		previous = current
+		events = append(events, e)
 	}
+	rep.LiveEvents = events
+
 	rep.Live10Hz = summarize(liveSamples, liveTicks)
+	// Account for schedule slip separately from submitted-to-observed diagnostics.
+	rep.Live10Hz.OnTimeSamples = scoreLiveDeadline(events)
 
 	rep.WorkingSetMB, rep.PeakWorkingSetMB, rep.GoHeapAllocMB = readProcessMemoryMB()
 	// Record true retained chart heap separately from transient allocations.

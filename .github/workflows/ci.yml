@@ -51,6 +51,7 @@ jobs:
       - run: |
           go build -o klinechart-demo.exe ./examples/basic
           go build -o klinechart-workstation.exe ./examples/workstation
+          go build -o winbench.exe ./cmd/winbench
         env:
           GOARCH: amd64
           CGO_ENABLED: 0
