@@ -14,7 +14,7 @@
    - `gofmt -l .` 输出为空
    - `go test ./...`、`go test -race ./...`、`go vet ./...`
    - `examples/external-host` 独立模块：`go test -race ./...`、`go vet ./...`
-   - Windows x64 构建（`CGO_ENABLED=0 GOARCH=amd64`）：`examples/basic`、`examples/workstation`、`examples/external-host`
+   - Windows x64 构建（`CGO_ENABLED=0 GOARCH=amd64`）：`examples/basic`、`examples/workstation`、`examples/external-host`、`cmd/winbench`
 
 ## 2. NSGo 宿主集成约束（`examples/workstation` 与外部宿主）
 
@@ -33,8 +33,8 @@
 
 ## 4. `v1.0.0` API 冻结门禁
 
-在以下条件全部打勾前，不得打 `v1.0.0` 标签或宣称 `v1` 稳定：
-- [x] `gofmt` / `go test -race` / `go vet` / `examples/external-host` 与 Windows x64 `cmd/winbench` 构建在 GitHub CI 全绿
-- [x] Windows 11 x64 100% 与 150% DPI 实机视觉与交互核验通过
-- [x] Windows 11 150% DPI 60 Hz 正式 WinBench 6 轮全绿且无性能退化
+候选提交必须单独记录以下门槛；历史提交的通过结论不自动继承。全部完成前，不得打 `v1.0.0` 标签或宣称 `v1` 稳定：
+- [ ] `gofmt` / `go test -race` / `go vet` / `examples/external-host` 与 Windows x64 `cmd/winbench` 构建在 GitHub CI 全绿
+- [ ] Windows 11 x64 100% 与 150% DPI 实机视觉与交互核验通过
+- [ ] Windows 11 150% DPI 60 Hz 正式 WinBench 6 轮全绿且无性能退化
 - [ ] 在独立维护的外部生产宿主中完成真实历史分页 + 实盘行情（含 `Asia/Shanghai` 与品种/周期切换）回归
