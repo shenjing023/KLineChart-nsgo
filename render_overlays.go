@@ -419,18 +419,14 @@ func (c *Chart) drawOverlays(d *core.Drawing, size core.Size) {
 	c.markers.revision.Get()
 	hasDrawings := len(c.drawing.items) > 0 || c.drawing.start != nil
 	hasMarkers := len(c.markers.items) > 0 && c.data.Len() > 0
-	hasMeasure := c.hasMeasureVisual()
 	hasMagnetPreview := c.magnetSnap != nil
-	if !hasDrawings && !hasMarkers && !hasMeasure && !hasMagnetPreview {
+	if !hasDrawings && !hasMarkers && !hasMagnetPreview {
 		return
 	}
 	c.revision.Get()
 	f := c.coordinateFrameFor(size)
 	if hasDrawings || hasMagnetPreview {
 		c.paintDrawings(d, f)
-	}
-	if hasMeasure {
-		c.paintMeasure(d, f)
 	}
 	if hasMarkers {
 		c.appearance.Get()

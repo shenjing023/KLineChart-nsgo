@@ -157,6 +157,7 @@ func New(cx *core.Scope, options Options) *Chart {
 	c.boxZoomOverlay = core.NewSignal(cx, boxZoomFrame{})
 	c.measure.active = core.NewSignal(cx, false)
 	c.measure.revision = core.NewSignal(cx, uint64(0))
+	c.measure.visible = core.NewSignal(cx, false)
 	c.slide = core.NewSignal[*panSlab](cx, nil)
 	c.env = cx.Env()
 	c.tooltipMode = core.NewSignal(cx, TooltipFloating)
@@ -672,6 +673,7 @@ func (c *Chart) View() core.Node {
 			core.View{PointerEvents: core.PointerEventsNone, Style: absolute, Children: []core.Node{
 				core.Canvas{Style: canvasSize, TestID: id + "-drawings", Draw: c.drawOverlays},
 			}},
+			c.measureLayer(id+"-measure", absolute, canvasSize),
 			c.cursorLayer(id+"-crosshair-x", cursorVertical),
 			c.cursorLayer(id+"-crosshair-y", cursorHorizontal),
 			c.cursorLayer(id+"-cursor", cursorTooltip),

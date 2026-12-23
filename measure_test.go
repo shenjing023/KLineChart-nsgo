@@ -79,10 +79,10 @@ func TestV05MeasureClickDragStatsAndMutualExclusion(t *testing.T) {
 	})
 	app.Settle()
 
-	// Verify measurement card renders on klinechart-drawings without adding new nodes.
-	d := app.Find("id:klinechart-drawings").Drawing
+	// Verify measurement card renders on its independent layer while visible.
+	d := app.Find("id:klinechart-measure").Drawing
 	if !hasDrawText(d, func(s string) bool { return strings.Contains(s, "16 bars") }) {
-		t.Error("expected measurement stats card text on klinechart-drawings")
+		t.Error("expected measurement stats card text on klinechart-measure")
 	}
 
 	// PrependHistory preserves anchors; clicking blank canvas clears finalized measure.
@@ -146,4 +146,86 @@ func TestV05MeasureNegativeStartAndPaneRemoval(t *testing.T) {
 		}
 	})
 	app.Settle()
+}
+
+func TestFinalizedRulerRefreshesWhenOnlyTheTailChanges(t *testing.T) {
+	bars := historyBars(200)
+	for i := range bars {
+		bars[i].Volume = 20_000
+	}
+	bars[195].Volume = 100_000 // Axis unchanged by following updates.
+	bars[198].Volume = 15_600
+	app, c := withChart(t, bars)
+	var x1, x2 core.Points
+	app.Post(func() {
+		c.BeginMeasure()
+		g := c.geometry(c.bounds)
+		x1, x2 = core.Points(g.Time.Center(190)), core.Points(g.Time.Center(199))
+	})
+	app.Settle()
+	app.PressAt("id:klinechart", core.Point{X: x1, Y: 138})
+	app.PressAt("id:klinechart", core.Point{X: x2, Y: 156})
+	app.Settle()
+	assertVolume := func(want string) {
+		t.Helper()
+		d := app.Find("id:klinechart-measure").Drawing
+		if !hasDrawText(d, func(s string) bool { return strings.Contains(s, want) }) {
+			var texts []string
+			if d != nil {
+				for _, op := range d.Ops {
+					if op.Text != "" {
+						texts = append(texts, op.Text)
+					}
+				}
+			}
+			var result MeasureStats
+			var ok bool
+			app.Post(func() { result, ok = c.MeasureResult() })
+			app.Settle()
+			t.Fatalf("expected recorded ruler text to contain %q, got %v; stats=%+v, ok=%v (x1=%g, x2=%g)", want, texts, result, ok, x1, x2)
+		}
+	}
+	assertVolume("Vol 275.6K")
+	plotBefore := app.Find("id:klinechart-plot").Drawing
+	drawingsBefore := app.Find("id:klinechart-drawings").Drawing
+	last := bars[len(bars)-1]
+	last.Volume = 45_000
+	app.Post(func() {
+		p0, r0 := c.plotRevision.Get(), c.tailRevision.Get()
+		if err := c.UpdateBar(last); err != nil {
+			t.Fatal(err)
+		}
+		if c.plotRevision.Get() != p0 || c.tailRevision.Get() != r0+1 {
+			t.Fatal("expected a same-scale tail-only update")
+		}
+		if stats, ok := c.MeasureResult(); !ok || stats.TotalVolume != 300_600 {
+			t.Fatalf("unexpected MeasureResult: %+v, ok=%v", stats, ok)
+		}
+	})
+	app.Settle()
+	assertVolume("Vol 300.6K")
+	if app.Find("id:klinechart-plot").Drawing != plotBefore || app.Find("id:klinechart-drawings").Drawing != drawingsBefore {
+		t.Fatal("tail ruler refresh re-recorded an unrelated layer")
+	}
+	// Once a new bar arrives the finalized selection does not follow it.
+	next := last
+	next.Timestamp += bars[199].Timestamp - bars[198].Timestamp
+	app.Post(func() {
+		if err := c.UpdateBar(next); err != nil {
+			t.Fatal(err)
+		}
+	})
+	app.Settle()
+	assertVolume("Vol 300.6K")
+	stableRuler := app.Find("id:klinechart-measure").Drawing
+	next.Volume = 50_000
+	app.Post(func() {
+		if err := c.UpdateBar(next); err != nil {
+			t.Fatal(err)
+		}
+	})
+	app.Settle()
+	if app.Find("id:klinechart-measure").Drawing != stableRuler {
+		t.Fatal("a tick outside the finalized selection re-recorded the ruler")
+	}
 }
