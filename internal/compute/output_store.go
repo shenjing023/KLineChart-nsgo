@@ -615,9 +615,26 @@ func (s *OutputStore) QueryM4Into(plot, from, to, maxBuckets int, dst []OutputBu
 	if cap(dst) < buckets {
 		dst = make([]OutputBucket, 0, buckets)
 	}
+	baseStart := s.chunks[0].start
+	alignL0 := n/buckets >= outAggL0Size
+	bFrom := from
 	for k := range buckets {
-		bFrom := from + (k*n)/buckets
-		bTo := from + ((k+1)*n)/buckets
+		var bTo int
+		if k == buckets-1 {
+			bTo = to
+		} else {
+			rawTo := from + ((k+1)*n)/buckets
+			if alignL0 {
+				// Snap interior bucket boundary to the nearest 256-row L0 block so
+				// RangeAgg reads L0 pyramid nodes directly instead of scanning partial edges.
+				phys := rawTo + baseStart
+				snapped := ((phys + outAggL0Size/2) &^ (outAggL0Size - 1)) - baseStart
+				if snapped > bFrom && snapped < to {
+					rawTo = snapped
+				}
+			}
+			bTo = rawTo
+		}
 		if bFrom >= bTo {
 			continue
 		}
@@ -634,6 +651,7 @@ func (s *OutputStore) QueryM4Into(plot, from, to, maxBuckets int, dst []OutputBu
 			HasNaN:   sum.HasNaN,
 			Valid:    sum.Valid,
 		})
+		bFrom = bTo
 	}
 	return dst
 }

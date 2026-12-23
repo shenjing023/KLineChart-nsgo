@@ -707,6 +707,19 @@ func (m *Model) selectVisiblePanes(h float64) []PaneSpec {
 	return out
 }
 
+// LODBucketCount returns the bounded LOD bucket count for a logical plot width.
+// Shared by ComputeScales and SeriesPass so volume/comparison scaling matches rendering.
+func LODBucketCount(plotWidth float64) int {
+	n := int(plotWidth / 3)
+	if n < 160 {
+		return 160
+	}
+	if n > 320 {
+		return 320
+	}
+	return n
+}
+
 // ComputeScales computes vertical PriceScales for every visible axis using O(B)
 // pyramid aggregation for primary bars/indicators and LOD-aware alignment for
 // comparison stores.
@@ -731,7 +744,7 @@ func (m *Model) ComputeScales(primary *data.Store, eng *compute.Engine, layout L
 	var primaryBuckets []data.OHLCVBucket
 	lodActive := layout.Time.LODActive() && visible.To > visible.From
 	if lodActive && primary != nil && primary.Len() > 0 {
-		maxBuckets := max(1, int(layout.PlotWidth/2))
+		maxBuckets := LODBucketCount(layout.PlotWidth)
 		primaryBuckets = primary.QueryLOD(visible.From, visible.To, maxBuckets)
 	}
 

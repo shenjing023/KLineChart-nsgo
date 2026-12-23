@@ -36,6 +36,21 @@ func (c Color) RGBA8() (r, g, b, a uint8) {
 	return uint8(c >> 24), uint8(c >> 16), uint8(c >> 8), uint8(c)
 }
 
+// Alpha returns the 8-bit alpha channel of c.
+func (c Color) Alpha() uint8 { return uint8(c) }
+
+// LineJoin controls how consecutive polyline segments connect.
+type LineJoin uint8
+
+const (
+	// JoinMiter extends outer edges until they meet (falling back to bevel past miter limit).
+	JoinMiter LineJoin = iota
+	// JoinRound connects outer edges with a circular arc.
+	JoinRound
+	// JoinBevel connects outer edges with a straight chamfer.
+	JoinBevel
+)
+
 // Point is a logical-point 2D coordinate.
 type Point struct {
 	X float64

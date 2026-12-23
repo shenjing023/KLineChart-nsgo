@@ -1,0 +1,726 @@
+package raster
+
+import (
+	"errors"
+	"image"
+	"math"
+
+	"github.com/shenjing023/KLineChart-nsgo/internal/gfx"
+	"golang.org/x/image/font"
+	"golang.org/x/image/math/fixed"
+	"golang.org/x/image/vector"
+)
+
+// Export bounds enforced identically across all offscreen render paths.
+const (
+	MinWidth   = 136
+	MinHeight  = 140
+	MaxDim     = 4096
+	MaxPixels  = 16_000_000
+	DefaultW   = 1280
+	DefaultH   = 720
+	miterLimit = 4.0
+)
+
+// ErrInvalidExport reports out-of-range dimensions, invalid pixel ratio, or pixel budget overflow.
+var ErrInvalidExport = errors.New("invalid export dimensions or pixel ratio")
+
+// ResolveParams validates and clamps offscreen export dimensions and pixel ratio.
+func ResolveParams(width, height, fallbackW, fallbackH int, pixelRatio float64) (w, h int, ratio float64, err error) {
+	w = width
+	if w <= 0 {
+		if fallbackW > 0 {
+			w = fallbackW
+		} else {
+			w = DefaultW
+		}
+	}
+	h = height
+	if h <= 0 {
+		if fallbackH > 0 {
+			h = fallbackH
+		} else {
+			h = DefaultH
+		}
+	}
+	if w > MaxDim || h > MaxDim {
+		return 0, 0, 0, ErrInvalidExport
+	}
+	w = max(MinWidth, w)
+	h = max(MinHeight, h)
+
+	ratio = pixelRatio
+	if ratio == 0 {
+		ratio = 1.0
+	}
+	if math.IsNaN(ratio) || math.IsInf(ratio, 0) || ratio < 0 || ratio > 3.0 {
+		return 0, 0, 0, ErrInvalidExport
+	}
+	if ratio < 1.0 {
+		ratio = 1.0
+	}
+	physW := int64(math.Round(float64(w) * ratio))
+	physH := int64(math.Round(float64(h) * ratio))
+	if physW <= 0 || physH <= 0 || physW*physH > MaxPixels {
+		return 0, 0, 0, ErrInvalidExport
+	}
+	return w, h, ratio, nil
+}
+
+type state struct {
+	tx   float64
+	ty   float64
+	clip image.Rectangle
+}
+
+type rgba8 struct {
+	r, g, b, a uint8
+}
+
+func unpackColor(c gfx.Color) rgba8 {
+	r, g, b, a := c.RGBA8()
+	return rgba8{r: r, g: g, b: b, a: a}
+}
+
+type session struct {
+	dst      *image.RGBA
+	scale    float64
+	fonts    *FontEngine
+	faces    *faceSet
+	cur      state
+	stack    []state
+	ras      vector.Rasterizer
+	mask     image.Alpha
+	textMask image.Alpha
+	polyBuf  []gfx.Point
+	rowBuf   []byte
+}
+
+// Rasterize replays an immutable gfx.Tape into a freshly allocated RGBA image
+// while pooling rasterizer and alpha scratch buffers across all commands in the session.
+func Rasterize(tape *gfx.Tape, width, height int, pixelRatio float64, fonts *FontEngine) *image.RGBA {
+	if pixelRatio <= 0 || math.IsNaN(pixelRatio) || math.IsInf(pixelRatio, 0) {
+		pixelRatio = 1
+	}
+	physW := max(1, int(math.Round(float64(width)*pixelRatio)))
+	physH := max(1, int(math.Round(float64(height)*pixelRatio)))
+	dst := image.NewRGBA(image.Rect(0, 0, physW, physH))
+	if tape == nil {
+		return dst
+	}
+	if fonts == nil {
+		fonts = NewFontEngine(nil)
+	}
+	fs := fonts.acquireFaceSet()
+	defer fonts.releaseFaceSet(fs)
+	s := session{
+		dst:   dst,
+		scale: pixelRatio,
+		fonts: fonts,
+		faces: fs,
+		cur:   state{clip: dst.Bounds()},
+		stack: make([]state, 0, 16),
+	}
+	tape.Replay(&s)
+	return dst
+}
+
+func (s *session) Save() {
+	s.stack = append(s.stack, s.cur)
+}
+
+func (s *session) Restore() {
+	if n := len(s.stack); n > 0 {
+		s.cur = s.stack[n-1]
+		s.stack = s.stack[:n-1]
+	}
+}
+
+func (s *session) Translate(dx, dy float64) {
+	s.cur.tx += dx * s.scale
+	s.cur.ty += dy * s.scale
+}
+
+func (s *session) ClipRect(r gfx.Rect) {
+	x0 := s.cur.tx + r.X*s.scale
+	y0 := s.cur.ty + r.Y*s.scale
+	x1 := s.cur.tx + (r.X+r.W)*s.scale
+	y1 := s.cur.ty + (r.Y+r.H)*s.scale
+	cr := image.Rect(int(math.Floor(x0)), int(math.Floor(y0)), int(math.Ceil(x1)), int(math.Ceil(y1)))
+	s.cur.clip = s.cur.clip.Intersect(cr)
+}
+
+func (s *session) FillRects(c gfx.Color, rects []gfx.Rect) {
+	col := unpackColor(c)
+	if col.a == 0 || len(rects) == 0 || s.cur.clip.Empty() {
+		return
+	}
+	for _, r := range rects {
+		if r.W == 0 || r.H == 0 {
+			continue
+		}
+		x0 := s.cur.tx + r.X*s.scale
+		y0 := s.cur.ty + r.Y*s.scale
+		x1 := s.cur.tx + (r.X+r.W)*s.scale
+		y1 := s.cur.ty + (r.Y+r.H)*s.scale
+		s.fillRectPhysical(x0, y0, x1, y1, col)
+	}
+}
+
+func (s *session) StrokeSegments(c gfx.Color, width float64, dash []float64, segs []gfx.Segment) {
+	col := unpackColor(c)
+	if col.a == 0 || width <= 0 || len(segs) == 0 || s.cur.clip.Empty() {
+		return
+	}
+	halfW := max(0.5, width*s.scale*0.5)
+	hasDash := len(dash) >= 2
+	for _, seg := range segs {
+		a := gfx.Point{X: s.cur.tx + seg.X1*s.scale, Y: s.cur.ty + seg.Y1*s.scale}
+		b := gfx.Point{X: s.cur.tx + seg.X2*s.scale, Y: s.cur.ty + seg.Y2*s.scale}
+		if !hasDash {
+			s.strokeSegPhysical(a, b, halfW, col)
+			continue
+		}
+		s.strokeDashedSeg(a, b, halfW, dash, col)
+	}
+}
+
+func (s *session) StrokePolyline(c gfx.Color, width float64, dash []float64, join gfx.LineJoin, pts []gfx.Point) {
+	col := unpackColor(c)
+	if col.a == 0 || width <= 0 || len(pts) < 2 || s.cur.clip.Empty() {
+		return
+	}
+	halfW := max(0.5, width*s.scale*0.5)
+	if len(dash) >= 2 {
+		s.strokeDashedPolyline(pts, halfW, dash, join, col)
+		return
+	}
+	var prevA, prevB gfx.Point
+	hasPrev := false
+	for i := 0; i < len(pts)-1; i++ {
+		a := gfx.Point{X: s.cur.tx + pts[i].X*s.scale, Y: s.cur.ty + pts[i].Y*s.scale}
+		b := gfx.Point{X: s.cur.tx + pts[i+1].X*s.scale, Y: s.cur.ty + pts[i+1].Y*s.scale}
+		if math.Hypot(b.X-a.X, b.Y-a.Y) < 1e-6 {
+			continue
+		}
+		s.strokeSegPhysical(a, b, halfW, col)
+		if hasPrev {
+			s.fillJoin(prevA, prevB, b, halfW, join, col)
+		}
+		prevA, prevB = a, b
+		hasPrev = true
+	}
+}
+
+func (s *session) FillPolygon(c gfx.Color, pts []gfx.Point) {
+	col := unpackColor(c)
+	if col.a == 0 || len(pts) < 3 || s.cur.clip.Empty() {
+		return
+	}
+	s.polyBuf = s.polyBuf[:0]
+	for _, p := range pts {
+		s.polyBuf = append(s.polyBuf, gfx.Point{
+			X: s.cur.tx + p.X*s.scale,
+			Y: s.cur.ty + p.Y*s.scale,
+		})
+	}
+	s.fillPolygonPhysical(s.polyBuf, col)
+}
+
+func (s *session) RoundRectPanel(rect gfx.Rect, radius float64, fill gfx.Color, stroke gfx.Color, strokeWidth float64) {
+	if rect.Empty() || s.cur.clip.Empty() {
+		return
+	}
+	fillCol := unpackColor(fill)
+	strokeCol := unpackColor(stroke)
+	doFill := fillCol.a > 0
+	doStroke := strokeCol.a > 0 && strokeWidth > 0
+	if !doFill && !doStroke {
+		return
+	}
+	rr := min(radius, min(rect.W*0.5, rect.H*0.5))
+	if rr <= 0 {
+		x0 := s.cur.tx + rect.X*s.scale
+		y0 := s.cur.ty + rect.Y*s.scale
+		x1 := s.cur.tx + (rect.X+rect.W)*s.scale
+		y1 := s.cur.ty + (rect.Y+rect.H)*s.scale
+		if doFill {
+			s.fillRectPhysical(x0, y0, x1, y1, fillCol)
+		}
+		if doStroke {
+			halfW := max(0.5, strokeWidth*s.scale*0.5)
+			p0 := gfx.Point{X: x0, Y: y0}
+			p1 := gfx.Point{X: x1, Y: y0}
+			p2 := gfx.Point{X: x1, Y: y1}
+			p3 := gfx.Point{X: x0, Y: y1}
+			s.strokeSegPhysical(p0, p1, halfW, strokeCol)
+			s.strokeSegPhysical(p1, p2, halfW, strokeCol)
+			s.strokeSegPhysical(p2, p3, halfW, strokeCol)
+			s.strokeSegPhysical(p3, p0, halfW, strokeCol)
+		}
+		return
+	}
+
+	const steps = 6
+	s.polyBuf = s.polyBuf[:0]
+	addArc := func(cx, cy, a0, a1 float64) {
+		for i := 0; i <= steps; i++ {
+			a := a0 + (a1-a0)*float64(i)/steps
+			lx := cx + rr*math.Cos(a)
+			ly := cy + rr*math.Sin(a)
+			s.polyBuf = append(s.polyBuf, gfx.Point{
+				X: s.cur.tx + lx*s.scale,
+				Y: s.cur.ty + ly*s.scale,
+			})
+		}
+	}
+	addArc(rect.X+rect.W-rr, rect.Y+rr, -math.Pi/2, 0)
+	addArc(rect.X+rect.W-rr, rect.Y+rect.H-rr, 0, math.Pi/2)
+	addArc(rect.X+rr, rect.Y+rect.H-rr, math.Pi/2, math.Pi)
+	addArc(rect.X+rr, rect.Y+rr, math.Pi, 3*math.Pi/2)
+
+	if doFill {
+		s.fillPolygonPhysical(s.polyBuf, fillCol)
+	}
+	if doStroke {
+		halfW := max(0.5, strokeWidth*s.scale*0.5)
+		n := len(s.polyBuf)
+		for i := 0; i < n; i++ {
+			s.strokeSegPhysical(s.polyBuf[i], s.polyBuf[(i+1)%n], halfW, strokeCol)
+		}
+	}
+}
+
+func (s *session) DrawText(txt string, pos gfx.Point, spec gfx.FontSpec, c gfx.Color, align gfx.TextAlign, baseline gfx.TextBaseline) {
+	col := unpackColor(c)
+	if col.a == 0 || txt == "" || s.cur.clip.Empty() {
+		return
+	}
+	fSize := spec.Size
+	if fSize <= 0 {
+		fSize = 11
+	}
+	face, isBasic := s.fonts.faceFrom(s.faces, fSize*s.scale)
+	if isBasic {
+		txt = normalizeBasicText(txt)
+	}
+	m := face.Metrics()
+	ascentPx := m.Ascent.Ceil()
+	descentPx := m.Descent.Ceil()
+	ascent := float64(m.Ascent) / 64.0
+	descent := float64(m.Descent) / 64.0
+	textW := float64(font.MeasureString(face, txt)) / 64.0
+	adv := int(math.Ceil(textW)) + 4
+	th := ascentPx + descentPx + 2
+	if adv <= 0 || th <= 0 {
+		return
+	}
+
+	mask := s.acquireTextMask(adv, th)
+	dr := font.Drawer{
+		Dst:  mask,
+		Src:  image.Opaque,
+		Face: face,
+		Dot:  fixed.P(0, ascentPx),
+	}
+	dr.DrawString(txt)
+
+	px := s.cur.tx + pos.X*s.scale
+	py := s.cur.ty + pos.Y*s.scale
+	var ox int
+	switch align {
+	case gfx.AlignCenter:
+		ox = int(math.Round(px - textW/2))
+	case gfx.AlignRight:
+		ox = int(math.Round(px - textW))
+	default:
+		ox = int(math.Round(px))
+	}
+
+	// Match NSGo driver.Drawing baseline offsets exactly:
+	// BaselineMiddle shifts the alphabetic baseline by (Ascent - Descent) / 2.
+	var baselineY float64
+	switch baseline {
+	case gfx.BaselineTop:
+		baselineY = py + ascent
+	case gfx.BaselineMiddle:
+		baselineY = py + (ascent-descent)/2
+	case gfx.BaselineBottom:
+		baselineY = py - descent
+	default:
+		baselineY = py
+	}
+	oy := int(math.Round(baselineY)) - ascentPx
+
+	clip := s.cur.clip
+	yStart := max(0, clip.Min.Y-oy)
+	yEnd := min(th, clip.Max.Y-oy)
+	xStart := max(0, clip.Min.X-ox)
+	xEnd := min(adv, clip.Max.X-ox)
+	if xStart >= xEnd || yStart >= yEnd {
+		return
+	}
+	dst := s.dst
+	for my := yStart; my < yEnd; my++ {
+		mRow := mask.Pix[my*mask.Stride:]
+		dy := oy + my
+		dRow := dst.Pix[dst.PixOffset(ox, dy):]
+		for mx := xStart; mx < xEnd; mx++ {
+			cov := mRow[mx]
+			if cov > 0 {
+				blendPixelSlice(dRow[mx*4:], col, cov)
+			}
+		}
+	}
+}
+
+func (s *session) acquireMask(w, h int) *image.Alpha {
+	need := w * h
+	if cap(s.mask.Pix) < need {
+		s.mask.Pix = make([]uint8, need)
+	} else {
+		s.mask.Pix = s.mask.Pix[:need]
+		clear(s.mask.Pix)
+	}
+	s.mask.Stride = w
+	s.mask.Rect = image.Rect(0, 0, w, h)
+	return &s.mask
+}
+
+func (s *session) acquireTextMask(w, h int) *image.Alpha {
+	need := w * h
+	if cap(s.textMask.Pix) < need {
+		s.textMask.Pix = make([]uint8, need)
+	} else {
+		s.textMask.Pix = s.textMask.Pix[:need]
+		clear(s.textMask.Pix)
+	}
+	s.textMask.Stride = w
+	s.textMask.Rect = image.Rect(0, 0, w, h)
+	return &s.textMask
+}
+
+func (s *session) fillRectPhysical(x0, y0, x1, y1 float64, col rgba8) {
+	if x0 > x1 {
+		x0, x1 = x1, x0
+	}
+	if y0 > y1 {
+		y0, y1 = y1, y0
+	}
+	clip := s.cur.clip
+	ix0 := max(clip.Min.X, int(math.Floor(x0)))
+	iy0 := max(clip.Min.Y, int(math.Floor(y0)))
+	ix1 := min(clip.Max.X, int(math.Ceil(x1)))
+	iy1 := min(clip.Max.Y, int(math.Ceil(y1)))
+	if ix0 >= ix1 || iy0 >= iy1 {
+		return
+	}
+
+	// Interior fully covered pixel rectangle [fx0, fx1) x [fy0, fy1).
+	fx0 := max(ix0, int(math.Ceil(x0)))
+	fx1 := min(ix1, int(math.Floor(x1)))
+	fy0 := max(iy0, int(math.Ceil(y0)))
+	fy1 := min(iy1, int(math.Floor(y1)))
+
+	dst := s.dst
+	if fx0 < fx1 && fy0 < fy1 {
+		if col.a == 255 {
+			s.fillOpaqueRowBlock(fx0, fy0, fx1, fy1, col)
+		} else {
+			for y := fy0; y < fy1; y++ {
+				row := dst.Pix[dst.PixOffset(fx0, y):]
+				for i := 0; i < (fx1-fx0)*4; i += 4 {
+					blendPixelSlice(row[i:], col, 255)
+				}
+			}
+		}
+		// Partial top rows.
+		for y := iy0; y < fy0; y++ {
+			s.fillRectPartialRow(y, ix0, ix1, x0, x1, y0, y1, col)
+		}
+		// Partial bottom rows.
+		for y := fy1; y < iy1; y++ {
+			s.fillRectPartialRow(y, ix0, ix1, x0, x1, y0, y1, col)
+		}
+		// Partial left/right edges on interior rows.
+		for y := fy0; y < fy1; y++ {
+			if ix0 < fx0 {
+				s.fillRectPartialRow(y, ix0, fx0, x0, x1, y0, y1, col)
+			}
+			if fx1 < ix1 {
+				s.fillRectPartialRow(y, fx1, ix1, x0, x1, y0, y1, col)
+			}
+		}
+		return
+	}
+
+	for y := iy0; y < iy1; y++ {
+		s.fillRectPartialRow(y, ix0, ix1, x0, x1, y0, y1, col)
+	}
+}
+
+func (s *session) fillOpaqueRowBlock(x0, y0, x1, y1 int, col rgba8) {
+	rowBytes := (x1 - x0) * 4
+	if cap(s.rowBuf) < rowBytes {
+		s.rowBuf = make([]byte, rowBytes)
+	}
+	pat := s.rowBuf[:rowBytes]
+	pat[0], pat[1], pat[2], pat[3] = col.r, col.g, col.b, 255
+	for filled := 4; filled < rowBytes; filled *= 2 {
+		copy(pat[filled:], pat[:filled])
+	}
+	dst := s.dst
+	off := dst.PixOffset(x0, y0)
+	stride := dst.Stride
+	for y := y0; y < y1; y++ {
+		copy(dst.Pix[off:off+rowBytes], pat)
+		off += stride
+	}
+}
+
+func (s *session) fillRectPartialRow(y, ix0, ix1 int, x0, x1, y0, y1 float64, col rgba8) {
+	covY := min(float64(y+1), y1) - max(float64(y), y0)
+	if covY <= 0 {
+		return
+	}
+	dst := s.dst
+	row := dst.Pix[dst.PixOffset(ix0, y):]
+	for x := ix0; x < ix1; x++ {
+		covX := min(float64(x+1), x1) - max(float64(x), x0)
+		if covX <= 0 {
+			continue
+		}
+		cov := uint8(math.Round(covX * covY * 255))
+		if cov > 0 {
+			blendPixelSlice(row[(x-ix0)*4:], col, cov)
+		}
+	}
+}
+
+func (s *session) fillPolygonPhysical(pts []gfx.Point, col rgba8) {
+	if len(pts) < 3 {
+		return
+	}
+	minX, minY := math.Inf(1), math.Inf(1)
+	maxX, maxY := math.Inf(-1), math.Inf(-1)
+	for _, p := range pts {
+		minX = min(minX, p.X)
+		minY = min(minY, p.Y)
+		maxX = max(maxX, p.X)
+		maxY = max(maxY, p.Y)
+	}
+	clip := s.cur.clip
+	bx0 := max(clip.Min.X, int(math.Floor(minX))-1)
+	by0 := max(clip.Min.Y, int(math.Floor(minY))-1)
+	bx1 := min(clip.Max.X, int(math.Ceil(maxX))+1)
+	by1 := min(clip.Max.Y, int(math.Ceil(maxY))+1)
+	if bx0 >= bx1 || by0 >= by1 {
+		return
+	}
+	rw, rh := bx1-bx0, by1-by0
+	s.ras.Reset(rw, rh)
+	s.ras.MoveTo(float32(pts[0].X-float64(bx0)), float32(pts[0].Y-float64(by0)))
+	for _, p := range pts[1:] {
+		s.ras.LineTo(float32(p.X-float64(bx0)), float32(p.Y-float64(by0)))
+	}
+	s.ras.ClosePath()
+	mask := s.acquireMask(rw, rh)
+	s.ras.Draw(mask, mask.Bounds(), image.Opaque, image.Point{})
+
+	dst := s.dst
+	for y := 0; y < rh; y++ {
+		mRow := mask.Pix[y*mask.Stride:]
+		dRow := dst.Pix[dst.PixOffset(bx0, by0+y):]
+		for x := 0; x < rw; x++ {
+			cov := mRow[x]
+			if cov > 0 {
+				blendPixelSlice(dRow[x*4:], col, cov)
+			}
+		}
+	}
+}
+
+func (s *session) strokeSegPhysical(a, b gfx.Point, halfW float64, col rgba8) {
+	dx, dy := b.X-a.X, b.Y-a.Y
+	dist := math.Hypot(dx, dy)
+	if dist < 1e-6 {
+		s.fillRectPhysical(a.X-halfW, a.Y-halfW, a.X+halfW, a.Y+halfW, col)
+		return
+	}
+	if math.Abs(dy) < 1e-6 {
+		s.fillRectPhysical(a.X, a.Y-halfW, b.X, b.Y+halfW, col)
+		return
+	}
+	if math.Abs(dx) < 1e-6 {
+		s.fillRectPhysical(a.X-halfW, a.Y, b.X+halfW, b.Y, col)
+		return
+	}
+	nx := -dy / dist * halfW
+	ny := dx / dist * halfW
+	quad := [4]gfx.Point{
+		{X: a.X + nx, Y: a.Y + ny},
+		{X: b.X + nx, Y: b.Y + ny},
+		{X: b.X - nx, Y: b.Y - ny},
+		{X: a.X - nx, Y: a.Y - ny},
+	}
+	s.fillPolygonPhysical(quad[:], col)
+}
+
+func (s *session) strokeDashedSeg(a, b gfx.Point, halfW float64, dash []float64, col rgba8) {
+	dx, dy := b.X-a.X, b.Y-a.Y
+	segLen := math.Hypot(dx, dy)
+	if segLen < 1e-6 {
+		return
+	}
+	dashIdx := 0
+	dashRem := max(0.5, dash[0]*s.scale)
+	pos := 0.0
+	for pos < segLen {
+		step := min(dashRem, segLen-pos)
+		t0 := pos / segLen
+		t1 := (pos + step) / segLen
+		if dashIdx%2 == 0 {
+			s.strokeSegPhysical(
+				gfx.Point{X: a.X + dx*t0, Y: a.Y + dy*t0},
+				gfx.Point{X: a.X + dx*t1, Y: a.Y + dy*t1},
+				halfW, col,
+			)
+		}
+		pos += step
+		dashRem -= step
+		if dashRem <= 1e-6 {
+			dashIdx = (dashIdx + 1) % len(dash)
+			dashRem = max(0.5, dash[dashIdx]*s.scale)
+		}
+	}
+}
+
+func (s *session) strokeDashedPolyline(pts []gfx.Point, halfW float64, dash []float64, join gfx.LineJoin, col rgba8) {
+	dashIdx := 0
+	dashRem := max(0.5, dash[0]*s.scale)
+	var prevA, prevB gfx.Point
+	hasPrevOn := false
+	for i := 0; i < len(pts)-1; i++ {
+		a := gfx.Point{X: s.cur.tx + pts[i].X*s.scale, Y: s.cur.ty + pts[i].Y*s.scale}
+		b := gfx.Point{X: s.cur.tx + pts[i+1].X*s.scale, Y: s.cur.ty + pts[i+1].Y*s.scale}
+		dx, dy := b.X-a.X, b.Y-a.Y
+		segLen := math.Hypot(dx, dy)
+		if segLen < 1e-6 {
+			continue
+		}
+		pos := 0.0
+		for pos < segLen {
+			step := min(dashRem, segLen-pos)
+			t0 := pos / segLen
+			t1 := (pos + step) / segLen
+			p0 := gfx.Point{X: a.X + dx*t0, Y: a.Y + dy*t0}
+			p1 := gfx.Point{X: a.X + dx*t1, Y: a.Y + dy*t1}
+			if dashIdx%2 == 0 {
+				s.strokeSegPhysical(p0, p1, halfW, col)
+				if hasPrevOn && pos == 0 {
+					s.fillJoin(prevA, prevB, p1, halfW, join, col)
+				}
+				prevA, prevB = p0, p1
+				hasPrevOn = true
+			} else {
+				hasPrevOn = false
+			}
+			pos += step
+			dashRem -= step
+			if dashRem <= 1e-6 {
+				dashIdx = (dashIdx + 1) % len(dash)
+				dashRem = max(0.5, dash[dashIdx]*s.scale)
+			}
+		}
+	}
+}
+
+func (s *session) fillJoin(a, b, c gfx.Point, halfW float64, join gfx.LineJoin, col rgba8) {
+	v1x, v1y := b.X-a.X, b.Y-a.Y
+	v2x, v2y := c.X-b.X, c.Y-b.Y
+	l1 := math.Hypot(v1x, v1y)
+	l2 := math.Hypot(v2x, v2y)
+	if l1 < 1e-6 || l2 < 1e-6 {
+		return
+	}
+	u1x, u1y := v1x/l1, v1y/l1
+	u2x, u2y := v2x/l2, v2y/l2
+	cross := u1x*u2y - u1y*u2x
+	if math.Abs(cross) < 1e-5 {
+		return
+	}
+	// Pick the outward normal on the convex side of the bend.
+	sign := 1.0
+	if cross > 0 {
+		sign = -1.0
+	}
+	n1x, n1y := -u1y*sign*halfW, u1x*sign*halfW
+	n2x, n2y := -u2y*sign*halfW, u2x*sign*halfW
+	p1 := gfx.Point{X: b.X + n1x, Y: b.Y + n1y}
+	p2 := gfx.Point{X: b.X + n2x, Y: b.Y + n2y}
+
+	switch join {
+	case gfx.JoinMiter:
+		// Intersect p1 + t*u1 with p2 + s*u2.
+		denom := u1x*u2y - u1y*u2x
+		if math.Abs(denom) > 1e-6 {
+			dx, dy := p2.X-p1.X, p2.Y-p1.Y
+			t := (dx*u2y - dy*u2x) / denom
+			miter := gfx.Point{X: p1.X + u1x*t, Y: p1.Y + u1y*t}
+			if math.Hypot(miter.X-b.X, miter.Y-b.Y) <= miterLimit*halfW {
+				quad := [4]gfx.Point{b, p1, miter, p2}
+				s.fillPolygonPhysical(quad[:], col)
+				return
+			}
+		}
+		// Fall back to bevel when miter exceeds miterLimit.
+		tri := [3]gfx.Point{b, p1, p2}
+		s.fillPolygonPhysical(tri[:], col)
+	case gfx.JoinRound:
+		a1 := math.Atan2(n1y, n1x)
+		a2 := math.Atan2(n2y, n2x)
+		diff := a2 - a1
+		for diff > math.Pi {
+			diff -= 2 * math.Pi
+		}
+		for diff < -math.Pi {
+			diff += 2 * math.Pi
+		}
+		steps := max(3, min(8, int(math.Ceil(math.Abs(diff)/(math.Pi/6)))))
+		s.polyBuf = s.polyBuf[:0]
+		s.polyBuf = append(s.polyBuf, b)
+		for i := 0; i <= steps; i++ {
+			ang := a1 + diff*float64(i)/float64(steps)
+			s.polyBuf = append(s.polyBuf, gfx.Point{
+				X: b.X + math.Cos(ang)*halfW,
+				Y: b.Y + math.Sin(ang)*halfW,
+			})
+		}
+		s.fillPolygonPhysical(s.polyBuf, col)
+	default: // JoinBevel
+		tri := [3]gfx.Point{b, p1, p2}
+		s.fillPolygonPhysical(tri[:], col)
+	}
+}
+
+func blendPixelSlice(px []byte, src rgba8, cov uint8) {
+	effA := (uint32(src.a)*uint32(cov) + 127) / 255
+	if effA == 0 {
+		return
+	}
+	if effA == 255 {
+		px[0] = src.r
+		px[1] = src.g
+		px[2] = src.b
+		px[3] = 255
+		return
+	}
+	invA := 255 - effA
+	sr := uint32(src.r) * effA
+	sg := uint32(src.g) * effA
+	sb := uint32(src.b) * effA
+	px[0] = uint8((sr + uint32(px[0])*invA + 127) / 255)
+	px[1] = uint8((sg + uint32(px[1])*invA + 127) / 255)
+	px[2] = uint8((sb + uint32(px[2])*invA + 127) / 255)
+	px[3] = uint8(effA + (uint32(px[3])*invA+127)/255)
+}

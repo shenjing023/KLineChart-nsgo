@@ -16,6 +16,7 @@
 | [ADR-0008](0008-refactor-scope-and-overlay-document-schema.md) | 内核重构范围边界、模块版本口径与覆盖层文档 Schema 策略 | Accepted | `go.mod`、`boundary_test.go`、`docs/architecture-refactor-m0-m4.md` |
 | [ADR-0009](0009-chunked-soa-and-lod-pyramid.md) | 分块列式存储（Chunked SoA）与块内聚合金字塔 | Accepted | `internal/data/` |
 | [ADR-0010](0010-unified-compute-dag.md) | 统一同步计算 DAG、无损尾根更新与 2 层指标金字塔 | Accepted | `internal/compute/`、`compute_api.go` |
+| [ADR-0011](0011-frame-state-signals-and-single-track-render.md) | FrameState 懒快照、6+2 路信号扇出与单轨 RenderPass 管线 | Accepted | `internal/gfx/`、`internal/raster/`、`internal/render/` |
 
 ## 新增 ADR 规则
 

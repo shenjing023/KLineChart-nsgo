@@ -1,0 +1,1287 @@
+package render
+
+import (
+	"math"
+	"sort"
+	"time"
+
+	"github.com/shenjing023/KLineChart-nsgo/internal/compute"
+	"github.com/shenjing023/KLineChart-nsgo/internal/data"
+	"github.com/shenjing023/KLineChart-nsgo/internal/gfx"
+	"github.com/shenjing023/KLineChart-nsgo/internal/scene"
+)
+
+// Scope selects which passes execute in one Pipeline.Execute invocation.
+type Scope uint32
+
+// Bitmask flags selecting individual render passes.
+const (
+	ScopeBackground Scope = 1 << iota
+	ScopeGrid
+	ScopeSeries
+	ScopeMarkers
+	ScopeDrawings
+	ScopeLastPrice
+	ScopeMeasure
+	ScopeAxes
+	ScopeTimeAxis
+	ScopeLegends
+	ScopeTooltip
+	ScopeHover
+	ScopeCrosshair
+	ScopeBadges
+
+	// ScopeBasePlot renders the retained static plot layer.
+	ScopeBasePlot = ScopeBackground | ScopeGrid | ScopeSeries | ScopeAxes | ScopeTimeAxis
+	// ScopeBasePlotPanning renders fixed chrome (background, grid, Y axes) while PanSlab slides.
+	ScopeBasePlotPanning = ScopeBackground | ScopeGrid | ScopeAxes
+	// ScopePanSlab renders the sliding retained strip contents.
+	ScopePanSlab = ScopeSeries | ScopeTimeAxis | ScopeDrawings | ScopeMeasure | ScopeMarkers
+	// ScopeTail renders the narrow tail update tile.
+	ScopeTail = ScopeSeries
+	// ScopeFullExport composites every exportable layer in strict Z-order.
+	ScopeFullExport = ScopeBackground | ScopeGrid | ScopeSeries | ScopeMarkers | ScopeDrawings |
+		ScopeLastPrice | ScopeMeasure | ScopeAxes | ScopeTimeAxis | ScopeLegends | ScopeTooltip | ScopeCrosshair | ScopeBadges
+)
+
+// Has reports whether s includes any flag bit from f.
+func (s Scope) Has(f Scope) bool { return s&f != 0 }
+
+// SeriesStyle customizes visual styling for a non-primary series.
+type SeriesStyle struct {
+	Color        gfx.Color
+	FallingColor gfx.Color
+	LineWidth    float64
+	Dash         []float64
+	FillAlpha    float64
+	Label        string
+	HideInLegend bool
+	SkipBasePlot bool
+}
+
+// VolumeStyleFunc optionally overrides per-bar volume fill/hollow styling.
+type VolumeStyleFunc func(bar data.Bar, index int) (color gfx.Color, hollow bool, custom bool)
+
+// MarkerItem is an immutable render-ready bar marker.
+type MarkerItem struct {
+	Pane      scene.PaneID
+	Axis      scene.AxisID
+	Timestamp int64
+	Above     bool
+	Glyph     gfx.MarkerGlyph
+	Color     gfx.Color
+	Text      string
+}
+
+// OverlayPaintContext supplies read-only coordinates and helpers to DrawingsPass.
+type OverlayPaintContext struct {
+	Layout    scene.LayoutSnapshot
+	Scales    map[scene.AxisKey]scene.PriceScale
+	Primary   *data.Store
+	Theme     Theme
+	Pixel     gfx.PixelAlign
+	Measurer  gfx.TextMeasurer
+	Timezone  *time.Location
+	Precision int
+	OffsetX   float64
+	ForExport bool
+}
+
+// OverlayDrawer renders persistent and draft overlays into DrawingsPass.
+type OverlayDrawer interface {
+	PaintOverlays(p gfx.Painter, ctx OverlayPaintContext)
+}
+
+// FrameRequest bundles all read-only inputs required by Pipeline.Execute.
+type FrameRequest struct {
+	Layout            scene.LayoutSnapshot
+	Scales            map[scene.AxisKey]scene.PriceScale
+	Model             *scene.Model
+	Primary           *data.Store
+	Compute           *compute.Engine
+	Theme             Theme
+	PriceStyle        PriceStyle
+	TooltipMode       TooltipMode
+	Timezone          *time.Location
+	Precision         int
+	Pixel             gfx.PixelAlign
+	Measurer          gfx.TextMeasurer
+	Tail              TailContext
+	SeriesStyles      map[scene.SeriesID]SeriesStyle
+	VolumeStyleFn     VolumeStyleFunc
+	Markers           []MarkerItem
+	OverlayDrawer     OverlayDrawer
+	ShowLastPrice     bool
+	ShowLegends       bool
+	ShowCursorBadges  bool
+	HideDefaultHeader bool
+	Measure           *MeasurePaint
+	HoverUI           *HoverUIPaint
+	Cursor            CursorSnapshot
+	ForExport         bool
+}
+
+type markerLODKey struct {
+	pane   scene.PaneID
+	above  bool
+	glyph  gfx.MarkerGlyph
+	color  gfx.Color
+	column int
+}
+
+// Pipeline executes the single-track RenderPass[] sequence while reusing
+// scratch buffers to keep steady-state recording near zero-allocation.
+type Pipeline struct {
+	wicks       [3][]gfx.Rect
+	bodies      [3][]gfx.Rect
+	rectsA      []gfx.Rect
+	rectsB      []gfx.Rect
+	segs        []gfx.Segment
+	pts         []gfx.Point
+	poly        []gfx.Point
+	lodBuf      []data.OHLCVBucket
+	m4Buf       []compute.OutputBucket
+	cmpLodBuf   []scene.AlignedBucket
+	cmpIdxBuf   []int
+	seriesBuf   []scene.SeriesSpec
+	markerSeen  map[markerLODKey]struct{}
+	markerRects map[gfx.Color][]gfx.Rect
+}
+
+// Execute runs all passes selected by scope in canonical Z-order.
+func (pl *Pipeline) Execute(p gfx.Painter, scope Scope, req *FrameRequest) {
+	if p == nil || req == nil {
+		return
+	}
+	g := req.Layout
+	if scope.Has(ScopeBackground) {
+		pl.passBackground(p, req)
+	}
+	if g.PlotWidth <= 0 || len(g.Panes) == 0 {
+		return
+	}
+	vis := g.Time.Visible()
+	if vis.From >= vis.To {
+		return
+	}
+	if scope.Has(ScopeGrid) {
+		pl.passGrid(p, req)
+	}
+	if scope.Has(ScopeSeries) {
+		pl.passSeries(p, req)
+	}
+	if scope.Has(ScopeMarkers) && len(req.Markers) > 0 {
+		pl.passMarkers(p, req)
+	}
+	if scope.Has(ScopeDrawings) && req.OverlayDrawer != nil {
+		pl.passDrawings(p, req)
+	}
+	if scope.Has(ScopeLastPrice) && req.ShowLastPrice {
+		pl.passLastPrice(p, req)
+	}
+	if scope.Has(ScopeMeasure) && req.Measure != nil && req.Measure.Visible {
+		PaintMeasure(p, *req.Measure, req.Pixel, req.Measurer)
+	}
+	if scope.Has(ScopeAxes) {
+		pl.passAxes(p, req)
+	}
+	if scope.Has(ScopeTimeAxis) {
+		pl.passTimeAxis(p, req)
+	}
+	if scope.Has(ScopeLegends) && req.ShowLegends {
+		pl.passLegends(p, req)
+	}
+	if scope.Has(ScopeTooltip) {
+		pl.passTooltip(p, req)
+	}
+	if scope.Has(ScopeHover) && req.HoverUI != nil {
+		PaintHoverUI(p, *req.HoverUI, req.Pixel)
+	}
+	if scope.Has(ScopeCrosshair) && req.Cursor.Shown {
+		pl.passCrosshair(p, req)
+	}
+	if scope.Has(ScopeBadges) && req.ShowCursorBadges && req.Cursor.Shown {
+		pl.passCursorBadges(p, req)
+	}
+}
+
+func (pl *Pipeline) passBackground(p gfx.Painter, req *FrameRequest) {
+	g := req.Layout
+	t := req.Theme
+	p.FillRects(t.Background, []gfx.Rect{{X: 0, Y: 0, W: g.Width, H: g.Height}})
+	if g.PlotWidth <= 0 {
+		return
+	}
+	vis := g.Time.Visible()
+	empty := vis.From >= vis.To
+	if (!req.HideDefaultHeader && !req.ShowLegends && req.TooltipMode != TooltipFixed) || empty {
+		p.DrawText("OHLC  /  VOL", gfx.Point{X: g.PlotLeft + 10, Y: 13}, FontHeader, t.Text, gfx.AlignLeft, gfx.BaselineMiddle)
+	}
+	if empty {
+		p.DrawText("No data", gfx.Point{X: g.Width / 2, Y: g.Height / 2}, FontSmall, t.Muted, gfx.AlignCenter, gfx.BaselineMiddle)
+	}
+}
+
+func (pl *Pipeline) passGrid(p gfx.Painter, req *FrameRequest) {
+	g := req.Layout
+	px := req.Pixel
+	pl.segs = pl.segs[:0]
+	plotLeft, plotRight := g.PlotLeft, g.PlotRight()
+
+	for _, pane := range g.Panes {
+		// Horizontal tick grid lines come from the pane's primary right axis (or first non-overlay axis).
+		if pane.ID == scene.VolumePane {
+			topY := px.StrokeY(pane.Top)
+			botY := px.StrokeY(pane.Bottom)
+			pl.segs = append(pl.segs,
+				gfx.Segment{X1: plotLeft, Y1: topY, X2: plotRight, Y2: topY},
+				gfx.Segment{X1: plotLeft, Y1: botY, X2: plotRight, Y2: botY},
+			)
+			continue
+		}
+		if pane.ID != scene.PricePane {
+			topY := px.StrokeY(pane.Top)
+			botY := px.StrokeY(pane.Bottom)
+			pl.segs = append(pl.segs,
+				gfx.Segment{X1: plotLeft, Y1: topY, X2: plotRight, Y2: topY},
+				gfx.Segment{X1: plotLeft, Y1: botY, X2: plotRight, Y2: botY},
+			)
+			continue
+		}
+		ax, ok := primaryAxisForPane(pane)
+		if !ok {
+			continue
+		}
+		scale, ok := req.Scales[scene.AxisKey{Pane: pane.ID, Axis: ax.Spec.ID}]
+		if !ok {
+			continue
+		}
+		limit := min(5, max(2, int((ax.Bottom-ax.Top)/20)))
+		minStep := math.Pow10(-ax.Spec.Precision)
+		vals, count := scene.PriceTicks(scale, limit, minStep)
+		lastLabel := ""
+		for _, v := range vals[:count] {
+			lbl := FormatAxisValue(scale, v, ax.Spec.Precision, ax.Spec.UnitSuffix)
+			if lbl == lastLabel {
+				continue
+			}
+			lastLabel = lbl
+			y := px.StrokeY(scale.Y(v, ax.Top, ax.Bottom))
+			pl.segs = append(pl.segs, gfx.Segment{X1: plotLeft, Y1: y, X2: plotRight, Y2: y})
+		}
+	}
+	if len(pl.segs) > 0 {
+		p.StrokeSegments(req.Theme.Grid, px.Width(), nil, pl.segs)
+	}
+}
+
+func primaryAxisForPane(pane scene.PaneLayout) (scene.AxisLayout, bool) {
+	for _, a := range pane.Axes {
+		if a.Spec.Side == scene.AxisRight {
+			return a, true
+		}
+	}
+	for _, a := range pane.Axes {
+		if a.Spec.Side == scene.AxisLeft {
+			return a, true
+		}
+	}
+	if len(pane.Axes) > 0 {
+		return pane.Axes[0], true
+	}
+	return scene.AxisLayout{}, false
+}
+
+func (pl *Pipeline) passAxes(p gfx.Painter, req *FrameRequest) {
+	g := req.Layout
+	px := req.Pixel
+	t := req.Theme
+	pl.segs = pl.segs[:0]
+
+	// Right axis divider line.
+	if g.RightAxisW > 0 {
+		rx := px.StrokeX(g.PlotRight())
+		pl.segs = append(pl.segs, gfx.Segment{X1: rx, Y1: g.Top(), X2: rx, Y2: g.Bottom()})
+	}
+	// Left axis divider line (when any pane uses AxisLeft).
+	if g.LeftAxisW > 0 {
+		lx := px.StrokeX(g.PlotLeft)
+		pl.segs = append(pl.segs, gfx.Segment{X1: lx, Y1: g.Top(), X2: lx, Y2: g.Bottom()})
+	}
+	if len(pl.segs) > 0 {
+		p.StrokeSegments(t.Grid, px.Width(), nil, pl.segs)
+	}
+
+	for _, pane := range g.Panes {
+		if !req.ShowLegends && pane.ID != scene.PricePane && pane.Label != "" {
+			p.DrawText(pane.Label, gfx.Point{X: g.PlotLeft + 8, Y: pane.Top + 8}, FontSmall, t.Muted, gfx.AlignLeft, gfx.BaselineMiddle)
+		}
+		for _, ax := range pane.Axes {
+			if ax.Spec.Side == scene.AxisOverlay {
+				continue
+			}
+			scale, ok := req.Scales[scene.AxisKey{Pane: pane.ID, Axis: ax.Spec.ID}]
+			if !ok {
+				continue
+			}
+			var tx float64
+			var align gfx.TextAlign
+			if ax.Spec.Side == scene.AxisLeft {
+				tx = g.PlotLeft - 5
+				align = gfx.AlignRight
+			} else {
+				tx = g.PlotRight() + 5
+				align = gfx.AlignLeft
+			}
+			if pane.ID == scene.VolumePane && ax.Spec.ID == scene.DefaultAxis {
+				p.DrawText(FormatVolume(scale.High), gfx.Point{X: tx, Y: ax.Top + 8}, FontSmall, t.Muted, align, gfx.BaselineMiddle)
+				if scale.Low != 0 {
+					p.DrawText(FormatVolume(scale.Low), gfx.Point{X: tx, Y: ax.Bottom - 7}, FontSmall, t.Muted, align, gfx.BaselineMiddle)
+				}
+				continue
+			}
+			limit := min(5, max(2, int((ax.Bottom-ax.Top)/20)))
+			minStep := math.Pow10(-ax.Spec.Precision)
+			vals, count := scene.PriceTicks(scale, limit, minStep)
+			lastLabel := ""
+			for _, v := range vals[:count] {
+				lbl := FormatAxisValue(scale, v, ax.Spec.Precision, ax.Spec.UnitSuffix)
+				if lbl == lastLabel {
+					continue
+				}
+				lastLabel = lbl
+				y := px.StrokeY(scale.Y(v, ax.Top, ax.Bottom))
+				if y < ax.Top+4 || y > ax.Bottom-4 {
+					continue
+				}
+				p.DrawText(lbl, gfx.Point{X: tx, Y: y}, FontSmall, t.Muted, align, gfx.BaselineMiddle)
+			}
+		}
+	}
+}
+
+// passTimeAxis uses unified bar-spacing ticks across normal, PanSlab, and FitAll
+// modes so releasing a pan never causes time ticks to jump.
+func (pl *Pipeline) passTimeAxis(p gfx.Painter, req *FrameRequest) {
+	g := req.Layout
+	store := req.Primary
+	if store == nil || store.Len() == 0 {
+		return
+	}
+	r := g.Time.Visible()
+	if r.From >= r.To {
+		return
+	}
+	at := g.Bottom()
+	px := req.Pixel
+	spanMs := float64(store.Timestamp(r.To-1)) - float64(store.Timestamp(r.From))
+	fmtStr := TimeAxisFormat(spanMs)
+	pl.segs = pl.segs[:0]
+
+	// In PanSlab mode, coordinates are already slab-local (PlotLeft == 0 in canvas).
+	// In normal/export mode, plot X starts at g.PlotLeft - req.Tail.OffsetX.
+	originX := g.PlotLeft - req.Tail.OffsetX
+	if g.Time.FitAll() {
+		// Show evenly spaced ticks anchored cleanly at first and last timestamps.
+		maxTicks := max(2, min(8, int(g.PlotWidth/110)+1))
+		lastIdx := -1
+		for k := 0; k < maxTicks; k++ {
+			var idx int
+			if k == maxTicks-1 {
+				idx = r.To - 1
+			} else {
+				idx = r.From + k*(r.To-1-r.From)/(maxTicks-1)
+			}
+			if idx == lastIdx {
+				continue
+			}
+			lastIdx = idx
+			x := originX + g.Time.Center(idx)
+			tx := px.StrokeX(x)
+			pl.segs = append(pl.segs, gfx.Segment{X1: tx, Y1: at, X2: tx, Y2: at + 4})
+			align := gfx.AlignCenter
+			if k == 0 {
+				align = gfx.AlignLeft
+				x = max(originX+2, x)
+			} else if k == maxTicks-1 {
+				align = gfx.AlignRight
+				x = min(originX+g.PlotWidth-2, x)
+			}
+			p.DrawText(FormatDate(store.Timestamp(idx), req.Timezone, fmtStr), gfx.Point{X: x, Y: at + 14}, FontSmall, req.Theme.Muted, align, gfx.BaselineMiddle)
+		}
+		if len(pl.segs) > 0 {
+			p.StrokeSegments(req.Theme.Grid, px.Width(), nil, pl.segs)
+		}
+		return
+	}
+
+	step := max(1, int(math.Ceil(104.0/max(0.001, g.Time.Space()))))
+	first := r.From + (step-r.From%step)%step
+	for i := first; i < r.To; i += step {
+		localX := g.Time.Center(i)
+		if localX < 28 || localX > g.PlotWidth-28 {
+			continue
+		}
+		x := originX + localX
+		tx := px.StrokeX(x)
+		pl.segs = append(pl.segs, gfx.Segment{X1: tx, Y1: at, X2: tx, Y2: at + 4})
+		p.DrawText(FormatDate(store.Timestamp(i), req.Timezone, fmtStr), gfx.Point{X: x, Y: at + 14}, FontSmall, req.Theme.Muted, gfx.AlignCenter, gfx.BaselineMiddle)
+	}
+	if len(pl.segs) > 0 {
+		p.StrokeSegments(req.Theme.Grid, px.Width(), nil, pl.segs)
+	}
+}
+
+type barTone uint8
+
+const (
+	toneRising barTone = iota
+	toneFalling
+	toneUnchanged
+)
+
+func toneFor(open, closeVal float64) barTone {
+	switch {
+	case closeVal > open:
+		return toneRising
+	case closeVal < open:
+		return toneFalling
+	default:
+		return toneUnchanged
+	}
+}
+
+func (pl *Pipeline) passSeries(p gfx.Painter, req *FrameRequest) {
+	if req.Model == nil || req.Primary == nil {
+		return
+	}
+	g := req.Layout
+	vis := g.Time.Visible()
+	if vis.From >= vis.To {
+		return
+	}
+	lodActive := g.Time.LODActive() && !req.Tail.Active
+	if lodActive {
+		maxB := scene.LODBucketCount(g.PlotWidth)
+		pl.lodBuf = req.Primary.QueryLODInto(vis.From, vis.To, maxB, pl.lodBuf)
+	}
+
+	// Copy and sort series by ZIndex stably into reusable buffer.
+	all := req.Model.Series()
+	pl.seriesBuf = append(pl.seriesBuf[:0], all...)
+	sort.SliceStable(pl.seriesBuf, func(i, j int) bool {
+		return pl.seriesBuf[i].ZIndex < pl.seriesBuf[j].ZIndex
+	})
+
+	// Determine effective horizontal range for discrete vs continuous series.
+	barR := vis
+	connR := vis
+	if req.Tail.Active {
+		barR = req.Tail.BarRange
+		connR = req.Tail.ConnectRange
+	} else if req.Tail.BaseTailClipX > 0 {
+		barR = scene.Range{From: vis.From, To: max(vis.From, vis.To-1)}
+		connR = barR
+	}
+
+	originX := g.PlotLeft - req.Tail.OffsetX
+	clipLeft := g.PlotLeft
+	clipW := g.PlotWidth
+	if req.Tail.Active {
+		clipLeft = 0
+		clipW = g.PlotWidth
+	}
+
+	for _, pane := range g.Panes {
+		if pane.Bottom <= pane.Top {
+			continue
+		}
+		// One ClipRect per pane to avoid Windows Direct2D pushLayer overhead.
+		p.Save()
+		p.ClipRect(gfx.Rect{X: clipLeft, Y: pane.Top, W: clipW, H: pane.Bottom - pane.Top})
+
+		paletteIdx := 0
+		for _, spec := range pl.seriesBuf {
+			if spec.Hidden || spec.Pane != pane.ID {
+				continue
+			}
+			axisID := spec.Axis
+			if axisID == "" {
+				axisID = scene.DefaultAxis
+			}
+			aTop, aBot, ok := pane.AxisRect(axisID)
+			if !ok || aBot <= aTop {
+				continue
+			}
+			scale, ok := req.Scales[scene.AxisKey{Pane: pane.ID, Axis: axisID}]
+			if !ok {
+				continue
+			}
+			style := req.SeriesStyles[spec.ID]
+			if style.Color == 0 {
+				style.Color = DefaultSeriesPalette[paletteIdx%len(DefaultSeriesPalette)]
+			}
+			paletteIdx++
+
+			switch spec.Source.Kind {
+			case scene.SourcePrimaryOHLC:
+				if lodActive {
+					pl.drawPrimaryOHLCLOD(p, req, aTop, aBot, scale, originX)
+				} else {
+					pl.drawPrimaryOHLC(p, req, aTop, aBot, scale, barR, connR, originX)
+				}
+			case scene.SourcePrimaryVolume:
+				if lodActive {
+					pl.drawPrimaryVolumeLOD(p, req, aTop, aBot, scale, originX)
+				} else {
+					pl.drawPrimaryVolume(p, req, aTop, aBot, scale, barR, originX)
+				}
+			case scene.SourceComputeNode:
+				if req.Compute == nil {
+					continue
+				}
+				out := req.Compute.Output(spec.Source.Node)
+				if out == nil {
+					continue
+				}
+				if lodActive {
+					pl.drawComputeLOD(p, req, spec, style, out, aTop, aBot, scale, vis, originX)
+				} else {
+					pl.drawComputeNormal(p, req, spec, style, out, aTop, aBot, scale, barR, connR, originX)
+				}
+			case scene.SourceCompareStore:
+				if spec.Source.Store == nil {
+					continue
+				}
+				if lodActive {
+					pl.drawCompareLOD(p, req, spec, style, aTop, aBot, scale, originX)
+				} else {
+					pl.drawCompareNormal(p, req, spec, style, aTop, aBot, scale, connR, originX)
+				}
+			}
+		}
+
+		p.Restore()
+	}
+}
+
+func (pl *Pipeline) drawPrimaryOHLC(p gfx.Painter, req *FrameRequest, top, bottom float64, scale scene.PriceScale, barR, connR scene.Range, originX float64) {
+	g := req.Layout
+	store := req.Primary
+	px := req.Pixel
+	t := req.Theme
+	colors := [3]gfx.Color{t.Rising, t.Falling, t.Unchanged}
+	bodyW := CandleWidth(g.Time.Space())
+
+	switch req.PriceStyle {
+	case PriceCandles:
+		if barR.From >= barR.To {
+			return
+		}
+		for s := range 3 {
+			pl.wicks[s] = pl.wicks[s][:0]
+			pl.bodies[s] = pl.bodies[s][:0]
+		}
+		pw := px.Width()
+		for i := barR.From; i < barR.To; i++ {
+			b := store.Bar(i)
+			slot := toneFor(b.Open, b.Close)
+			x := originX + g.Time.Center(i)
+			if b.High != b.Low {
+				lx, w := px.SpanX(x-pw/2, pw)
+				ty, h := px.SpanY(scale.Y(b.High, top, bottom), scale.Y(b.Low, top, bottom))
+				pl.wicks[slot] = append(pl.wicks[slot], gfx.Rect{X: lx, Y: ty, W: w, H: h})
+			}
+			lx, w := px.SpanX(x-bodyW/2, bodyW)
+			ty, h := px.SpanY(scale.Y(b.Open, top, bottom), scale.Y(b.Close, top, bottom))
+			pl.bodies[slot] = append(pl.bodies[slot], gfx.Rect{X: lx, Y: ty, W: w, H: h})
+		}
+		// Keep wicks and bodies in separate fills so translucent themes retain compositing.
+		for slot := range 3 {
+			if len(pl.wicks[slot]) > 0 {
+				p.FillRects(colors[slot], pl.wicks[slot])
+			}
+			if len(pl.bodies[slot]) > 0 {
+				p.FillRects(colors[slot], pl.bodies[slot])
+			}
+		}
+
+	case PriceHollow:
+		if barR.From >= barR.To {
+			return
+		}
+		pw := px.Width()
+		for slot := range 3 {
+			pl.wicks[slot] = pl.wicks[slot][:0]
+			pl.bodies[slot] = pl.bodies[slot][:0]
+		}
+		pl.segs = pl.segs[:0]
+		for i := barR.From; i < barR.To; i++ {
+			b := store.Bar(i)
+			slot := toneFor(b.Open, b.Close)
+			x := originX + g.Time.Center(i)
+			yO := scale.Y(b.Open, top, bottom)
+			yC := scale.Y(b.Close, top, bottom)
+			yH := scale.Y(b.High, top, bottom)
+			yL := scale.Y(b.Low, top, bottom)
+			if slot == toneRising {
+				hiBody, loBody := min(yO, yC), max(yO, yC)
+				wx := px.StrokeX(x)
+				if yH < hiBody {
+					pl.segs = append(pl.segs, gfx.Segment{X1: wx, Y1: yH, X2: wx, Y2: hiBody})
+				}
+				if yL > loBody {
+					pl.segs = append(pl.segs, gfx.Segment{X1: wx, Y1: loBody, X2: wx, Y2: yL})
+				}
+				lx, w := px.SpanX(x-bodyW/2, bodyW)
+				ty, h := px.SpanY(yO, yC)
+				p.RoundRectPanel(gfx.Rect{X: lx, Y: ty, W: w, H: h}, 0, 0, colors[slot], pw)
+			} else {
+				if b.High != b.Low {
+					lx, w := px.SpanX(x-pw/2, pw)
+					ty, h := px.SpanY(yH, yL)
+					pl.wicks[slot] = append(pl.wicks[slot], gfx.Rect{X: lx, Y: ty, W: w, H: h})
+				}
+				lx, w := px.SpanX(x-bodyW/2, bodyW)
+				ty, h := px.SpanY(yO, yC)
+				pl.bodies[slot] = append(pl.bodies[slot], gfx.Rect{X: lx, Y: ty, W: w, H: h})
+			}
+		}
+		if len(pl.segs) > 0 {
+			p.StrokeSegments(colors[toneRising], pw, nil, pl.segs)
+		}
+		for slot := 1; slot < 3; slot++ {
+			if len(pl.wicks[slot]) > 0 {
+				p.FillRects(colors[slot], pl.wicks[slot])
+			}
+			if len(pl.bodies[slot]) > 0 {
+				p.FillRects(colors[slot], pl.bodies[slot])
+			}
+		}
+
+	case PriceOHLC:
+		if barR.From >= barR.To {
+			return
+		}
+		pw := px.Width()
+		tickHalf := max(1.5, bodyW/2)
+		for slot := range 3 {
+			pl.segs = pl.segs[:0]
+			for i := barR.From; i < barR.To; i++ {
+				b := store.Bar(i)
+				if toneFor(b.Open, b.Close) != barTone(slot) {
+					continue
+				}
+				x := px.StrokeX(originX + g.Time.Center(i))
+				yH := scale.Y(b.High, top, bottom)
+				yL := scale.Y(b.Low, top, bottom)
+				yO := px.StrokeY(scale.Y(b.Open, top, bottom))
+				yC := px.StrokeY(scale.Y(b.Close, top, bottom))
+				pl.segs = append(pl.segs,
+					gfx.Segment{X1: x, Y1: yH, X2: x, Y2: yL},
+					gfx.Segment{X1: x - tickHalf, Y1: yO, X2: x, Y2: yO},
+					gfx.Segment{X1: x, Y1: yC, X2: x + tickHalf, Y2: yC},
+				)
+			}
+			if len(pl.segs) > 0 {
+				p.StrokeSegments(colors[slot], pw, nil, pl.segs)
+			}
+		}
+
+	case PriceLine, PriceArea:
+		r := connR
+		clipBase := !req.Tail.Active && req.Tail.BaseTailClipX > 0 && req.PriceStyle == PriceArea
+		if clipBase {
+			r = g.Time.Visible()
+			p.Save()
+			p.ClipRect(gfx.Rect{X: g.PlotLeft, Y: top, W: req.Tail.BaseTailClipX, H: bottom - top})
+		}
+		if r.To-r.From >= 2 {
+			pl.pts = pl.pts[:0]
+			for i := r.From; i < r.To; i++ {
+				pl.pts = append(pl.pts, gfx.Point{
+					X: originX + g.Time.Center(i),
+					Y: scale.Y(store.Close(i), top, bottom),
+				})
+			}
+			lineCol := t.Average[1]
+			if req.PriceStyle == PriceArea {
+				pl.poly = append(pl.poly[:0], pl.pts...)
+				pl.poly = append(pl.poly,
+					gfx.Point{X: pl.pts[len(pl.pts)-1].X, Y: bottom},
+					gfx.Point{X: pl.pts[0].X, Y: bottom},
+				)
+				p.FillPolygon(lineCol.WithAlphaFrac(0.18), pl.poly)
+			}
+			p.StrokePolyline(lineCol, 1.5, nil, gfx.JoinRound, pl.pts)
+		}
+		if clipBase {
+			p.Restore()
+		}
+	}
+}
+
+func (pl *Pipeline) drawPrimaryOHLCLOD(p gfx.Painter, req *FrameRequest, top, bottom float64, scale scene.PriceScale, originX float64) {
+	if len(pl.lodBuf) == 0 {
+		return
+	}
+	g := req.Layout
+	px := req.Pixel
+	t := req.Theme
+	colors := [3]gfx.Color{t.Rising, t.Falling, t.Unchanged}
+
+	if req.PriceStyle == PriceLine || req.PriceStyle == PriceArea {
+		pl.pts = pl.pts[:0]
+		for _, bk := range pl.lodBuf {
+			xm := originX + g.Time.X(float64(bk.From+bk.To)*0.5)
+			yMin := scale.Y(bk.Low, top, bottom)
+			yMax := scale.Y(bk.High, top, bottom)
+			if math.Abs(yMin-yMax) < 1.0 {
+				pl.appendMergedPt(gfx.Point{X: xm, Y: (yMin + yMax) * 0.5})
+				continue
+			}
+			if bk.MinIndex <= bk.MaxIndex {
+				pl.appendMergedPt(gfx.Point{X: xm, Y: yMin})
+				pl.appendMergedPt(gfx.Point{X: xm, Y: yMax})
+			} else {
+				pl.appendMergedPt(gfx.Point{X: xm, Y: yMax})
+				pl.appendMergedPt(gfx.Point{X: xm, Y: yMin})
+			}
+		}
+		if len(pl.pts) >= 2 {
+			lineCol := t.Average[1]
+			if req.PriceStyle == PriceArea {
+				pl.poly = append(pl.poly[:0], pl.pts...)
+				pl.poly = append(pl.poly,
+					gfx.Point{X: pl.pts[len(pl.pts)-1].X, Y: bottom},
+					gfx.Point{X: pl.pts[0].X, Y: bottom},
+				)
+				p.FillPolygon(lineCol.WithAlphaFrac(0.18), pl.poly)
+			}
+			p.StrokePolyline(lineCol, 1.3, nil, gfx.JoinBevel, pl.pts)
+		}
+		return
+	}
+
+	for s := range 3 {
+		pl.wicks[s] = pl.wicks[s][:0]
+	}
+	pw := px.Width()
+	for _, bk := range pl.lodBuf {
+		slot := toneFor(bk.Open, bk.Close)
+		x0 := originX + g.Time.X(float64(bk.From))
+		x1 := originX + g.Time.X(float64(bk.To))
+		cx := (x0 + x1) * 0.5
+		bw := max(pw, min(2.0, (x1-x0)*0.7))
+		lx, w := px.SpanX(cx-bw/2, bw)
+		ty, h := px.SpanY(scale.Y(bk.High, top, bottom), scale.Y(bk.Low, top, bottom))
+		pl.wicks[slot] = append(pl.wicks[slot], gfx.Rect{X: lx, Y: ty, W: w, H: h})
+	}
+	for slot := range 3 {
+		if len(pl.wicks[slot]) > 0 {
+			p.FillRects(colors[slot], pl.wicks[slot])
+		}
+	}
+}
+
+func (pl *Pipeline) drawPrimaryVolume(p gfx.Painter, req *FrameRequest, top, bottom float64, scale scene.PriceScale, barR scene.Range, originX float64) {
+	if barR.From >= barR.To {
+		return
+	}
+	g := req.Layout
+	store := req.Primary
+	px := req.Pixel
+	t := req.Theme
+	colors := [3]gfx.Color{
+		t.Rising.WithAlphaFrac(0.68),
+		t.Falling.WithAlphaFrac(0.68),
+		t.Unchanged.WithAlphaFrac(0.68),
+	}
+	bodyW := CandleWidth(g.Time.Space())
+	zeroY := scale.Y(0, top, bottom)
+
+	if req.VolumeStyleFn == nil {
+		for s := range 3 {
+			pl.bodies[s] = pl.bodies[s][:0]
+		}
+		for i := barR.From; i < barR.To; i++ {
+			b := store.Bar(i)
+			if b.Volume <= 0 {
+				continue
+			}
+			y := scale.Y(b.Volume, top, bottom)
+			if zeroY <= y {
+				continue
+			}
+			slot := toneFor(b.Open, b.Close)
+			lx, w := px.SpanX(originX+g.Time.Center(i)-bodyW/2, bodyW)
+			ty, h := px.SpanY(y, zeroY)
+			pl.bodies[slot] = append(pl.bodies[slot], gfx.Rect{X: lx, Y: ty, W: w, H: h})
+		}
+		for slot := range 3 {
+			if len(pl.bodies[slot]) > 0 {
+				p.FillRects(colors[slot], pl.bodies[slot])
+			}
+		}
+		return
+	}
+
+	// Custom per-bar volume styling with full PixelAlign (preserves v1.0.1 fix).
+	pw := px.Width()
+	for i := barR.From; i < barR.To; i++ {
+		b := store.Bar(i)
+		if b.Volume <= 0 {
+			continue
+		}
+		y := scale.Y(b.Volume, top, bottom)
+		if zeroY <= y {
+			continue
+		}
+		col, hollow, custom := req.VolumeStyleFn(b, i)
+		if !custom {
+			col = colors[toneFor(b.Open, b.Close)]
+		}
+		lx, w := px.SpanX(originX+g.Time.Center(i)-bodyW/2, bodyW)
+		ty, h := px.SpanY(y, zeroY)
+		if hollow {
+			p.RoundRectPanel(gfx.Rect{X: lx, Y: ty, W: w, H: h}, 0, 0, col, pw)
+		} else {
+			p.FillRects(col, []gfx.Rect{{X: lx, Y: ty, W: w, H: h}})
+		}
+	}
+}
+
+func (pl *Pipeline) drawPrimaryVolumeLOD(p gfx.Painter, req *FrameRequest, top, bottom float64, scale scene.PriceScale, originX float64) {
+	if len(pl.lodBuf) == 0 {
+		return
+	}
+	g := req.Layout
+	px := req.Pixel
+	t := req.Theme
+	colors := [3]gfx.Color{
+		t.Rising.WithAlphaFrac(0.68),
+		t.Falling.WithAlphaFrac(0.68),
+		t.Unchanged.WithAlphaFrac(0.68),
+	}
+	zeroY := scale.Y(0, top, bottom)
+	for s := range 3 {
+		pl.bodies[s] = pl.bodies[s][:0]
+	}
+	pw := px.Width()
+	for _, bk := range pl.lodBuf {
+		if bk.SumVolume <= 0 {
+			continue
+		}
+		y := scale.Y(bk.SumVolume, top, bottom)
+		if zeroY <= y {
+			continue
+		}
+		slot := toneFor(bk.Open, bk.Close)
+		x0 := originX + g.Time.X(float64(bk.From))
+		x1 := originX + g.Time.X(float64(bk.To))
+		bw := max(pw, (x1-x0)*0.75)
+		cx := (x0 + x1) * 0.5
+		lx, w := px.SpanX(cx-bw/2, bw)
+		ty, h := px.SpanY(y, zeroY)
+		pl.bodies[slot] = append(pl.bodies[slot], gfx.Rect{X: lx, Y: ty, W: w, H: h})
+	}
+	for slot := range 3 {
+		if len(pl.bodies[slot]) > 0 {
+			p.FillRects(colors[slot], pl.bodies[slot])
+		}
+	}
+}
+
+func (pl *Pipeline) drawComputeNormal(p gfx.Painter, req *FrameRequest, spec scene.SeriesSpec, style SeriesStyle, out *compute.OutputStore, top, bottom float64, scale scene.PriceScale, barR, connR scene.Range, originX float64) {
+	g := req.Layout
+	px := req.Pixel
+	colIdx := spec.Source.Output
+	lineW := style.LineWidth
+	if lineW <= 0 {
+		lineW = 1.3
+	}
+
+	switch spec.Kind {
+	case scene.SeriesHistogram:
+		if barR.From >= barR.To {
+			return
+		}
+		zeroY := scale.Y(0, top, bottom)
+		bodyW := max(px.Width(), CandleWidth(g.Time.Space())*0.75)
+		posCol := style.Color
+		negCol := style.FallingColor
+		if negCol == 0 {
+			negCol = req.Theme.Falling
+		}
+		pl.rectsA = pl.rectsA[:0]
+		pl.rectsB = pl.rectsB[:0]
+		for i := barR.From; i < barR.To; i++ {
+			v := out.Value(colIdx, i)
+			if !data.Finite(v) {
+				continue
+			}
+			y := scale.Y(v, top, bottom)
+			lx, w := px.SpanX(originX+g.Time.Center(i)-bodyW/2, bodyW)
+			ty, h := px.SpanY(y, zeroY)
+			if v >= 0 {
+				pl.rectsA = append(pl.rectsA, gfx.Rect{X: lx, Y: ty, W: w, H: h})
+			} else {
+				pl.rectsB = append(pl.rectsB, gfx.Rect{X: lx, Y: ty, W: w, H: h})
+			}
+		}
+		if len(pl.rectsA) > 0 {
+			p.FillRects(posCol, pl.rectsA)
+		}
+		if len(pl.rectsB) > 0 {
+			p.FillRects(negCol, pl.rectsB)
+		}
+
+	case scene.SeriesDot:
+		if barR.From >= barR.To {
+			return
+		}
+		dot := max(2.0, min(4.0, g.Time.Space()*0.35))
+		pl.rectsA = pl.rectsA[:0]
+		for i := barR.From; i < barR.To; i++ {
+			v := out.Value(colIdx, i)
+			if !data.Finite(v) {
+				continue
+			}
+			x := originX + g.Time.Center(i)
+			y := scale.Y(v, top, bottom)
+			pl.rectsA = append(pl.rectsA, gfx.Rect{X: x - dot/2, Y: y - dot/2, W: dot, H: dot})
+		}
+		if len(pl.rectsA) > 0 {
+			p.FillRects(style.Color, pl.rectsA)
+		}
+
+	default: // SeriesLine, SeriesArea
+		if connR.From >= connR.To {
+			return
+		}
+		pl.pts = pl.pts[:0]
+		flush := func() {
+			if len(pl.pts) >= 2 {
+				if spec.Kind == scene.SeriesArea {
+					alpha := style.FillAlpha
+					if alpha <= 0 {
+						alpha = 0.16
+					}
+					pl.poly = append(pl.poly[:0], pl.pts...)
+					pl.poly = append(pl.poly,
+						gfx.Point{X: pl.pts[len(pl.pts)-1].X, Y: bottom},
+						gfx.Point{X: pl.pts[0].X, Y: bottom},
+					)
+					p.FillPolygon(style.Color.WithAlphaFrac(alpha), pl.poly)
+				}
+				p.StrokePolyline(style.Color, lineW, style.Dash, gfx.JoinRound, pl.pts)
+			}
+			pl.pts = pl.pts[:0]
+		}
+		for i := connR.From; i < connR.To; i++ {
+			v := out.Value(colIdx, i)
+			if !data.Finite(v) {
+				flush()
+				continue
+			}
+			pl.pts = append(pl.pts, gfx.Point{
+				X: originX + g.Time.Center(i),
+				Y: scale.Y(v, top, bottom),
+			})
+		}
+		flush()
+	}
+}
+
+func (pl *Pipeline) drawComputeLOD(p gfx.Painter, req *FrameRequest, spec scene.SeriesSpec, style SeriesStyle, out *compute.OutputStore, top, bottom float64, scale scene.PriceScale, vis scene.Range, originX float64) {
+	g := req.Layout
+	px := req.Pixel
+	maxB := scene.LODBucketCount(g.PlotWidth)
+	pl.m4Buf = out.QueryM4Into(spec.Source.Output, vis.From, vis.To, maxB, pl.m4Buf)
+	if len(pl.m4Buf) == 0 {
+		return
+	}
+	lineW := style.LineWidth
+	if lineW <= 0 {
+		lineW = 1.2
+	}
+
+	if spec.Kind == scene.SeriesHistogram {
+		zeroY := scale.Y(0, top, bottom)
+		posCol := style.Color
+		negCol := style.FallingColor
+		if negCol == 0 {
+			negCol = req.Theme.Falling
+		}
+		pl.rectsA = pl.rectsA[:0]
+		pl.rectsB = pl.rectsB[:0]
+		pw := px.Width()
+		for _, bk := range pl.m4Buf {
+			if !bk.Valid {
+				continue
+			}
+			v := bk.Max
+			if math.Abs(bk.Min) > math.Abs(bk.Max) {
+				v = bk.Min
+			}
+			x0 := originX + g.Time.X(float64(bk.From))
+			x1 := originX + g.Time.X(float64(bk.To))
+			bw := max(pw, (x1-x0)*0.75)
+			cx := (x0 + x1) * 0.5
+			lx, w := px.SpanX(cx-bw/2, bw)
+			ty, h := px.SpanY(scale.Y(v, top, bottom), zeroY)
+			if v >= 0 {
+				pl.rectsA = append(pl.rectsA, gfx.Rect{X: lx, Y: ty, W: w, H: h})
+			} else {
+				pl.rectsB = append(pl.rectsB, gfx.Rect{X: lx, Y: ty, W: w, H: h})
+			}
+		}
+		if len(pl.rectsA) > 0 {
+			p.FillRects(posCol, pl.rectsA)
+		}
+		if len(pl.rectsB) > 0 {
+			p.FillRects(negCol, pl.rectsB)
+		}
+		return
+	}
+
+	pl.pts = pl.pts[:0]
+	flush := func() {
+		if len(pl.pts) >= 2 {
+			p.StrokePolyline(style.Color, lineW, style.Dash, gfx.JoinBevel, pl.pts)
+		}
+		pl.pts = pl.pts[:0]
+	}
+	for _, bk := range pl.m4Buf {
+		if !bk.Valid {
+			flush()
+			continue
+		}
+		xm := originX + g.Time.X(float64(bk.From+bk.To)*0.5)
+		if bk.HasNaN {
+			// Break polyline across NaN gaps while still plotting valid extrema inside the bucket.
+			flush()
+		}
+		yMin := scale.Y(bk.Min, top, bottom)
+		yMax := scale.Y(bk.Max, top, bottom)
+		if math.Abs(yMin-yMax) < 1.0 {
+			pl.appendMergedPt(gfx.Point{X: xm, Y: (yMin + yMax) * 0.5})
+			continue
+		}
+		if bk.MinIndex <= bk.MaxIndex {
+			pl.appendMergedPt(gfx.Point{X: xm, Y: yMin})
+			pl.appendMergedPt(gfx.Point{X: xm, Y: yMax})
+		} else {
+			pl.appendMergedPt(gfx.Point{X: xm, Y: yMax})
+			pl.appendMergedPt(gfx.Point{X: xm, Y: yMin})
+		}
+	}
+	flush()
+}
+
+func (pl *Pipeline) drawCompareNormal(p gfx.Painter, req *FrameRequest, spec scene.SeriesSpec, style SeriesStyle, top, bottom float64, scale scene.PriceScale, connR scene.Range, originX float64) {
+	if connR.From >= connR.To {
+		return
+	}
+	g := req.Layout
+	lineW := style.LineWidth
+	if lineW <= 0 {
+		lineW = 1.4
+	}
+	pl.cmpIdxBuf = scene.AlignVisibleInto(req.Primary, spec.Source.Store, connR, spec.Align, pl.cmpIdxBuf)
+	pl.pts = pl.pts[:0]
+	flush := func() {
+		if len(pl.pts) >= 2 {
+			p.StrokePolyline(style.Color, lineW, style.Dash, gfx.JoinRound, pl.pts)
+		}
+		pl.pts = pl.pts[:0]
+	}
+	for off, secIdx := range pl.cmpIdxBuf {
+		if secIdx < 0 {
+			flush()
+			continue
+		}
+		v := spec.Source.Store.Close(secIdx)
+		if !data.Finite(v) {
+			flush()
+			continue
+		}
+		pl.pts = append(pl.pts, gfx.Point{
+			X: originX + g.Time.Center(connR.From+off),
+			Y: scale.Y(v, top, bottom),
+		})
+	}
+	flush()
+}
+
+func (pl *Pipeline) drawCompareLOD(p gfx.Painter, req *FrameRequest, spec scene.SeriesSpec, style SeriesStyle, top, bottom float64, scale scene.PriceScale, originX float64) {
+	if len(pl.lodBuf) == 0 {
+		return
+	}
+	g := req.Layout
+	lineW := style.LineWidth
+	if lineW <= 0 {
+		lineW = 1.3
+	}
+	pl.cmpLodBuf = scene.AlignLODInto(spec.Source.Store, pl.lodBuf, spec.Align, pl.cmpLodBuf)
+	pl.pts = pl.pts[:0]
+	flush := func() {
+		if len(pl.pts) >= 2 {
+			p.StrokePolyline(style.Color, lineW, style.Dash, gfx.JoinBevel, pl.pts)
+		}
+		pl.pts = pl.pts[:0]
+	}
+	for i, bk := range pl.cmpLodBuf {
+		if !bk.Valid {
+			flush()
+			continue
+		}
+		src := pl.lodBuf[i]
+		xm := originX + g.Time.X(float64(src.From+src.To)*0.5)
+		pl.appendMergedPt(gfx.Point{X: xm, Y: scale.Y(bk.Close, top, bottom)})
+	}
+	flush()
+}
+
+func (pl *Pipeline) appendMergedPt(pt gfx.Point) {
+	n := len(pl.pts)
+	if n > 0 {
+		last := pl.pts[n-1]
+		if math.Abs(pt.X-last.X) < 0.75 && math.Abs(pt.Y-last.Y) < 0.75 {
+			return
+		}
+	}
+	pl.pts = append(pl.pts, pt)
+}
+
+func (pl *Pipeline) passMarkers(p gfx.Painter, req *FrameRequest) {
+	g := req.Layout
+	store := req.Primary
+	if store == nil || store.Len() == 0 {
+		return
+	}
+	vis := g.Time.Visible()
+	if vis.From >= vis.To {
+		return
+	}
+	originX := g.PlotLeft - req.Tail.OffsetX
+	lodActive := g.Time.LODActive()
+
+	if lodActive {
+		if pl.markerSeen == nil {
+			pl.markerSeen = make(map[markerLODKey]struct{}, 256)
+		} else {
+			clear(pl.markerSeen)
+		}
+	}
+	if pl.markerRects == nil {
+		pl.markerRects = make(map[gfx.Color][]gfx.Rect, 4)
+	}
+	firstTS := store.Timestamp(vis.From)
+	lastTS := store.Timestamp(vis.To - 1)
+
+	// Group markers per pane so each pane issues only one ClipRect.
+	for _, pane := range g.Panes {
+		if pane.Bottom <= pane.Top {
+			continue
+		}
+		p.Save()
+		p.ClipRect(gfx.Rect{X: g.PlotLeft, Y: pane.Top, W: g.PlotWidth, H: pane.Bottom - pane.Top})
+
+		for col, s := range pl.markerRects {
+			pl.markerRects[col] = s[:0]
+		}
+		for _, m := range req.Markers {
+			if m.Pane != pane.ID || m.Timestamp < firstTS || m.Timestamp > lastTS {
+				continue
+			}
+			idx, ok := store.Index(m.Timestamp)
+			if !ok || idx < vis.From || idx >= vis.To {
+				continue
+			}
+			x := originX + g.Time.Center(idx)
+			col := m.Color
+			if col == 0 {
+				if m.Above {
+					col = req.Theme.Falling
+				} else {
+					col = req.Theme.Rising
+				}
+			}
+			if lodActive {
+				mk := markerLODKey{
+					pane:   pane.ID,
+					above:  m.Above,
+					glyph:  m.Glyph,
+					color:  col,
+					column: int(math.Floor(x / 6.0)),
+				}
+				if _, dup := pl.markerSeen[mk]; dup {
+					continue
+				}
+				pl.markerSeen[mk] = struct{}{}
+			}
+			axisID := m.Axis
+			if axisID == "" {
+				axisID = scene.DefaultAxis
+			}
+			aTop, aBot, ok := pane.AxisRect(axisID)
+			if !ok {
+				continue
+			}
+			scale, ok := req.Scales[scene.AxisKey{Pane: pane.ID, Axis: axisID}]
+			if !ok {
+				continue
+			}
+			b := store.Bar(idx)
+			var y float64
+			if m.Above {
+				y = max(aTop+8, scale.Y(b.High, aTop, aBot)-10)
+			} else {
+				y = min(aBot-8, scale.Y(b.Low, aTop, aBot)+10)
+			}
+
+			if lodActive || m.Glyph == gfx.MarkerSquare || m.Glyph == gfx.MarkerCircle {
+				pl.markerRects[col] = append(pl.markerRects[col], gfx.Rect{X: x - 2.5, Y: y - 2.5, W: 5, H: 5})
+				continue
+			}
+
+			switch m.Glyph {
+			case gfx.MarkerArrowUp:
+				p.FillPolygon(col, []gfx.Point{{X: x, Y: y - 4}, {X: x - 4, Y: y + 3}, {X: x + 4, Y: y + 3}})
+			case gfx.MarkerArrowDown:
+				p.FillPolygon(col, []gfx.Point{{X: x, Y: y + 4}, {X: x - 4, Y: y - 3}, {X: x + 4, Y: y - 3}})
+			case gfx.MarkerCircle, gfx.MarkerSquare, gfx.MarkerText:
+			}
+			if m.Text != "" {
+				ty := y - 9
+				if !m.Above {
+					ty = y + 9
+				}
+				p.DrawText(m.Text, gfx.Point{X: x, Y: ty}, FontSmall, col, gfx.AlignCenter, gfx.BaselineMiddle)
+			}
+		}
+		for col, rects := range pl.markerRects {
+			if len(rects) > 0 {
+				p.FillRects(col, rects)
+			}
+		}
+		p.Restore()
+	}
+}
+
+func (pl *Pipeline) passDrawings(p gfx.Painter, req *FrameRequest) {
+	ctx := OverlayPaintContext{
+		Layout:    req.Layout,
+		Scales:    req.Scales,
+		Primary:   req.Primary,
+		Theme:     req.Theme,
+		Pixel:     req.Pixel,
+		Measurer:  req.Measurer,
+		Timezone:  req.Timezone,
+		Precision: req.Precision,
+		OffsetX:   req.Tail.OffsetX,
+		ForExport: req.ForExport,
+	}
+	req.OverlayDrawer.PaintOverlays(p, ctx)
+}
