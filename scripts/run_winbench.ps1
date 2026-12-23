@@ -4,12 +4,29 @@
     [int]$DragSeconds = 30,
     [int]$LiveTicks = 300,
     [switch]$Quick,
+    [switch]$RequireOfficial,
     [ValidateSet("baseline", "features", "both")] [string]$Profile = "both",
     [string]$ReportPath = "winbench-report.md"
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+
+. (Join-Path $PSScriptRoot "winbench_official.ps1")
+
+if ($RequireOfficial) {
+    $early = New-Object System.Collections.Generic.List[string]
+    if ($Quick) { $early.Add("快速模式（-Quick）不能作为正式验收") }
+    if ($Profile -ne "both") { $early.Add("-Profile 必须为 both（当前 $Profile）") }
+    if ($Runs -ne 3) { $early.Add("-Runs 必须为 3（当前 $Runs）") }
+    if ($Bars -ne 100000) { $early.Add("-Bars 必须为 100000（当前 $Bars）") }
+    if ($DragSeconds -ne 30) { $early.Add("-DragSeconds 必须为 30（当前 $DragSeconds）") }
+    if ($LiveTicks -ne 300) { $early.Add("-LiveTicks 必须为 300（当前 $LiveTicks）") }
+    if ($early.Count -gt 0) {
+        foreach ($item in $early) { Write-Host "[未满足] $item" -ForegroundColor Red }
+        throw ("严格模式参数不符合正式验收要求：`n - " + ($early -join "`n - "))
+    }
+}
 
 if ($Quick) {
     $Runs = 1
@@ -31,20 +48,28 @@ $gpus     = (Get-CimInstance Win32_VideoController | Select-Object -ExpandProper
 $refresh  = (Get-CimInstance Win32_VideoController | Where-Object { $_.CurrentRefreshRate -gt 0 } | Select-Object -First 1 -ExpandProperty CurrentRefreshRate)
 $goVer    = (go version).Trim()
 $nsgoVer  = ((Select-String -Path (Join-Path $repoRoot "go.mod") -Pattern 'github\.com/nsgo-dev/nsgo\s+(\S+)').Matches | Select-Object -First 1).Groups[1].Value
-$gitRev = "unknown"
-$gitTree = "unknown"
-$gitClean = $false
-try {
-    $gitRev = (git rev-parse HEAD 2>$null).Trim()
-    $gitTree = (git rev-parse 'HEAD^{tree}' 2>$null).Trim()
-    $gitClean = @(git status --porcelain --untracked-files=all).Count -eq 0
-} catch {}
+$gitState = Get-WinBenchGitState -Root $repoRoot
+$gitRev   = $gitState.Rev
+$gitTree  = $gitState.Tree
+$gitClean = $gitState.Clean
+$gitOk    = $gitState.Ok
 
 Write-Host "OS     : $($osInfo.Caption) (Build $($osInfo.BuildNumber))"
 Write-Host "CPU    : $cpuName"
 Write-Host "RAM    : ${ramGB} GB"
 Write-Host "GPU    : $gpus (Refresh: ${refresh} Hz)"
 Write-Host "Build  : commit $gitRev | $goVer | NSGo $nsgoVer"
+
+if ($RequireOfficial) {
+    $early = New-Object System.Collections.Generic.List[string]
+    if ($osInfo.Caption -notmatch 'Windows 11') { $early.Add("系统必须为 Windows 11（当前 '$($osInfo.Caption)'）") }
+    if (-not $gitOk) { $early.Add("Git 命令校验失败：$($gitState.Detail)") }
+    if (-not $gitClean) { $early.Add("工作树不干净（存在已修改或未跟踪文件）") }
+    if ($early.Count -gt 0) {
+        foreach ($item in $early) { Write-Host "[未满足] $item" -ForegroundColor Red }
+        throw ("严格模式前置条件未满足：`n - " + ($early -join "`n - "))
+    }
+}
 
 Write-Host "`n=== 2/4 编译发行版压测程序 (无调试符号) ===" -ForegroundColor Cyan
 $exePath = Join-Path $repoRoot "winbench-release.exe"
@@ -83,8 +108,16 @@ foreach ($kind in $profiles) {
 
 Write-Host "`n=== 4/4 生成验收报告 ===" -ForegroundColor Cyan
 $allPassed = @($results | Where-Object { -not $_.pass_all }).Count -eq 0
-$official = (-not $Quick) -and ($Runs -eq 3) -and ($Profile -eq "both") -and ($osInfo.Caption -match 'Windows 11') -and ($gitClean) -and ($gitRev -match '^[0-9a-f]{40}$') -and ($gitTree -match '^[0-9a-f]{40}$') -and (@($results | Where-Object { -not $_.official_fixture }).Count -eq 0)
-$statusText = if (-not $allPassed) { "存在未达标项 (FAIL)" } elseif ($official) { "两组正式压测通过 (PASS)" } else { "运行指标通过，非完整发布验收" }
+$official = (-not $Quick) -and ($Runs -eq 3) -and ($Profile -eq "both") -and ($osInfo.Caption -match 'Windows 11') -and ($gitOk) -and ($gitClean) -and ($gitRev -match '^[0-9a-f]{40}$') -and ($gitTree -match '^[0-9a-f]{40}$') -and (@($results | Where-Object { -not $_.official_fixture }).Count -eq 0)
+$officialFailures = @()
+if ($RequireOfficial) {
+    $officialFailures = @(Test-WinBenchOfficial -Results $results -Quick:$Quick -Runs $Runs -Profile $Profile -Bars $Bars -DragSeconds $DragSeconds -LiveTicks $LiveTicks -OSCaption $osInfo.Caption -GitOk $gitOk -GitClean $gitClean -GitRev $gitRev -GitTree $gitTree)
+    if ($officialFailures.Count -eq 0 -and -not $official) {
+        $officialFailures = @("汇总 official 状态未成立")
+    }
+}
+$strictFailed = $RequireOfficial -and $officialFailures.Count -gt 0
+$statusText = if (-not $allPassed -or $strictFailed) { "存在未达标项 (FAIL)" } elseif ($official) { "两组正式压测通过 (PASS)" } else { "运行指标通过，非完整发布验收" }
 
 $sb = [System.Text.StringBuilder]::new()
 [void]$sb.AppendLine("# KLineChart-nsgo Windows 实机性能验收报告")
@@ -122,10 +155,21 @@ foreach ($r in $results) {
     [void]$sb.AppendLine($line)
 }
 
+if ($strictFailed) {
+    [void]$sb.AppendLine()
+    [void]$sb.AppendLine("## 正式验收未满足条件")
+    [void]$sb.AppendLine()
+    foreach ($item in $officialFailures) { [void]$sb.AppendLine("- $item") }
+}
+
 $fullReport = Join-Path $repoRoot $ReportPath
 [System.IO.File]::WriteAllText($fullReport, $sb.ToString(), [System.Text.UTF8Encoding]::new($false))
 
 Write-Host "`n报告已写入: $fullReport" -ForegroundColor Green
-Write-Host "总体结论  : $statusText" -ForegroundColor $(if ($allPassed) { "Green" } else { "Red" })
+Write-Host "总体结论  : $statusText" -ForegroundColor $(if ($allPassed -and -not $strictFailed) { "Green" } else { "Red" })
 
 if (-not $allPassed) { throw "性能或测试配置未达标，请查阅已生成的报告。" }
+if ($strictFailed) {
+    foreach ($item in $officialFailures) { Write-Host "[未满足] $item" -ForegroundColor Red }
+    throw ("严格模式正式验收未通过：`n - " + ($officialFailures -join "`n - "))
+}
