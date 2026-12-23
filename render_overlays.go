@@ -324,17 +324,30 @@ func (c *Chart) textAnnotationLabel(d Drawing, scale chartcore.PriceScale) strin
 }
 
 func (c *Chart) hitDrawing(p PlotPoint) (int, int) {
-	if len(c.drawing.items) == 0 {
+	index, handle, _, hit := c.hitDrawingInFrame(c.coordinateFrameFor(c.bounds), p)
+	if !hit {
 		return -1, 0
 	}
-	f := c.coordinateFrameFor(c.bounds)
+	return index, handle
+}
+
+// hitDrawingInFrame resolves the topmost drawing under p using an existing
+// coordinate frame. Hidden drawings are skipped; a locked target still stops
+// the search so callers can decide whether to show an interactive highlight.
+func (c *Chart) hitDrawingInFrame(f coordinateFrame, p PlotPoint) (index, handle int, locked, hit bool) {
+	if len(c.drawing.items) == 0 {
+		return -1, 0, false, false
+	}
 	pane := PaneID(f.geometry.Pane(p.Y))
 	if pane == "" || p.X < 0 || p.X >= f.geometry.Width {
-		return -1, 0
+		return -1, 0, false, false
 	}
 	axis, scale, _ := f.axis(pane)
 	visible := func(v PlotPoint) bool {
 		return v.X >= 0 && v.X < f.geometry.Width && v.Y >= axis.Top && v.Y < axis.Bottom
+	}
+	found := func(i, h int) (int, int, bool, bool) {
+		return i, h, c.drawing.items[i].isLocked(), true
 	}
 	for i := len(c.drawing.items) - 1; i >= 0; i-- {
 		d := c.drawing.items[i]
@@ -357,7 +370,7 @@ func (c *Chart) hitDrawing(p PlotPoint) (int, int) {
 			}
 			bx, by := anchor.X-bw/2, anchor.Y-bh/2
 			if p.X >= bx && p.X <= bx+bw && p.Y >= by && p.Y <= by+bh {
-				return i, 0
+				return found(i, 0)
 			}
 		case ParallelChannel:
 			ch, ok := c.drawingChannel(f, d)
@@ -365,18 +378,18 @@ func (c *Chart) hitDrawing(p PlotPoint) (int, int) {
 				continue
 			}
 			if visible(ch.a) && distance(p, ch.a) <= 7 {
-				return i, 1
+				return found(i, 1)
 			}
 			if visible(ch.b) && distance(p, ch.b) <= 7 {
-				return i, 2
+				return found(i, 2)
 			}
 			if visible(ch.third) && distance(p, ch.third) <= 7 {
-				return i, 3
+				return found(i, 3)
 			}
 			for _, edge := range [3]segment{{ch.a, ch.b}, {ch.c, ch.d}, {ch.m1, ch.m2}} {
 				if piece, ok := trimSegment(edge, f.geometry.Width, axis.Top, axis.Bottom); ok {
 					if segmentDistance(p, piece) <= 6 {
-						return i, 0
+						return found(i, 0)
 					}
 				}
 			}
@@ -387,28 +400,28 @@ func (c *Chart) hitDrawing(p PlotPoint) (int, int) {
 			}
 			if d.Kind == HorizontalRay {
 				if visible(seg.a) && distance(p, seg.a) <= 7 {
-					return i, 1
+					return found(i, 1)
 				}
 			} else if d.Kind.twoPoints() {
 				if visible(seg.a) && distance(p, seg.a) <= 7 {
-					return i, 1
+					return found(i, 1)
 				}
 				if visible(seg.b) && distance(p, seg.b) <= 7 {
-					return i, 2
+					return found(i, 2)
 				}
 			}
-			hit := false
+			hitPiece := false
 			drawingPieces(d.Kind, seg, f.geometry.Width, axis.Top, axis.Bottom, func(piece segment, _ int) {
 				if segmentDistance(p, piece) <= 6 {
-					hit = true
+					hitPiece = true
 				}
 			})
-			if hit {
-				return i, 0
+			if hitPiece {
+				return found(i, 0)
 			}
 		}
 	}
-	return -1, 0
+	return -1, 0, false, false
 }
 
 func (c *Chart) drawOverlays(d *core.Drawing, size core.Size) {

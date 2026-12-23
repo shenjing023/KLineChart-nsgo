@@ -361,3 +361,28 @@ func TestWorkstationTooltipSplitAndExport(t *testing.T) {
 		t.Fatalf("narrow window should keep sub-chart hidden, SyncGroup count = %d", got)
 	}
 }
+
+func TestWorkstationFourSkinsHoverAndThemeComparability(t *testing.T) {
+	for _, sk := range skinOrder {
+		t.Run(string(sk), func(t *testing.T) {
+			spec := lookupSkin(sk)
+			if spec.theme != lookupSkin(sk).theme || !map[chart.Theme]bool{spec.theme: true}[spec.theme] {
+				t.Fatal("skin theme lost value semantics")
+			}
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				return makeWorkstation(cx, demoBars(), demoDataID, "", hostOptions{skin: sk})
+			}, nsgotest.Size(1190, 760), nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}))
+			app.Press("id:hray")
+			app.PressAt("id:work-chart", core.Point{X: 360, Y: 180})
+			plot := app.Find("id:work-chart-plot").Drawing
+			app.HoverAt("id:work-chart", core.Point{X: 380, Y: 180})
+			hover := app.Find("id:work-chart-hover")
+			if hover == nil || hover.Drawing == nil {
+				t.Fatal("hovering a drawing did not mount the workstation hover layer")
+			}
+			if app.Find("id:work-chart-plot").Drawing != plot {
+				t.Fatal("hover re-recorded the workstation base plot")
+			}
+		})
+	}
+}

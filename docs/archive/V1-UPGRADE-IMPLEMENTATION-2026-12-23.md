@@ -108,7 +108,7 @@
 
 **工作台。** 调整 `examples/workstation/skins.go`、`examples/workstation/chrome.go`、`examples/workstation/toolbar.go`、`examples/workstation/layout.go`，扩展 `examples/workstation/skins_test.go`。以暗夜、纸墨、复盘、极客为四行，100%、125%、150% 为三列，记录十二组画面。100% 与 150% 为发布规范必验，125% 为本次补充。新增 `scripts/capture_workstation.ps1`，将实际窗口截图保存到指定目录，记录皮肤、窗口大小、倍率与提交，避免截入无关窗口。
 
-- [ ] 同一目标移动时 `plot`、`drawings` 和已挂载的 `hover` 画布保持稳定，跨目标仅更新必要图层。本地与远端光标均不重录底图，远端同步不触发本地高亮。空闲磁铁零探测。
+- [x] 同一目标移动时 `plot`、`drawings` 和已挂载的 `hover` 画布保持稳定，跨目标仅更新必要图层。本地与远端光标均不重录底图，远端同步不触发本地高亮。空闲磁铁零探测。
 - [ ] 四皮肤切换保留历史位置、回放进度和画线。复盘与极客验证分屏、信息框模式和截图。悬浮框、游标轴标签与宿主外框通过实时图层及窗口截图检查，组件导出仅核对其实际录制内容。
 
 ### 07　文档与公开 API 定稿

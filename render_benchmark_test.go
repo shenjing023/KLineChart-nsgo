@@ -239,7 +239,9 @@ func benchmarkChart(b *testing.B, setup func(*testing.B, *Chart)) (*nsgotest.App
 		if err := c.SetData(bars); err != nil {
 			b.Fatal(err)
 		}
-		setup(b, c)
+		if setup != nil {
+			setup(b, c)
+		}
 		return c.View()
 	}, nsgotest.Size(1280, 720))
 	app.Settle()
@@ -503,5 +505,46 @@ func BenchmarkFormatting(b *testing.B) {
 				benchmarkStringSink = briefVolume(tc.value)
 			}
 		})
+	}
+}
+
+var benchmarkHoverSink hoverHit
+
+// BenchmarkHoverHit measures drawing hit resolution for idle hover across
+// zero, 100 and 512 drawings, covering first, last and missed targets.
+func BenchmarkHoverHit(b *testing.B) {
+	for _, count := range []int{0, 100, 512} {
+		for _, target := range []string{"miss", "first", "last"} {
+			if count == 0 && target != "miss" {
+				continue
+			}
+			b.Run(fmt.Sprintf("%d/%s", count, target), func(b *testing.B) {
+				app, c, _ := benchmarkChart(b, nil)
+				app.Post(func() {
+					f := c.displayFrame()
+					g := f.geometry
+					farY := g.PriceTop + 8
+					targetY := g.PriceTop + 80
+					farValue := f.price.ValueAt(farY, g.PriceTop, g.PriceBottom)
+					targetValue := f.price.ValueAt(targetY, g.PriceTop, g.PriceBottom)
+					items := make([]Drawing, count)
+					for i := range items {
+						v := farValue
+						if (target == "first" && i == 0) || (target == "last" && i == count-1) {
+							v = targetValue
+						}
+						items[i] = Drawing{ID: fmt.Sprintf("hover-%d", i), Kind: HorizontalLine, Start: DataPoint{Pane: PricePane, Value: v}}
+					}
+					c.drawing.items = items
+					point := PlotPoint{X: g.Width / 2, Y: targetY}
+					benchmarkHoverSink = c.computeHover(f, point)
+					b.ReportAllocs()
+					for b.Loop() {
+						benchmarkHoverSink = c.computeHover(f, point)
+					}
+				})
+				app.Settle()
+			})
+		}
 	}
 }

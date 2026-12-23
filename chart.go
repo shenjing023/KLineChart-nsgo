@@ -123,6 +123,7 @@ type Chart struct {
 	volumeStyleFn                     VolumeStyleFunc
 	markers                           markerState
 	drawing                           drawingState
+	hover                             *core.Memo[hoverHit]
 	syncGroup                         *SyncGroup
 	syncDisposed                      bool
 	syncLatestStart, syncLatestEnd    int64
@@ -179,6 +180,7 @@ func New(cx *core.Scope, options Options) *Chart {
 		return c.normalDisplayFrame(c.bounds)
 	}, nil)
 	c.cursorFrame = core.NewMemo(cx, c.makeCursorFrame)
+	c.hover = core.NewMemo(cx, c.makeHover)
 	c.cursorBadges = core.NewSignal(cx, false)
 	c.cursorValueBadge = core.NewMemo(cx, c.makeCursorValueBadge)
 	c.cursorTimeBadge = core.NewMemo(cx, c.makeCursorTimeBadge)
@@ -492,6 +494,23 @@ func (c *Chart) View() core.Node {
 			core.View{PointerEvents: core.PointerEventsNone, Style: absolute, Children: []core.Node{
 				core.Canvas{Style: canvasSize, TestID: id + "-drawings", Draw: c.drawOverlays},
 			}},
+			core.Dynamic(func(_ *core.Scope) core.Node {
+				if c.hover.Get().kind == hoverNone {
+					return nil
+				}
+				return core.Canvas{
+					TestID: id + "-hover",
+					Style: core.Style{
+						PointerEvents: core.PointerEventsNone,
+						Position:      core.Absolute,
+						Top:           core.Pt(0),
+						Left:          core.Pt(0),
+						Width:         core.Pct(100),
+						Height:        core.Pct(100),
+					},
+					Draw: c.drawHover,
+				}
+			}),
 			c.measureLayer(id+"-measure", absolute, canvasSize),
 			c.cursorLayer(id+"-crosshair-x", cursorVertical),
 			c.cursorLayer(id+"-crosshair-y", cursorHorizontal),
