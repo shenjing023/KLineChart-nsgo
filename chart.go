@@ -3,8 +3,6 @@ package klinechart
 
 import (
 	"maps"
-	"math"
-	"strings"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -437,20 +435,9 @@ func (c *Chart) geometry(size core.Size) chartcore.Geometry {
 // View returns the native chart node. Mount it once per Chart.
 func (c *Chart) View() core.Node {
 	id := c.options.TestID
-	point := func(p core.Point) {
-		c.cursor.Set(cursor{float64(p.X), float64(p.Y), true})
-		c.broadcastCursor()
-	}
-	hide := func() {
-		c.cursor.Set(cursor{})
-		c.broadcastCursor()
-	}
-	var panLast, pinchSpace float64
-	var suppressPanPress, requestedDuringPan, requestedDuringWheel bool
-	var lastWheel time.Time
 	absolute := core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Width: core.Pct(100), Height: core.Pct(100)}
 	canvasSize := core.Style{Width: core.Pct(100), Height: core.Pct(100)}
-	return core.View{
+	v := core.View{
 		TestID: id,
 		StyleFunc: func() core.Style {
 			c.layoutRevision.Get()
@@ -464,198 +451,6 @@ func (c *Chart) View() core.Node {
 				c.invalidate()
 				c.refreshSyncCursor()
 			}
-		},
-		OnMouseMove: func(e core.MouseEvent) {
-			if e.PressedButton == core.MouseButtonNone {
-				point(e.Position)
-				c.previewOverlay(plotPoint(e.Position))
-			}
-		},
-		OnMouseLeave: func(core.MouseEvent) {
-			c.shiftHeld = false
-			c.ctrlHeld = false
-			c.clearMagnetSnap()
-			hide()
-		},
-		OnPress: func(e core.PressEvent) {
-			if !e.Keyboard && !suppressPanPress {
-				p := plotPoint(e.Position)
-				if c.pressAxis(p, time.Now()) {
-					return
-				}
-				if _, _, _, ok := c.dividerAt(c.geometry(c.bounds), p); ok {
-					c.dividerDrag = nil
-					return
-				}
-				if c.boxZoomArmed {
-					c.boxZoomDrag = nil
-					return
-				}
-				if c.pressMeasure(p) {
-					point(e.Position)
-					return
-				}
-				point(e.Position)
-				c.pressOverlay(p)
-			}
-		},
-		OnKeyDown: func(e core.KeyEvent) bool {
-			if isShiftKey(e.Key) || e.Modifiers.Shift {
-				c.shiftHeld = true
-			}
-			if isControlKey(e.Key) || e.Modifiers.Control {
-				c.ctrlHeld = true
-			}
-			if (e.Modifiers.Control || e.Modifiers.Platform) && !e.Modifiers.Alt {
-				switch strings.ToLower(e.Key) {
-				case "z":
-					if e.Modifiers.Shift {
-						return c.RedoDrawing()
-					}
-					return c.UndoDrawing()
-				case "y":
-					return c.RedoDrawing()
-				}
-			}
-			switch e.Key {
-			case "Escape", "escape":
-				if c.CancelBoxZoom() {
-					return true
-				}
-				if c.CancelMeasure() {
-					return true
-				}
-				return c.CancelDrawing()
-			case "Delete", "Backspace":
-				return c.DeleteSelectedDrawing()
-			case "ArrowLeft":
-				c.PanBars(-1)
-				return true
-			case "ArrowRight":
-				c.PanBars(1)
-				return true
-			case "Home":
-				c.ScrollToLatest()
-				return true
-			}
-			return false
-		},
-		OnKeyUp: func(e core.KeyEvent) {
-			if isShiftKey(e.Key) || !e.Modifiers.Shift {
-				c.shiftHeld = false
-			}
-			if isControlKey(e.Key) || !e.Modifiers.Control {
-				c.ctrlHeld = false
-			}
-		},
-		OnPressDown: func(e core.PressEvent) {
-			if !e.Keyboard {
-				suppressPanPress = false
-				p := plotPoint(e.Position)
-				if c.prepareAxisDrag(p) {
-					return
-				}
-				if c.prepareDividerDrag(p) {
-					return
-				}
-				if c.prepareBoxZoom(p) {
-					return
-				}
-				if c.prepareMeasureDrag(p) {
-					return
-				}
-				c.prepareDrawingDrag(p)
-			}
-		},
-		PanActivation: core.PanActivation{ActiveOffsetX: 6, ActiveOffsetY: 6},
-		OnPan: func(e core.PanEvent) {
-			c.scope.Batch(func() {
-				if e.Phase == core.GestureBegan {
-					panLast = 0
-					requestedDuringPan = false
-					// GTK can report drag-end before the click recognizer
-					// sees the same release. Only a new down re-arms press.
-					suppressPanPress = true
-					hide()
-				}
-				if c.dragAxis(e) {
-					return
-				}
-				if c.dragDivider(e) {
-					return
-				}
-				if c.dragBoxZoom(e) {
-					return
-				}
-				if c.dragMeasure(e) {
-					return
-				}
-				if c.dragDrawing(e) {
-					return
-				}
-				x := float64(e.Translation.X)
-				if e.Phase == core.GestureCancelled {
-					c.finishPan()
-					return
-				}
-				delta := (panLast - x) / c.window.Space()
-				panLast = x
-				if e.Phase == core.GestureEnded {
-					if c.window.Pan(delta) {
-						c.invalidate()
-						if c.syncGroup != nil && c.syncGroup.opts.TimeRange {
-							c.panSyncAccum = 0
-							c.broadcastTimeRange()
-						}
-					} else {
-						c.finishPan()
-					}
-				} else {
-					c.pointerPan(delta)
-				}
-				// Check deliberate older motion even when the range is already
-				// clamped at the first bar and its numerical delta is zero.
-				if delta < 0 && !requestedDuringPan {
-					requestedDuringPan = c.requestHistory(true)
-				}
-			})
-		},
-		OnPinch: func(e core.GestureEvent) {
-			if e.Phase == core.GestureBegan || pinchSpace == 0 {
-				pinchSpace = c.window.Space()
-				hide()
-			}
-			if e.Phase == core.GestureChanged && e.Value > 0 {
-				c.zoom(pinchSpace*float64(e.Value), float64(e.Position.X))
-			}
-		},
-		OnWheel: func(e core.WheelEvent) {
-			g := c.geometry(c.bounds)
-			x := float64(e.Position.X)
-			if g.Width <= 0 || x < 0 || x >= g.Width {
-				return
-			}
-			if e.Touchpad {
-				delta := float64(e.Delta.X) / g.Time.Space()
-				c.pan(delta)
-				if delta != 0 {
-					now := time.Now()
-					if now.Sub(lastWheel) > 200*time.Millisecond {
-						requestedDuringWheel = false
-					}
-					lastWheel = now
-					if delta < 0 && !requestedDuringWheel {
-						requestedDuringWheel = c.requestHistory(true)
-					}
-				}
-				return
-			}
-			if e.Delta.Y == 0 {
-				return
-			}
-			sens := c.WheelZoomSensitivity()
-			factor := math.Exp(min(2, max(-2, -float64(e.Delta.Y)*sens/240)))
-			c.zoom(c.window.Space()*factor, x)
 		},
 		Children: []core.Node{
 			core.View{PointerEvents: core.PointerEventsNone, Style: absolute, Children: []core.Node{
@@ -754,4 +549,6 @@ func (c *Chart) View() core.Node {
 			}),
 		},
 	}
+	c.bindInput(&v)
+	return v
 }

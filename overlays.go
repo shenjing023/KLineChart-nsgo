@@ -313,7 +313,7 @@ func (c *Chart) BeginDrawing(kind DrawingKind) error {
 	if !kind.valid() {
 		return ErrDrawing
 	}
-	c.beginDrawingTool(kind, "")
+	c.beginTool(toolDrawing, kind, "")
 	return nil
 }
 
@@ -323,18 +323,8 @@ func (c *Chart) BeginTextDrawing(text string) error {
 	if !validDrawingText(text) {
 		return ErrDrawing
 	}
-	c.beginDrawingTool(TextAnnotation, text)
+	c.beginTool(toolDrawing, TextAnnotation, text)
 	return nil
-}
-
-func (c *Chart) beginDrawingTool(kind DrawingKind, text string) {
-	c.CancelBoxZoom()
-	c.CancelMeasure()
-	c.cancelDrawingEdit()
-	c.drawing.selected = ""
-	c.drawing.tool = kind
-	c.drawing.pendingText = text
-	c.drawing.touch()
 }
 
 // UpdateDrawingStyle replaces the optional style of an existing drawing.
@@ -516,10 +506,10 @@ func (c *Chart) previewOverlay(p PlotPoint) {
 	if c.previewMeasure(p) {
 		return
 	}
-	s := &c.drawing
-	if s.tool == "" {
+	if c.activeTool() != toolDrawing {
 		return
 	}
+	s := &c.drawing
 	f := c.coordinateFrameFor(c.bounds)
 	next, snapped, ok := c.snapDataAt(f, p)
 	if ok && snapped && (s.start == nil || next.Pane == s.start.Pane) {
@@ -546,7 +536,7 @@ func (c *Chart) previewOverlay(p PlotPoint) {
 func (c *Chart) pressOverlay(p PlotPoint) {
 	s := &c.drawing
 	s.drag = nil
-	if s.tool != "" {
+	if c.activeTool() == toolDrawing {
 		anchor, _, ok := c.snapDataAt(c.coordinateFrameFor(c.bounds), p)
 		if !ok || (s.start != nil && s.start.Pane != anchor.Pane) {
 			return

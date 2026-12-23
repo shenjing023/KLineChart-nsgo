@@ -42,16 +42,7 @@ func (c *Chart) touchMeasure() {
 
 // BeginMeasure arms the transient price & date range ruler tool.
 func (c *Chart) BeginMeasure() {
-	c.CancelBoxZoom()
-	c.cancelDrawingEdit()
-	c.measure.historical = measureAggregate{}
-	c.measure.armed = true
-	c.measure.dragging = false
-	c.measure.pendingStart = nil
-	c.measure.start = nil
-	c.measure.end = nil
-	c.measure.active.Set(true)
-	c.touchMeasure()
+	c.beginTool(toolMeasure, "", "")
 }
 
 // CancelMeasure disarms measurement and clears any active or finalized ruler.

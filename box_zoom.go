@@ -20,12 +20,7 @@ type boxZoomDragState struct {
 
 // BeginBoxZoom arms one-shot box zoom selection on the next drag gesture.
 func (c *Chart) BeginBoxZoom() {
-	c.CancelMeasure()
-	if c.cancelDrawingEdit() {
-		c.drawing.touch()
-	}
-	c.boxZoomArmed = true
-	c.boxZoomActive.Set(true)
+	c.beginTool(toolBoxZoom, "", "")
 }
 
 // CancelBoxZoom disarms box zoom and cancels any in-progress selection box.
