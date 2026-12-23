@@ -57,3 +57,5 @@ Thumbs.db
 .idea/
 
 Microsoft/
+
+scripts/export_repo.ps1
