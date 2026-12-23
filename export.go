@@ -185,7 +185,7 @@ func (c *Chart) recordExport(d *core.Drawing, w, h int, opts ExportOptions) {
 
 	// 3. Drawings & measure ruler.
 	if !opts.HideDrawings {
-		c.paintDrawings(d, frame)
+		c.paintDrawingsWithHitCache(d, frame, false)
 		c.paintMeasure(d, frame)
 	}
 
@@ -222,8 +222,19 @@ func (c *Chart) recordExport(d *core.Drawing, w, h int, opts ExportOptions) {
 				d.Save()
 				d.SetLineWidth(1).SetStrokeColor(c.theme.Cursor).SetLineDash(4, 4)
 				line(d, cx, g.Top(), cx, g.Bottom())
-				if !f.remote && f.y >= g.Top() && f.y <= g.Bottom() {
-					line(d, 0, f.y, g.Width, f.y)
+				if !f.remote {
+					// A live Y is a point in the source pane, not the export.
+					// Convert it to a value before projecting onto the
+					// independently laid out export pane and scale.
+					srcAxis, srcScale, srcOK := c.displayFrame().axis(f.pane)
+					dstAxis, dstScale, dstOK := frame.axis(f.pane)
+					if srcOK && dstOK {
+						value := srcScale.ValueAt(f.y, srcAxis.Top, srcAxis.Bottom)
+						y := dstScale.Y(value, dstAxis.Top, dstAxis.Bottom)
+						if chartcore.Finite(value) && chartcore.Finite(y) && y >= dstAxis.Top && y <= dstAxis.Bottom {
+							line(d, 0, y, g.Width, y)
+						}
+					}
 				}
 				d.Restore()
 			}

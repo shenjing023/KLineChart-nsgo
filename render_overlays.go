@@ -446,6 +446,12 @@ func (c *Chart) drawOverlays(d *core.Drawing, size core.Size) {
 }
 
 func (c *Chart) paintDrawings(d *core.Drawing, f coordinateFrame) {
+	c.paintDrawingsWithHitCache(d, f, true)
+}
+
+// Export uses its own geometry and font metrics and must never update
+// the live chart's hit-test cache.
+func (c *Chart) paintDrawingsWithHitCache(d *core.Drawing, f coordinateFrame, updateHitCache bool) {
 	s := &c.drawing
 	drawHandle := func(axis chartcore.PaneBounds, color core.Color, p PlotPoint) {
 		if p.X >= 0 && p.X < f.geometry.Width && p.Y >= axis.Top && p.Y < axis.Bottom {
@@ -494,7 +500,7 @@ func (c *Chart) paintDrawings(d *core.Drawing, f coordinateFrame) {
 			}
 			bw := max(28.0, tw+20)
 			bh := 20.0
-			if !draft && item.ID != "" {
+			if updateHitCache && !draft && item.ID != "" {
 				if s.textBoxes == nil {
 					s.textBoxes = make(map[string]textBoxRect)
 				}
