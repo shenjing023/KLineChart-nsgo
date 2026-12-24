@@ -655,7 +655,7 @@ func (c *Chart) View() core.Node {
 						req := c.makeFrameRequest(*snap.Layout, scales, px, measurer, false)
 						c.pipeline.Execute(np, render.ScopeHover, &req)
 						if hv := c.interact.Hover(); hv.Kind == interact.HitOverlayBody || hv.Kind == interact.HitOverlayHandle {
-							c.interact.PaintHoveredOverlay(np, c.interactContext(false))
+							c.interact.PaintHoveredOverlay(np, c.interactContext(false), 0)
 						}
 					}},
 				}}

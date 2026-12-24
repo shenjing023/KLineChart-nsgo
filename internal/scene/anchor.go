@@ -46,35 +46,35 @@ func ResolveAnchor(store *data.Store, a Anchor) (idx int, exact, ok bool) {
 	if err := ValidateAnchor(a); err != nil {
 		return -1, false, false
 	}
-	if base, found := store.Index(a.Timestamp); found {
-		return base + a.OffsetBars, true, true
-	}
-	if a.OffsetBars > 0 {
+	floorIdx, found := store.FloorIndex(a.Timestamp)
+	if !found {
 		return -1, false, false
 	}
-	if a.Timestamp < store.Timestamp(0) || a.Timestamp > store.Timestamp(store.Len()-1) {
+	if store.Timestamp(floorIdx) == a.Timestamp {
+		return floorIdx + a.OffsetBars, true, true
+	}
+	if a.OffsetBars > 0 || a.Timestamp > store.Timestamp(store.Len()-1) {
 		return -1, false, false
 	}
-	if floorIdx, found := store.FloorIndex(a.Timestamp); found {
-		return floorIdx, false, true
-	}
-	return -1, false, false
+	return floorIdx, false, true
 }
 
 // NormalizeAnchor converts an ordinal bar slot (real or future whitespace) and
 // value into a canonical Anchor. Slots inside [0, store.Len()) produce OffsetBars == 0;
 // slots >= store.Len() anchor to the latest bar with positive OffsetBars.
 func NormalizeAnchor(store *data.Store, slot int, value float64) (Anchor, bool) {
-	if store == nil || store.Len() == 0 || slot < 0 || !data.Finite(value) || math.Abs(value) > data.MaxMagnitude {
+	if store == nil || store.Len() == 0 || slot < 0 {
 		return Anchor{}, false
 	}
 	n := store.Len()
+	var a Anchor
 	if slot < n {
-		return Anchor{Timestamp: store.Timestamp(slot), OffsetBars: 0, Value: value}, true
+		a = Anchor{Timestamp: store.Timestamp(slot), OffsetBars: 0, Value: value}
+	} else {
+		a = Anchor{Timestamp: store.Timestamp(n - 1), OffsetBars: slot - (n - 1), Value: value}
 	}
-	off := slot - (n - 1)
-	if off > MaxOffsetBars {
+	if err := ValidateAnchor(a); err != nil {
 		return Anchor{}, false
 	}
-	return Anchor{Timestamp: store.Timestamp(n - 1), OffsetBars: off, Value: value}, true
+	return a, true
 }

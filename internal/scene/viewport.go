@@ -344,6 +344,19 @@ func (p Projection) PickUnclamped(x float64) (int, bool) {
 	return int(math.Floor(snapIndex(p.U(x)))), true
 }
 
+// SlotAt converts plot-local logical x to a non-negative bar slot using snapIndex
+// so crosshair picking, anchor placement, and ScreenToData agree on bar boundaries.
+func (p Projection) SlotAt(x float64) (int, bool) {
+	if !data.Finite(x) || p.space <= 0 {
+		return 0, false
+	}
+	u := p.U(x)
+	if !data.Finite(u) {
+		return 0, false
+	}
+	return max(0, int(math.Floor(snapIndex(u)))), true
+}
+
 // Slice returns a projection translated for a retained pan slab.
 func (p Projection) Slice(left, width float64) Projection {
 	p.left = left

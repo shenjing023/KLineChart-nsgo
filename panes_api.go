@@ -3,7 +3,6 @@ package klinechart
 import (
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -316,11 +315,10 @@ func (c *Chart) ScreenToDataOnAxis(pt PlotPoint, axis AxisID) (DataPoint, bool) 
 	if !ok {
 		return DataPoint{}, false
 	}
-	u := snap.Layout.Time.U(pt.X - snap.Layout.PlotLeft)
-	if !data.Finite(u) {
+	slot, ok := snap.Layout.Time.SlotAt(pt.X - snap.Layout.PlotLeft)
+	if !ok {
 		return DataPoint{}, false
 	}
-	slot := max(0, int(math.Floor(u)))
 	val := scale.ValueAt(pt.Y, ax.Top, ax.Bottom)
 	a, ok := scene.NormalizeAnchor(&c.store, slot, val)
 	if !ok {

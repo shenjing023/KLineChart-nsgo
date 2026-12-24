@@ -303,3 +303,176 @@ func TestMeasureStatsUsesStoreRangeAgg(t *testing.T) {
 		t.Fatalf("unexpected MeasureStats: %+v (want vol=%v)", stats, wantVol)
 	}
 }
+
+func TestCoWUndoZOrderCrossPaneRejectRestoreUndoAndBudget(t *testing.T) {
+	store, model, _, ctx := makeInteractFixture(t, 100)
+	if err := model.AddPane(scene.PaneSpec{ID: "sub", Label: "Sub"}); err != nil {
+		t.Fatal(err)
+	}
+	ctrl := NewController(nil, nil)
+	mk := func(id string, pane scene.PaneID, val float64) Overlay {
+		return Overlay{
+			ID:     id,
+			Kind:   KindHorizontalLine,
+			Pane:   pane,
+			Axis:   scene.DefaultAxis,
+			Points: []scene.Anchor{{Timestamp: store.Timestamp(20), Value: val}},
+		}
+	}
+
+	// B1: z-order preserved when Remove(B) is followed by PrunePane("sub") and Undo().
+	_ = ctrl.Store().Add(mk("A", "sub", 10), ctrl.Registry(), ctx.HasPaneAxis)
+	_ = ctrl.Store().Add(mk("B", scene.PricePane, 100), ctrl.Registry(), ctx.HasPaneAxis)
+	_ = ctrl.Store().Add(mk("C", scene.PricePane, 105), ctrl.Registry(), ctx.HasPaneAxis)
+	ctrl.Store().Remove("B")
+	ctrl.Store().PrunePane("sub")
+	if !ctrl.Store().Undo() {
+		t.Fatal("expected Undo to restore B")
+	}
+	items := ctrl.Store().Items()
+	if len(items) != 2 || items[0].ID != "B" || items[1].ID != "C" {
+		t.Fatalf("z-order inverted after PrunePane+Undo: got %+v, want [B, C]", items)
+	}
+
+	// B2 / Decision 3: Update rejects migrating Pane or Axis.
+	moved := items[0]
+	moved.Pane = "sub"
+	if err := ctrl.Store().Update(moved, ctrl.Registry(), ctx.HasPaneAxis); err != ErrOverlay {
+		t.Fatalf("cross-pane Update err = %v, want ErrOverlay", err)
+	}
+
+	// Decision 2: RestoreOverlays is undoable; mid-drag restore rolls back drag first.
+	doc := OverlayDocument{
+		Version:  OverlayDocumentVersion,
+		Overlays: []Overlay{mk("R1", scene.PricePane, 111)},
+	}
+	// Simulate an active drag on B before RestoreOverlays.
+	ctrl.gesture = GestureOverlayDrag
+	ctrl.drag = dragSession{startOv: items[0], overlayMoved: true}
+	preview := items[0].Clone()
+	preview.Points[0].Value = 999
+	ctrl.Store().PreviewReplace(preview)
+	if _, err := ctrl.RestoreOverlays(doc, "", ctx.HasPaneAxis); err != nil {
+		t.Fatalf("RestoreOverlays failed: %v", err)
+	}
+	if !ctrl.Store().CanUndo() || ctrl.Store().Len() != 1 {
+		t.Fatalf("RestoreOverlays should push 1 undo step: len=%d canUndo=%v", ctrl.Store().Len(), ctrl.Store().CanUndo())
+	}
+	if !ctrl.Store().Undo() {
+		t.Fatal("Undo after RestoreOverlays failed")
+	}
+	gotB, ok := ctrl.Store().Get("B")
+	if !ok || gotB.Points[0].Value != 100 {
+		t.Fatalf("Undo after mid-drag RestoreOverlays leaked preview value: got %+v, want 100", gotB)
+	}
+
+	// Empty-over-empty Restore is an idempotent no-op.
+	emptyCtrl := NewController(nil, nil)
+	if _, err := emptyCtrl.RestoreOverlays(OverlayDocument{Version: OverlayDocumentVersion, Overlays: []Overlay{}}, "", ctx.HasPaneAxis); err != nil {
+		t.Fatal(err)
+	}
+	if emptyCtrl.Store().CanUndo() {
+		t.Fatal("empty-over-empty RestoreOverlays should not push undo step")
+	}
+
+	// 4 MiB byte budget evicts oldest history steps when repeated large restores exceed MaxUndoBytes.
+	bigProps := json.RawMessage(`"` + string(make([]byte, 12*1024)) + `"`)
+	for i := 1; i < len(bigProps)-1; i++ {
+		bigProps[i] = 'a'
+	}
+	budgetCtrl := NewController(nil, nil)
+	for step := range 20 {
+		ovs := make([]Overlay, 40)
+		for j := range ovs {
+			ov := mk(string(rune('A'+j/26))+string(rune('a'+j%26)), scene.PricePane, float64(100+step))
+			p := append(json.RawMessage(nil), bigProps...)
+			p[1] = byte('a' + (step % 26))
+			ov.Props = p
+			ovs[j] = ov
+		}
+		if _, err := budgetCtrl.RestoreOverlays(OverlayDocument{Version: OverlayDocumentVersion, Overlays: ovs}, "", ctx.HasPaneAxis); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := budgetCtrl.Store().retainedHistoryBytes(); got > MaxUndoBytes {
+		t.Fatalf("retainedHistoryBytes = %d exceeds MaxUndoBytes (%d)", got, MaxUndoBytes)
+	}
+	if !budgetCtrl.Store().CanUndo() {
+		t.Fatal("budget eviction must retain at least 1 undo step")
+	}
+}
+
+func TestInteractFixesPinZeroAxisDragCursorSilenceAndZeroSnap(t *testing.T) {
+	store, model, vp, _ := makeInteractFixture(t, 100)
+	if err := model.AddPane(scene.PaneSpec{ID: "pin", Label: "PinZero"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := model.AddAxis("pin", scene.AxisSpec{ID: "left", Side: scene.AxisLeft, Mode: scene.ScaleLinear, PinZero: true}); err != nil {
+		t.Fatal(err)
+	}
+	layout := model.Layout(1000, 600, vp)
+	scales := model.ComputeScales(store, nil, layout, layout.Time.Visible())
+	scales[scene.AxisKey{Pane: "pin", Axis: "left"}] = scene.PriceScale{Low: 0, High: 50, Mode: scene.ScaleLinear}
+	ctx := FrameContext{
+		Layout:      layout,
+		Scales:      scales,
+		Primary:     store,
+		Pixel:       gfx.NewPixelAlign(1, 0),
+		Precision:   2,
+		HasPaneAxis: model.HasPaneAxis,
+	}
+	ctrl := NewController(nil, nil)
+
+	// B5: Moving outside plot while cursor is already hidden must not emit DirtyCursor.
+	resOut := ctrl.OnMouseMove(ctx, gfx.Point{X: -5, Y: -5}, false, Modifiers{})
+	if resOut.CursorHidden || resOut.Dirty.Has(gfx.DirtyCursor) {
+		t.Fatalf("already-hidden cursor emitted redundant DirtyCursor: %+v", resOut)
+	}
+
+	// B4: Axis drag on custom PinZero axis keeps Low pinned at 0.
+	pinPane, ok := layout.PaneByID("pin")
+	if !ok {
+		t.Fatal("missing pin pane")
+	}
+	midY := (pinPane.Top + pinPane.Bottom) / 2
+	ctrl.OnMouseDown(ctx, gfx.Point{X: 10, Y: midY}, Modifiers{})
+	resDrag := ctrl.OnMouseMove(ctx, gfx.Point{X: 10, Y: midY + 40}, true, Modifiers{})
+	if resDrag.SetManualScale == nil || resDrag.SetManualScale.Bounds.Low != 0 {
+		t.Fatalf("PinZero axis drag did not keep Low==0: %+v", resDrag.SetManualScale)
+	}
+
+	// B3: defaultApplyDrag accepts valid zero-timestamp, zero-value snap.
+	zeroStore := &data.Store{}
+	_ = zeroStore.Replace([]data.Bar{
+		{Timestamp: -60_000, Open: 0, High: 1, Low: 0, Close: 0, Volume: 10},
+		{Timestamp: 0, Open: 0, High: 1, Low: 0, Close: 0, Volume: 10},
+	})
+	var zvp scene.Viewport
+	zvp.Reset(2)
+	zm := scene.DefaultStockPreset(2)
+	zl := zm.Layout(600, 400, zvp)
+	zsc := zm.ComputeScales(zeroStore, nil, zl, zl.Time.Visible())
+	zp, _ := zl.PaneByID(scene.PricePane)
+	frame := OverlayFrame{
+		Layout:  zl,
+		Pane:    zp,
+		Axis:    zp.Axes[0],
+		Scale:   zsc[scene.AxisKey{Pane: scene.PricePane, Axis: scene.DefaultAxis}],
+		Primary: zeroStore,
+		Pixel:   gfx.NewPixelAlign(1, 0),
+		Magnet:  MagnetStrong,
+	}
+	ov := Overlay{
+		ID:     "z1",
+		Kind:   KindHorizontalLine,
+		Pane:   scene.PricePane,
+		Axis:   scene.DefaultAxis,
+		Points: []scene.Anchor{{Timestamp: -60_000, Value: 1}},
+	}
+	targetX := zl.PlotLeft + zl.Time.Center(1)
+	targetY := frame.Scale.Y(0, frame.Axis.Top, frame.Axis.Bottom)
+	updated, snap := (defaultDrag{}).ApplyDrag(ov, frame, 0, ov, gfx.Point{X: targetX, Y: targetY}, gfx.Point{X: targetX, Y: targetY})
+	if !snap.Valid || updated.Points[0].Timestamp != 0 || updated.Points[0].Value != 0 {
+		t.Fatalf("zero timestamp/value drag failed: snap=%+v updated=%+v", snap, updated.Points[0])
+	}
+}

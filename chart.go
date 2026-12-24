@@ -263,20 +263,7 @@ func (c *Chart) commitInput() render.CommitInput {
 }
 
 func (c *Chart) hasPaneAxis(pane scene.PaneID, axis scene.AxisID) bool {
-	if axis == "" {
-		axis = scene.DefaultAxis
-	}
-	for _, p := range c.scene.Panes() {
-		if p.ID != pane {
-			continue
-		}
-		for _, a := range p.Axes {
-			if a.ID == axis {
-				return true
-			}
-		}
-	}
-	return false
+	return c.scene.HasPaneAxis(pane, axis)
 }
 
 // commit applies mask to FrameState and fans out revisions across the 6 canvas signals

@@ -135,7 +135,7 @@ func (f OverlayFrame) ShiftAnchor(a Anchor, deltaBars int, deltaValue float64) A
 
 // SnapPoint optionally snaps pt to the nearest OHLC price according to active magnet mode.
 func (f OverlayFrame) SnapPoint(pt PlotPoint) SnapResult {
-	s := f.inner.SnapPoint(gfx.Point{X: pt.X, Y: pt.Y}, false)
+	s := f.inner.SnapPoint(gfx.Point{X: pt.X, Y: pt.Y})
 	return SnapResult{
 		Snapped: s.Snapped,
 		Anchor:  fromInternalAnchor(s.Anchor),
@@ -412,12 +412,11 @@ func (c *Chart) RestoreOverlays(doc OverlayDocument) error {
 		Interval: doc.Interval,
 		Overlays: intOvs,
 	}
-	if err := c.interact.Store().Restore(intDoc, c.series.Symbol, c.interact.Registry(), c.hasPaneAxis); err != nil {
+	res, err := c.interact.RestoreOverlays(intDoc, c.series.Symbol, c.hasPaneAxis)
+	if err != nil {
 		return err
 	}
-	res := c.interact.OnRestoreOverlays()
-	bump(c.overlayMetaRev)
-	c.commit(gfx.DirtyDrawings | res.Dirty)
+	c.reconcile(gfx.DirtyDrawings|res.Dirty, reconcileOverlayMeta)
 	return nil
 }
 

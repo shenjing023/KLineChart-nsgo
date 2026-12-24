@@ -1,12 +1,14 @@
 // Package interact implements the orthogonal interaction HSM, unified HitTest,
-// open OverlaySpec plugin registry, 10 built-in drawings, incremental Command
+// open OverlaySpec plugin registry, 10 built-in drawings, CoW immutable snapshot
 // undo stack, and Version 2 OverlayDocument codec using only the Go stdlib.
 package interact
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"math"
+	"slices"
 	"sort"
 
 	"github.com/shenjing023/KLineChart-nsgo/internal/data"
@@ -21,12 +23,14 @@ const (
 	MaxOverlayPropsBytes = 16 * 1024
 	// MaxOverlays caps persistent overlays per chart to keep hit-testing and rendering bounded.
 	MaxOverlays = 512
-	// MaxUndoDepth caps the incremental Command stack depth.
+	// MaxUndoDepth caps the snapshot undo stack depth.
 	MaxUndoDepth = 200
+	// MaxUndoBytes caps retained heap bytes across unique historical overlays in undo/redo stacks.
+	MaxUndoBytes = 4 * 1024 * 1024
 )
 
 var (
-	// ErrOverlay reports invalid overlay definitions, duplicate IDs, or unknown kinds.
+	// ErrOverlay reports invalid overlay definitions, duplicate IDs, cross-pane updates, or unknown kinds.
 	ErrOverlay = errors.New("invalid overlay operation")
 	// ErrInvalidDocument reports an unsupported document version, cross-symbol mismatch, or malformed payload.
 	ErrInvalidDocument = errors.New("invalid overlay document")
@@ -184,11 +188,10 @@ func (f OverlayFrame) ScreenToAnchor(pt gfx.Point) (scene.Anchor, bool) {
 		return scene.Anchor{}, false
 	}
 	localX := pt.X - (f.Layout.PlotLeft - f.OffsetX)
-	u := f.Layout.Time.U(localX)
-	if !data.Finite(u) {
+	slot, ok := f.Layout.Time.SlotAt(localX)
+	if !ok {
 		return scene.Anchor{}, false
 	}
-	slot := max(0, int(math.Floor(u)))
 	val := f.Scale.ValueAt(pt.Y, f.Axis.Top, f.Axis.Bottom)
 	if !data.Finite(val) {
 		return scene.Anchor{}, false
@@ -221,17 +224,13 @@ func (f OverlayFrame) ShiftAnchor(a scene.Anchor, deltaBars int, deltaVal float6
 }
 
 // SnapPoint optionally snaps pt to the nearest OHLC price on the underlying bar
-// according to f.Magnet (or strong override).
-func (f OverlayFrame) SnapPoint(pt gfx.Point, forceStrong bool) SnapResult {
-	mode := f.Magnet
-	if forceStrong && mode == MagnetOff {
-		mode = MagnetWeak
-	}
+// according to f.Magnet.
+func (f OverlayFrame) SnapPoint(pt gfx.Point) SnapResult {
 	a, ok := f.ScreenToAnchor(pt)
 	if !ok {
 		return SnapResult{}
 	}
-	if mode == MagnetOff || f.Pane.ID != scene.PricePane || a.OffsetBars > 0 || f.Primary == nil {
+	if f.Magnet == MagnetOff || f.Pane.ID != scene.PricePane || a.OffsetBars > 0 || f.Primary == nil {
 		return SnapResult{Valid: true, Snapped: false, Anchor: a, Screen: pt}
 	}
 	idx, ok := f.Primary.Index(a.Timestamp)
@@ -253,7 +252,7 @@ func (f OverlayFrame) SnapPoint(pt gfx.Point, forceStrong bool) SnapResult {
 		}
 	}
 	const weakRadius = 16.0
-	if mode == MagnetStrong || bestDist <= weakRadius {
+	if f.Magnet == MagnetStrong || bestDist <= weakRadius {
 		a.Value = bestVal
 		sx := f.Layout.PlotLeft - f.OffsetX + f.Layout.Time.Center(idx)
 		return SnapResult{Valid: true, Snapped: true, Anchor: a, Screen: gfx.Point{X: sx, Y: bestY}}
@@ -326,179 +325,66 @@ type OverlayDocument struct {
 	Overlays []Overlay `json:"overlays"`
 }
 
-// Command represents one reversible O(1) mutation on OverlayStore.
-type Command interface {
-	apply(s *OverlayStore)
-	undo(s *OverlayStore)
-	prunePane(pane scene.PaneID) (Command, bool)
-	pruneAxis(pane scene.PaneID, axis scene.AxisID) (Command, bool)
-}
-
-type addOverlayCmd struct {
-	item Overlay
-}
-
-func (c addOverlayCmd) apply(s *OverlayStore) {
-	s.items = append(s.items, c.item.Clone())
-}
-
-func (c addOverlayCmd) undo(s *OverlayStore) {
-	s.removeByIDRaw(c.item.ID)
-}
-
-func (c addOverlayCmd) prunePane(pane scene.PaneID) (Command, bool) {
-	if c.item.Pane == pane {
-		return nil, false
-	}
-	return c, true
-}
-
-func (c addOverlayCmd) pruneAxis(pane scene.PaneID, axis scene.AxisID) (Command, bool) {
-	if c.item.Pane == pane && c.item.Axis == axis {
-		return nil, false
-	}
-	return c, true
-}
-
-type deleteOverlayCmd struct {
-	item  Overlay
-	index int
-}
-
-func (c deleteOverlayCmd) apply(s *OverlayStore) {
-	s.removeByIDRaw(c.item.ID)
-}
-
-func (c deleteOverlayCmd) undo(s *OverlayStore) {
-	idx := max(0, min(len(s.items), c.index))
-	s.items = append(s.items, Overlay{})
-	copy(s.items[idx+1:], s.items[idx:])
-	s.items[idx] = c.item.Clone()
-}
-
-func (c deleteOverlayCmd) prunePane(pane scene.PaneID) (Command, bool) {
-	if c.item.Pane == pane {
-		return nil, false
-	}
-	return c, true
-}
-
-func (c deleteOverlayCmd) pruneAxis(pane scene.PaneID, axis scene.AxisID) (Command, bool) {
-	if c.item.Pane == pane && c.item.Axis == axis {
-		return nil, false
-	}
-	return c, true
-}
-
-type updateOverlayCmd struct {
-	before Overlay
-	after  Overlay
-}
-
-func (c updateOverlayCmd) apply(s *OverlayStore) {
-	s.replaceByIDRaw(c.after.Clone())
-}
-
-func (c updateOverlayCmd) undo(s *OverlayStore) {
-	s.replaceByIDRaw(c.before.Clone())
-}
-
-func (c updateOverlayCmd) prunePane(pane scene.PaneID) (Command, bool) {
-	if c.before.Pane == pane || c.after.Pane == pane {
-		return nil, false
-	}
-	return c, true
-}
-
-func (c updateOverlayCmd) pruneAxis(pane scene.PaneID, axis scene.AxisID) (Command, bool) {
-	if (c.before.Pane == pane && c.before.Axis == axis) || (c.after.Pane == pane && c.after.Axis == axis) {
-		return nil, false
-	}
-	return c, true
-}
-
-type batchCmd struct {
-	cmds []Command
-}
-
-func (c batchCmd) apply(s *OverlayStore) {
-	for _, sub := range c.cmds {
-		sub.apply(s)
-	}
-}
-
-func (c batchCmd) undo(s *OverlayStore) {
-	for i := len(c.cmds) - 1; i >= 0; i-- {
-		c.cmds[i].undo(s)
-	}
-}
-
-func (c batchCmd) prunePane(pane scene.PaneID) (Command, bool) {
-	kept := make([]Command, 0, len(c.cmds))
-	for _, sub := range c.cmds {
-		if k, ok := sub.prunePane(pane); ok {
-			kept = append(kept, k)
-		}
-	}
-	if len(kept) == 0 {
-		return nil, false
-	}
-	return batchCmd{cmds: kept}, true
-}
-
-func (c batchCmd) pruneAxis(pane scene.PaneID, axis scene.AxisID) (Command, bool) {
-	kept := make([]Command, 0, len(c.cmds))
-	for _, sub := range c.cmds {
-		if k, ok := sub.pruneAxis(pane, axis); ok {
-			kept = append(kept, k)
-		}
-	}
-	if len(kept) == 0 {
-		return nil, false
-	}
-	return batchCmd{cmds: kept}, true
-}
-
-// OverlayStore owns persistent overlays and an incremental O(1) Command undo/redo stack.
+// OverlayStore owns persistent overlays and a CoW immutable []*Overlay snapshot
+// undo/redo stack bounded by MaxUndoDepth and MaxUndoBytes.
 type OverlayStore struct {
-	items     []Overlay
-	undoStack []Command
-	redoStack []Command
+	items     []*Overlay
+	undoStack [][]*Overlay
+	redoStack [][]*Overlay
 }
 
 func (s *OverlayStore) indexByID(id string) int {
-	for i := range s.items {
-		if s.items[i].ID == id {
+	for i, ov := range s.items {
+		if ov.ID == id {
 			return i
 		}
 	}
 	return -1
 }
 
-func (s *OverlayStore) removeByIDRaw(id string) bool {
-	idx := s.indexByID(id)
-	if idx < 0 {
-		return false
+func overlayApproxBytes(o *Overlay) int {
+	if o == nil {
+		return 0
 	}
-	s.items = append(s.items[:idx], s.items[idx+1:]...)
-	return true
+	return 200 + len(o.Points)*24 + len(o.Props) + len(o.Text) + len(o.ID) + len(o.Kind)
 }
 
-func (s *OverlayStore) replaceByIDRaw(ov Overlay) bool {
-	idx := s.indexByID(ov.ID)
-	if idx < 0 {
-		return false
+func (s *OverlayStore) retainedHistoryBytes() int {
+	live := make(map[*Overlay]struct{}, len(s.items))
+	for _, ov := range s.items {
+		live[ov] = struct{}{}
 	}
-	s.items[idx] = ov
-	return true
+	seen := make(map[*Overlay]struct{})
+	total := 0
+	countStack := func(stack [][]*Overlay) {
+		for _, snap := range stack {
+			total += len(snap) * 8
+			for _, ov := range snap {
+				if _, isLive := live[ov]; isLive {
+					continue
+				}
+				if _, dup := seen[ov]; dup {
+					continue
+				}
+				seen[ov] = struct{}{}
+				total += overlayApproxBytes(ov)
+			}
+		}
+	}
+	countStack(s.undoStack)
+	countStack(s.redoStack)
+	return total
 }
 
-func (s *OverlayStore) pushCmd(cmd Command) {
-	s.undoStack = append(s.undoStack, cmd)
+func (s *OverlayStore) pushSnapshot(prev []*Overlay) {
+	s.undoStack = append(s.undoStack, prev)
+	s.redoStack = s.redoStack[:0]
 	if len(s.undoStack) > MaxUndoDepth {
 		s.undoStack = s.undoStack[len(s.undoStack)-MaxUndoDepth:]
 	}
-	s.redoStack = s.redoStack[:0]
+	for len(s.undoStack) > 1 && s.retainedHistoryBytes() > MaxUndoBytes {
+		s.undoStack = s.undoStack[1:]
+	}
 }
 
 // ValidateOverlay checks kind, points count, anchor ranges, props syntax/size, and pane/axis existence.
@@ -536,7 +422,7 @@ func ValidateOverlay(ov Overlay, reg *Registry, hasPaneAxis func(scene.PaneID, s
 	return ov.Clone(), nil
 }
 
-// Add validates and appends ov, pushing an O(1) AddOverlayCmd onto the undo stack.
+// Add validates and appends ov, recording the prior immutable snapshot on the undo stack.
 func (s *OverlayStore) Add(ov Overlay, reg *Registry, hasPaneAxis func(scene.PaneID, scene.AxisID) bool) error {
 	if len(s.items) >= MaxOverlays {
 		return ErrOverlay
@@ -548,13 +434,16 @@ func (s *OverlayStore) Add(ov Overlay, reg *Registry, hasPaneAxis func(scene.Pan
 	if s.indexByID(clean.ID) >= 0 {
 		return ErrOverlay
 	}
-	cmd := addOverlayCmd{item: clean}
-	cmd.apply(s)
-	s.pushCmd(cmd)
+	old := s.items
+	next := make([]*Overlay, len(old)+1)
+	copy(next, old)
+	next[len(old)] = &clean
+	s.items = next
+	s.pushSnapshot(old)
 	return nil
 }
 
-// Update validates and replaces an existing overlay by ID, pushing an UpdateOverlayCmd.
+// Update validates and replaces an existing overlay by ID. Rejects changing Pane or Axis.
 func (s *OverlayStore) Update(ov Overlay, reg *Registry, hasPaneAxis func(scene.PaneID, scene.AxisID) bool) error {
 	idx := s.indexByID(ov.ID)
 	if idx < 0 {
@@ -564,48 +453,80 @@ func (s *OverlayStore) Update(ov Overlay, reg *Registry, hasPaneAxis func(scene.
 	if err != nil {
 		return err
 	}
-	cmd := updateOverlayCmd{before: s.items[idx].Clone(), after: clean}
-	cmd.apply(s)
-	s.pushCmd(cmd)
+	existing := s.items[idx]
+	if existing.Pane != clean.Pane || existing.Axis != clean.Axis {
+		return ErrOverlay
+	}
+	// Share unchanged Props backing slice across CoW snapshots to keep retained heap bounded.
+	if len(existing.Props) > 0 && bytes.Equal(existing.Props, clean.Props) {
+		clean.Props = existing.Props
+	}
+	old := s.items
+	next := slices.Clone(old)
+	next[idx] = &clean
+	s.items = next
+	s.pushSnapshot(old)
 	return nil
 }
 
-// CommitDrag records an already-applied drag from before to after on the undo stack.
+// CommitDrag records a drag from before to after as one undo step without preserving preview frames.
 func (s *OverlayStore) CommitDrag(before, after Overlay) {
-	if s.replaceByIDRaw(after.Clone()) {
-		s.pushCmd(updateOverlayCmd{before: before.Clone(), after: after.Clone()})
+	idx := s.indexByID(after.ID)
+	if idx < 0 {
+		return
 	}
+	beforeCopy := before.Clone()
+	afterCopy := after.Clone()
+	if len(beforeCopy.Props) > 0 && bytes.Equal(beforeCopy.Props, afterCopy.Props) {
+		afterCopy.Props = beforeCopy.Props
+	}
+	prev := slices.Clone(s.items)
+	prev[idx] = &beforeCopy
+	next := slices.Clone(s.items)
+	next[idx] = &afterCopy
+	s.items = next
+	s.pushSnapshot(prev)
 }
 
-// PreviewReplace updates an overlay in-place during an active drag without touching undo history.
+// PreviewReplace replaces an overlay during an active drag without touching undo history
+// or mutating any existing *Overlay referenced by historical snapshots.
 func (s *OverlayStore) PreviewReplace(ov Overlay) {
-	s.replaceByIDRaw(ov.Clone())
+	idx := s.indexByID(ov.ID)
+	if idx < 0 {
+		return
+	}
+	cp := ov.Clone()
+	if cur := s.items[idx]; len(cur.Props) > 0 && bytes.Equal(cur.Props, cp.Props) {
+		cp.Props = cur.Props
+	}
+	next := slices.Clone(s.items)
+	next[idx] = &cp
+	s.items = next
 }
 
-// Remove deletes overlay id and pushes a DeleteOverlayCmd.
+// Remove deletes overlay id and pushes the prior snapshot onto the undo stack.
 func (s *OverlayStore) Remove(id string) bool {
 	idx := s.indexByID(id)
 	if idx < 0 {
 		return false
 	}
-	cmd := deleteOverlayCmd{item: s.items[idx].Clone(), index: idx}
-	cmd.apply(s)
-	s.pushCmd(cmd)
+	old := s.items
+	next := make([]*Overlay, 0, len(old)-1)
+	next = append(next, old[:idx]...)
+	next = append(next, old[idx+1:]...)
+	s.items = next
+	s.pushSnapshot(old)
 	return true
 }
 
-// Clear removes all overlays and pushes one BatchCmd when non-empty.
+// Clear removes all overlays and pushes one undo snapshot when non-empty.
 func (s *OverlayStore) Clear() bool {
 	if len(s.items) == 0 {
 		return false
 	}
-	cmds := make([]Command, len(s.items))
-	for i := len(s.items) - 1; i >= 0; i-- {
-		cmds[len(s.items)-1-i] = deleteOverlayCmd{item: s.items[i].Clone(), index: i}
-	}
-	bc := batchCmd{cmds: cmds}
-	bc.apply(s)
-	s.pushCmd(bc)
+	old := s.items
+	s.items = nil
+	s.pushSnapshot(old)
 	return true
 }
 
@@ -616,27 +537,27 @@ func (s *OverlayStore) Reset() {
 	s.redoStack = nil
 }
 
-// Undo reverses the most recent Command.
+// Undo swaps to the previous immutable snapshot in O(1).
 func (s *OverlayStore) Undo() bool {
 	if len(s.undoStack) == 0 {
 		return false
 	}
-	cmd := s.undoStack[len(s.undoStack)-1]
+	prev := s.undoStack[len(s.undoStack)-1]
 	s.undoStack = s.undoStack[:len(s.undoStack)-1]
-	cmd.undo(s)
-	s.redoStack = append(s.redoStack, cmd)
+	s.redoStack = append(s.redoStack, s.items)
+	s.items = prev
 	return true
 }
 
-// Redo reapplies the most recently undone Command.
+// Redo swaps to the next immutable snapshot in O(1).
 func (s *OverlayStore) Redo() bool {
 	if len(s.redoStack) == 0 {
 		return false
 	}
-	cmd := s.redoStack[len(s.redoStack)-1]
+	next := s.redoStack[len(s.redoStack)-1]
 	s.redoStack = s.redoStack[:len(s.redoStack)-1]
-	cmd.apply(s)
-	s.undoStack = append(s.undoStack, cmd)
+	s.undoStack = append(s.undoStack, s.items)
+	s.items = next
 	return true
 }
 
@@ -646,53 +567,86 @@ func (s *OverlayStore) CanUndo() bool { return len(s.undoStack) > 0 }
 // CanRedo reports whether Redo has an available entry.
 func (s *OverlayStore) CanRedo() bool { return len(s.redoStack) > 0 }
 
-// PrunePane removes all overlays on pane and prunes undo/redo commands referencing pane
-// while preserving unrelated sub-commands inside batchCmd.
+// PrunePane removes all overlays on pane from live state and all undo/redo snapshots,
+// collapsing adjacent identical snapshots so Undo/Redo never no-ops or corrupts z-order.
 func (s *OverlayStore) PrunePane(pane scene.PaneID) bool {
-	changed := false
-	kept := s.items[:0]
-	for _, ov := range s.items {
-		if ov.Pane == pane {
-			changed = true
-			continue
-		}
-		kept = append(kept, ov)
-	}
-	s.items = kept
-	s.undoStack = pruneCmds(s.undoStack, func(c Command) (Command, bool) { return c.prunePane(pane) })
-	s.redoStack = pruneCmds(s.redoStack, func(c Command) (Command, bool) { return c.prunePane(pane) })
-	return changed
+	return s.prune(func(ov *Overlay) bool { return ov.Pane == pane })
 }
 
-// PruneAxis removes all overlays on (pane, axis) and prunes matching undo/redo commands
-// while preserving unrelated sub-commands inside batchCmd.
+// PruneAxis removes all overlays on (pane, axis) from live state and all undo/redo snapshots.
 func (s *OverlayStore) PruneAxis(pane scene.PaneID, axis scene.AxisID) bool {
+	if axis == "" {
+		axis = scene.DefaultAxis
+	}
+	return s.prune(func(ov *Overlay) bool {
+		ovAx := ov.Axis
+		if ovAx == "" {
+			ovAx = scene.DefaultAxis
+		}
+		return ov.Pane == pane && ovAx == axis
+	})
+}
+
+func (s *OverlayStore) prune(drop func(*Overlay) bool) bool {
+	nextItems, liveChanged := filterOverlaySlice(s.items, drop)
+	if liveChanged {
+		s.items = nextItems
+	}
+	nextUndo, undoChanged := pruneSnapshotStack(s.undoStack, drop, s.items)
+	nextRedo, redoChanged := pruneSnapshotStack(s.redoStack, drop, s.items)
+	s.undoStack = nextUndo
+	s.redoStack = nextRedo
+	return liveChanged || undoChanged || redoChanged
+}
+
+func filterOverlaySlice(in []*Overlay, drop func(*Overlay) bool) ([]*Overlay, bool) {
+	if len(in) == 0 {
+		return nil, false
+	}
 	changed := false
-	kept := s.items[:0]
-	for _, ov := range s.items {
-		if ov.Pane == pane && ov.Axis == axis {
+	for _, ov := range in {
+		if drop(ov) {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return in, false
+	}
+	out := make([]*Overlay, 0, len(in))
+	for _, ov := range in {
+		if !drop(ov) {
+			out = append(out, ov)
+		}
+	}
+	if len(out) == 0 {
+		return nil, true
+	}
+	return out, true
+}
+
+func pruneSnapshotStack(stack [][]*Overlay, drop func(*Overlay) bool, current []*Overlay) ([][]*Overlay, bool) {
+	if len(stack) == 0 {
+		return stack, false
+	}
+	changed := false
+	out := make([][]*Overlay, 0, len(stack))
+	for _, snap := range stack {
+		filtered, c := filterOverlaySlice(snap, drop)
+		if c {
+			changed = true
+		}
+		if len(out) > 0 && slices.Equal(out[len(out)-1], filtered) {
 			changed = true
 			continue
 		}
-		kept = append(kept, ov)
+		out = append(out, filtered)
 	}
-	s.items = kept
-	s.undoStack = pruneCmds(s.undoStack, func(c Command) (Command, bool) { return c.pruneAxis(pane, axis) })
-	s.redoStack = pruneCmds(s.redoStack, func(c Command) (Command, bool) { return c.pruneAxis(pane, axis) })
-	return changed
-}
-
-func pruneCmds(in []Command, fn func(Command) (Command, bool)) []Command {
-	if len(in) == 0 {
-		return in
+	for len(out) > 0 && slices.Equal(out[len(out)-1], current) {
+		out = out[:len(out)-1]
+		changed = true
 	}
-	out := in[:0]
-	for _, c := range in {
-		if kept, ok := fn(c); ok {
-			out = append(out, kept)
-		}
-	}
-	return out
+	return out, changed
 }
 
 // Items returns deep copies of all stored overlays.
@@ -726,38 +680,58 @@ func (s *OverlayStore) Snapshot(symbol, interval string) OverlayDocument {
 	}
 }
 
-// Restore atomically validates doc (strictly requiring Version: 2) and replaces stored overlays.
-// Any validation error leaves existing overlays and undo history completely untouched.
+func (s *OverlayStore) validateRestore(
+	doc OverlayDocument,
+	expectedSymbol string,
+	reg *Registry,
+	hasPaneAxis func(scene.PaneID, scene.AxisID) bool,
+) ([]*Overlay, error) {
+	if doc.Version != OverlayDocumentVersion || doc.Overlays == nil {
+		return nil, ErrInvalidDocument
+	}
+	if expectedSymbol != "" && doc.Symbol != "" && doc.Symbol != expectedSymbol {
+		return nil, ErrInvalidDocument
+	}
+	if len(doc.Overlays) > MaxOverlays {
+		return nil, ErrInvalidDocument
+	}
+	validated := make([]*Overlay, 0, len(doc.Overlays))
+	seen := make(map[string]struct{}, len(doc.Overlays))
+	for _, raw := range doc.Overlays {
+		clean, err := ValidateOverlay(raw, reg, hasPaneAxis)
+		if err != nil {
+			return nil, ErrInvalidDocument
+		}
+		if _, dup := seen[clean.ID]; dup {
+			return nil, ErrInvalidDocument
+		}
+		seen[clean.ID] = struct{}{}
+		validated = append(validated, &clean)
+	}
+	return validated, nil
+}
+
+func (s *OverlayStore) commitRestore(validated []*Overlay) {
+	if len(s.items) == 0 && len(validated) == 0 {
+		return
+	}
+	old := s.items
+	s.items = validated
+	s.pushSnapshot(old)
+}
+
+// Restore atomically validates doc (strictly requiring Version: 2) and replaces stored overlays,
+// recording the replacement as one undoable step (empty-over-empty is an idempotent no-op).
 func (s *OverlayStore) Restore(
 	doc OverlayDocument,
 	expectedSymbol string,
 	reg *Registry,
 	hasPaneAxis func(scene.PaneID, scene.AxisID) bool,
 ) error {
-	if doc.Version != OverlayDocumentVersion || doc.Overlays == nil {
-		return ErrInvalidDocument
+	validated, err := s.validateRestore(doc, expectedSymbol, reg, hasPaneAxis)
+	if err != nil {
+		return err
 	}
-	if expectedSymbol != "" && doc.Symbol != "" && doc.Symbol != expectedSymbol {
-		return ErrInvalidDocument
-	}
-	if len(doc.Overlays) > MaxOverlays {
-		return ErrInvalidDocument
-	}
-	validated := make([]Overlay, 0, len(doc.Overlays))
-	seen := make(map[string]struct{}, len(doc.Overlays))
-	for _, raw := range doc.Overlays {
-		clean, err := ValidateOverlay(raw, reg, hasPaneAxis)
-		if err != nil {
-			return ErrInvalidDocument
-		}
-		if _, dup := seen[clean.ID]; dup {
-			return ErrInvalidDocument
-		}
-		seen[clean.ID] = struct{}{}
-		validated = append(validated, clean)
-	}
-	s.items = validated
-	s.undoStack = nil
-	s.redoStack = nil
+	s.commitRestore(validated)
 	return nil
 }

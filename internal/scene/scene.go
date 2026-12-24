@@ -173,8 +173,11 @@ type PaneLayout struct {
 }
 
 // AxisRect returns the vertical bounds [Top, Bottom] for axisID inside p.
+// An empty axisID resolves to DefaultAxis (falling back to p.Axes[0] when present);
+// an explicit unknown axisID returns ok=false.
 func (p PaneLayout) AxisRect(axisID AxisID) (top, bottom float64, ok bool) {
-	if axisID == "" {
+	explicit := axisID != ""
+	if !explicit {
 		axisID = DefaultAxis
 	}
 	for _, a := range p.Axes {
@@ -182,7 +185,7 @@ func (p PaneLayout) AxisRect(axisID AxisID) (top, bottom float64, ok bool) {
 			return a.Top, a.Bottom, true
 		}
 	}
-	if len(p.Axes) > 0 {
+	if !explicit && len(p.Axes) > 0 {
 		return p.Axes[0].Top, p.Axes[0].Bottom, true
 	}
 	return 0, 0, false
@@ -245,6 +248,11 @@ type Model struct {
 	panes     []PaneSpec
 	series    []SeriesSpec
 	maximized PaneID
+
+	// Reusable scratch buffers for ComputeScales to avoid per-commit slice allocations.
+	lodBuf    []data.OHLCVBucket
+	cmpLodBuf []AlignedBucket
+	cmpIdxBuf []int
 }
 
 // DefaultStockPreset builds the standard price + volume two-pane scene.
@@ -585,6 +593,18 @@ func (m *Model) RemoveSeries(id SeriesID) bool {
 	return false
 }
 
+// HasPaneAxis reports whether (pane, axis) exists without allocating defensive copies.
+func (m *Model) HasPaneAxis(pane PaneID, axis AxisID) bool {
+	pIdx := m.paneIdx(pane)
+	if pIdx < 0 {
+		return false
+	}
+	if axis == "" {
+		axis = DefaultAxis
+	}
+	return m.axisIdx(pIdx, axis) >= 0
+}
+
 // Panes returns a defensive copy of all configured panes.
 func (m *Model) Panes() []PaneSpec {
 	out := make([]PaneSpec, len(m.panes))
@@ -729,13 +749,14 @@ func (m *Model) selectVisiblePanes(h float64) []PaneSpec {
 			return []PaneSpec{m.panes[idx]}
 		}
 	}
-	baseMin := 110.0
+	baseMin := TopMargin + BottomMargin + PaneMinPrice
 	for _, p := range m.panes {
 		if p.ID == VolumePane && !p.Collapsed {
-			baseMin = 144.0
+			baseMin += PaneMinVolume + PaneGap
 		}
 	}
-	maxExtra := max(0, int((h-baseMin)/43))
+	extraStep := PaneMinExtra + PaneGap
+	maxExtra := max(0, int((h-baseMin)/extraStep))
 	out := make([]PaneSpec, 0, len(m.panes))
 	extraUsed := 0
 	for _, p := range m.panes {
@@ -771,10 +792,11 @@ func LODBucketCount(plotWidth float64) int {
 // comparison stores.
 func (m *Model) ComputeScales(primary *data.Store, eng *compute.Engine, layout LayoutSnapshot, visible Range) map[AxisKey]PriceScale {
 	type accum struct {
-		spec AxisSpec
-		low  float64
-		high float64
-		base float64
+		spec    AxisSpec
+		low     float64
+		high    float64
+		base    float64
+		hasBase bool
 	}
 	acc := make(map[AxisKey]*accum)
 	for _, p := range layout.Panes {
@@ -787,12 +809,13 @@ func (m *Model) ComputeScales(primary *data.Store, eng *compute.Engine, layout L
 		}
 	}
 
-	var primaryBuckets []data.OHLCVBucket
 	lodActive := layout.Time.LODActive() && visible.To > visible.From
+	m.lodBuf = m.lodBuf[:0]
 	if lodActive && primary != nil && primary.Len() > 0 {
 		maxBuckets := LODBucketCount(layout.PlotWidth)
-		primaryBuckets = primary.QueryLOD(visible.From, visible.To, maxBuckets)
+		m.lodBuf = primary.QueryLODInto(visible.From, visible.To, maxBuckets, m.lodBuf)
 	}
+	primaryBuckets := m.lodBuf
 
 	for _, s := range m.series {
 		if s.Hidden {
@@ -807,8 +830,9 @@ func (m *Model) ComputeScales(primary *data.Store, eng *compute.Engine, layout L
 		switch s.Source.Kind {
 		case SourcePrimaryOHLC:
 			if primary != nil && visible.To > visible.From {
-				if st.base == 0 {
+				if !st.hasBase {
 					st.base = primary.Close(visible.From)
+					st.hasBase = true
 				}
 				if !manual {
 					sum := primary.RangeAgg(visible.From, visible.To)
@@ -846,13 +870,14 @@ func (m *Model) ComputeScales(primary *data.Store, eng *compute.Engine, layout L
 		case SourceCompareStore:
 			if primary != nil && s.Source.Store != nil && visible.To > visible.From {
 				if lodActive {
-					aligned := AlignLODForPrimaryInto(primary, s.Source.Store, primaryBuckets, s.Align, nil)
-					for _, bk := range aligned {
+					m.cmpLodBuf = AlignLODForPrimaryInto(primary, s.Source.Store, primaryBuckets, s.Align, m.cmpLodBuf)
+					for _, bk := range m.cmpLodBuf {
 						if !bk.Valid {
 							continue
 						}
-						if st.base == 0 {
+						if !st.hasBase {
 							st.base = bk.Close
+							st.hasBase = true
 						}
 						if !manual {
 							st.low = min(st.low, bk.Low)
@@ -860,14 +885,15 @@ func (m *Model) ComputeScales(primary *data.Store, eng *compute.Engine, layout L
 						}
 					}
 				} else {
-					idxs := AlignVisibleInto(primary, s.Source.Store, visible, s.Align, nil)
-					for _, secIdx := range idxs {
+					m.cmpIdxBuf = AlignVisibleInto(primary, s.Source.Store, visible, s.Align, m.cmpIdxBuf)
+					for _, secIdx := range m.cmpIdxBuf {
 						if secIdx < 0 {
 							continue
 						}
 						b := s.Source.Store.Bar(secIdx)
-						if st.base == 0 {
+						if !st.hasBase {
 							st.base = b.Close
+							st.hasBase = true
 						}
 						if !manual {
 							st.low = min(st.low, b.Low)

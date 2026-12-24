@@ -59,6 +59,16 @@ func AlignLODInto(secondary *data.Store, primaryBuckets []data.OHLCVBucket, mode
 	return AlignLODForPrimaryInto(nil, secondary, primaryBuckets, mode, dst)
 }
 
+func mergeAlignedBar(out *AlignedBucket, b data.Bar) {
+	if !out.Valid {
+		*out = AlignedBucket{Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Valid: true}
+		return
+	}
+	out.High = max(out.High, b.High)
+	out.Low = min(out.Low, b.Low)
+	out.Close = b.Close
+}
+
 // AlignLODForPrimaryInto aligns a secondary store onto primary panoramic buckets.
 // For AlignExact, only secondary bars whose timestamp exactly matches a primary bar
 // inside the bucket are aggregated; for AlignFloor, bucket windows query the pyramid.
@@ -73,47 +83,32 @@ func AlignLODForPrimaryInto(primary, secondary *data.Store, primaryBuckets []dat
 	if mode == AlignExact {
 		secLen := secondary.Len()
 		secIdx := 0
-		if primary != nil && primary.Len() > 0 {
+		if primary != nil && primaryBuckets[0].From >= 0 && primaryBuckets[0].From < primary.Len() {
 			if idx, ok := secondary.FloorIndex(primary.Timestamp(primaryBuckets[0].From)); ok {
 				secIdx = idx
 			}
 		}
 		for _, bk := range primaryBuckets {
 			var out AlignedBucket
-			if primary != nil && bk.From < bk.To && bk.To <= primary.Len() {
+			if primary != nil && bk.From >= 0 && bk.From < bk.To && bk.To <= primary.Len() {
 				for i := bk.From; i < bk.To; i++ {
 					pts := primary.Timestamp(i)
 					for secIdx < secLen && secondary.Timestamp(secIdx) < pts {
 						secIdx++
 					}
 					if secIdx < secLen && secondary.Timestamp(secIdx) == pts {
-						b := secondary.Bar(secIdx)
-						if !out.Valid {
-							out = AlignedBucket{Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Valid: true}
-						} else {
-							out.High = max(out.High, b.High)
-							out.Low = min(out.Low, b.Low)
-							out.Close = b.Close
-						}
+						mergeAlignedBar(&out, secondary.Bar(secIdx))
 					}
 				}
 			} else {
 				// Fallback when primary store is unavailable: check bucket boundary timestamps.
-				check := func(ts int64) {
-					if idx, ok := secondary.Index(ts); ok {
-						b := secondary.Bar(idx)
-						if !out.Valid {
-							out = AlignedBucket{Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Valid: true}
-						} else {
-							out.High = max(out.High, b.High)
-							out.Low = min(out.Low, b.Low)
-							out.Close = b.Close
-						}
-					}
+				if idx, ok := secondary.Index(bk.StartTime); ok {
+					mergeAlignedBar(&out, secondary.Bar(idx))
 				}
-				check(bk.StartTime)
 				if bk.EndTime != bk.StartTime {
-					check(bk.EndTime)
+					if idx, ok := secondary.Index(bk.EndTime); ok {
+						mergeAlignedBar(&out, secondary.Bar(idx))
+					}
 				}
 			}
 			dst = append(dst, out)
@@ -133,18 +128,11 @@ func AlignLODForPrimaryInto(primary, secondary *data.Store, primaryBuckets []dat
 			})
 			continue
 		}
-		if mode == AlignFloor {
-			if idx, ok := secondary.FloorIndex(bk.EndTime); ok {
-				b := secondary.Bar(idx)
-				dst = append(dst, AlignedBucket{
-					Open:  b.Open,
-					High:  b.High,
-					Low:   b.Low,
-					Close: b.Close,
-					Valid: true,
-				})
-				continue
-			}
+		if idx, ok := secondary.FloorIndex(bk.EndTime); ok {
+			var out AlignedBucket
+			mergeAlignedBar(&out, secondary.Bar(idx))
+			dst = append(dst, out)
+			continue
 		}
 		dst = append(dst, AlignedBucket{})
 	}
