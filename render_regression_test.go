@@ -52,10 +52,20 @@ func TestZeroRerecordInvariants(t *testing.T) {
 	app.Settle()
 
 	plotBefore := app.Find("id:zrr-plot").Drawing
-	drawingsBefore := app.Find("id:zrr-drawings").Drawing
+	if app.Query("id:zrr-drawings") != nil {
+		t.Fatal("idle -drawings should not be mounted until an overlay, draft, or marker exists")
+	}
 	if app.Query("id:zrr-measure") != nil {
 		t.Fatal("idle -measure should not be mounted until measure ruler is active")
 	}
+	app.Post(func() {
+		c.SetMarkers([]BarMarker{{
+			Pane: PricePane, Timestamp: bars[len(bars)-5].Timestamp, Position: MarkerAboveBar, Shape: MarkerArrowDown, Text: "M",
+		}})
+	})
+	app.Settle()
+	plotBefore = app.Find("id:zrr-plot").Drawing
+	drawingsBefore := app.Find("id:zrr-drawings").Drawing
 	toolReadsBefore := toolReads
 	metaReadsBefore := metaReads
 
@@ -123,6 +133,16 @@ func TestDirtyTailFiveSynchronizedReadouts(t *testing.T) {
 	lastPriceBefore := app.Find("id:tail5-last-price").Drawing
 	chromeBefore := app.Find("id:tail5-chrome").Drawing
 	fixedTipBefore := app.Find("id:tail5-tooltip-fixed").Drawing
+	if app.Query("id:tail5-drawings") != nil {
+		t.Fatal("idle -drawings should not be mounted without overlays or markers")
+	}
+	// Place a marker on an older bar so -drawings is mounted, then verify DirtyTail ignores it.
+	app.Post(func() {
+		c.SetMarkers([]BarMarker{{
+			Pane: PricePane, Timestamp: bars[len(bars)-5].Timestamp, Position: MarkerAboveBar, Shape: MarkerArrowDown, Text: "O",
+		}})
+	})
+	app.Settle()
 	drawingsBefore := app.Find("id:tail5-drawings").Drawing
 
 	// Same-range update (within existing High/Low envelope) with NO marker on last bar.

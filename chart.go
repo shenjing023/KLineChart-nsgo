@@ -85,13 +85,14 @@ type Chart struct {
 	indicators          map[string]*indicatorAttachment
 
 	// Live transient state.
-	panSlab    *render.PanSlab
-	cursor     render.CursorSnapshot
-	measureVer uint64
-	series     Series
-	generation uint64
-	history    historyState
-	sync       syncMemberState
+	panSlab       *render.PanSlab
+	cursor        render.CursorSnapshot
+	lastLegendBar int
+	measureVer    uint64
+	series        Series
+	generation    uint64
+	history       historyState
+	sync          syncMemberState
 
 	// 6 canvas revision signals + 2 low-frequency metadata signals + internal pan strip signals.
 	baseRev         *core.Signal[uint64]
@@ -109,9 +110,11 @@ type Chart struct {
 	hoverMemo       *core.Memo[hoverMemoKey]
 	measureMemo     *core.Memo[uint64]
 	measureMounted  *core.Memo[bool]
+	drawingsMounted *core.Memo[bool]
 	overlayUIMemo   *core.Memo[overlayUIMemoKey]
 	interactMounted *core.Memo[bool]
 	lastPriceMount  *core.Signal[bool]
+	legendsMount    *core.Signal[bool]
 	fixedTipMount   *core.Signal[bool]
 }
 
@@ -147,6 +150,7 @@ func New(cx *core.Scope, options Options) *Chart {
 		wheelSensitivity:  1.0,
 		priceStyle:        PriceCandles,
 		tooltipMode:       TooltipFloating,
+		lastLegendBar:     -1,
 		compute:           compute.NewEngine(options.Timezone),
 		scene:             scene.DefaultStockPreset(precision),
 		interact:          interact.NewController(nil, nil),
@@ -165,6 +169,7 @@ func New(cx *core.Scope, options Options) *Chart {
 		toolRev:           core.NewSignal(cx, uint64(0)),
 		overlayMetaRev:    core.NewSignal(cx, uint64(0)),
 		lastPriceMount:    core.NewSignal(cx, false),
+		legendsMount:      core.NewSignal(cx, false),
 		fixedTipMount:     core.NewSignal(cx, false),
 	}
 	c.vp.Reset(0)
@@ -183,6 +188,11 @@ func New(cx *core.Scope, options Options) *Chart {
 	c.measureMounted = core.NewMemo(cx, func() bool {
 		c.measureMemo.Get()
 		return c.interact.Measure().Visible
+	})
+	c.drawingsMounted = core.NewMemo(cx, func() bool {
+		c.overlayRev.Get()
+		_, hasDraft := c.interact.Draft()
+		return c.interact.Store().Len() > 0 || len(c.markers) > 0 || hasDraft
 	})
 	c.overlayUIMemo = core.NewMemo(cx, func() overlayUIMemoKey {
 		c.interactRev.Get()
@@ -285,10 +295,17 @@ func (c *Chart) commit(mask gfx.DirtyMask) {
 			bump(c.tailRev)
 		}
 
-		// 3. Chrome (Y axes, pane headers, legends, fixed bar).
+		// 3. Chrome (legends & fixed OHLCV bar; skip same-bar cursor moves when legend bar is unchanged).
 		chromeDirty := mask.Has(gfx.DirtyScale | gfx.DirtyLayout | gfx.DirtyTheme)
 		if mask.Has(gfx.DirtyCursor) && (c.showLegends || c.tooltipMode == TooltipFixed) {
-			chromeDirty = true
+			legendBar := c.store.Len() - 1
+			if c.cursor.Shown && c.cursor.Index >= 0 && c.cursor.Index < c.store.Len() {
+				legendBar = c.cursor.Index
+			}
+			if legendBar != c.lastLegendBar {
+				c.lastLegendBar = legendBar
+				chromeDirty = true
+			}
 		}
 
 		// 4. Overlays + markers.
@@ -337,6 +354,11 @@ func (c *Chart) commit(mask gfx.DirtyMask) {
 		}
 
 		if chromeDirty {
+			legendBar := c.store.Len() - 1
+			if c.cursor.Shown && c.cursor.Index >= 0 && c.cursor.Index < c.store.Len() {
+				legendBar = c.cursor.Index
+			}
+			c.lastLegendBar = legendBar
 			bump(c.chromeRev)
 		}
 		if overlayDirty {
@@ -688,6 +710,7 @@ func (c *Chart) SetPaneLegendsVisible(visible bool) {
 		return
 	}
 	c.showLegends = visible
+	c.legendsMount.Set(visible)
 	c.commit(gfx.DirtyTheme)
 }
 
@@ -784,38 +807,13 @@ func (c *Chart) pointerPan(delta float64) {
 		c.commit(gfx.DirtyViewport | gfx.DirtyScale)
 		return
 	}
-	prevSlab := c.panSlab
 	c.panSlab = slab
 	c.scope.Batch(func() {
 		if changed {
-			scalesWidened := prevSlab == nil || len(prevSlab.Scales) != len(slab.Scales)
-			if !scalesWidened {
-				for k, v := range slab.Scales {
-					if ov, exists := prevSlab.Scales[k]; !exists || ov != v {
-						scalesWidened = true
-						break
-					}
-				}
-			}
-			// Compare against beforeScales on initial slab creation so unchanged Y axes skip chrome re-record.
-			if prevSlab == nil && len(beforeScales) == len(slab.Scales) {
-				scalesWidened = false
-				for k, v := range slab.Scales {
-					if ov, exists := beforeScales[k]; !exists || ov != v {
-						scalesWidened = true
-						break
-					}
-				}
-			}
-			if scalesWidened {
-				bump(c.chromeRev)
-			}
+			bump(c.baseRev)
 			bump(c.panSlabRev)
-			if gfx.Color(c.theme.Background).Alpha() < 255 {
-				bump(c.baseRev)
-			}
 		}
-		// Pure GPU Transform shift on -pan without re-recording -plot, -cursor, or -tooltip-fixed.
+		// Pure GPU Transform shift on -pan without re-recording -plot, -cursor, or -legends.
 		bump(c.panTransformRev)
 	})
 }

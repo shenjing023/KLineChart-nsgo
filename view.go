@@ -377,7 +377,7 @@ func (c *Chart) View() core.Node {
 			c.handleBlur()
 		},
 		Children: []core.Node{
-			// 1. Base plot canvas (Background + Grid + Series + TimeAxis; never touched by cursor/hover/tail).
+			// 1. Base plot canvas (Background + Grid + Y Axes + Series + TimeAxis; never touched by cursor/hover/tail).
 			core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: []core.Node{
 				core.Canvas{Style: full, TestID: id + "-plot", Label: c.options.Label, Draw: func(d *core.Drawing, _ core.Size) {
 					c.baseRev.Get()
@@ -390,9 +390,9 @@ func (c *Chart) View() core.Node {
 					}
 					px := gfx.NewPixelAlign(c.pixelRatio(), 0)
 					req := c.makeFrameRequest(*snap.Layout, c.activeScales(snap), px, measurer, false)
-					scope := render.ScopeBackground | render.ScopeGrid | render.ScopeSeries | render.ScopeTimeAxis
+					scope := render.ScopeBasePlot
 					if c.panSlab != nil {
-						scope = render.ScopeBackground | render.ScopeGrid
+						scope = render.ScopeBasePlotPanning
 					} else if tile := render.ComputeTailRegion(*snap.Layout, c.store.Len()); tile.Valid {
 						req.Tail.BaseTailClipX = tile.Left
 					}
@@ -452,8 +452,7 @@ func (c *Chart) View() core.Node {
 			}},
 
 			// 3. Retained PanSlab container clipped at [PlotLeft, PlotLeft+PlotWidth].
-			// When opaque background is active, -pan paints its own background+grid+series+timeAxis
-			// so -plot, -tail, and -last-price require ZERO re-recording on drag start!
+			// Transparent strip over -plot's Background+Grid+Axes to avoid full-screen Direct2D overdraw.
 			core.View{PointerEvents: core.PointerEventsNone, StyleFunc: func() core.Style {
 				c.panSlabRev.Get()
 				s := core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Height: core.Pct(100), Overflow: core.Hidden, Width: core.Pt(0)}
@@ -486,36 +485,34 @@ func (c *Chart) View() core.Node {
 					slabLayout := c.panSlab.Layout
 					slabLayout.PlotLeft = 0
 					px := gfx.NewPixelAlign(c.pixelRatio(), c.panSlab.Layout.PlotLeft)
-					np := render.NewNSGoPainter(d)
-					bg := gfx.Color(c.theme.Background)
-					if bg.Alpha() > 0 {
-						top := slabLayout.Top()
-						np.FillRects(bg, []gfx.Rect{{X: 0, Y: top, W: slabLayout.PlotWidth, H: max(0, slabLayout.Height-top)}})
-					}
 					req := c.makeFrameRequest(slabLayout, c.panSlab.Scales, px, measurer, false)
-					c.pipeline.Execute(np, render.ScopeGrid|render.ScopePanSlab, &req)
+					c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopePanSlab, &req)
 				}},
 			}},
 
-			// 4. Fixed chrome (Left & Right Y axes, pane labels, legends; updates on chromeRev).
-			core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: []core.Node{
-				core.Canvas{Style: full, TestID: id + "-chrome", Draw: func(d *core.Drawing, _ core.Size) {
-					c.chromeRev.Get()
-					snap := c.frame.Snapshot()
-					if snap.Layout == nil {
-						return
-					}
-					px := gfx.NewPixelAlign(c.pixelRatio(), 0)
-					req := c.makeFrameRequest(*snap.Layout, c.activeScales(snap), px, measurer, false)
-					scope := render.ScopeAxes
-					if c.showLegends {
-						scope |= render.ScopeLegends
-					}
-					c.pipeline.Execute(render.NewNSGoPainter(d), scope, &req)
-				}},
-			}},
+			// 4. Dynamic pane legends (mounted on demand via bool signal; zero GPU surface when disabled).
+			core.Dynamic(func(_ *core.Scope) core.Node {
+				if !c.legendsMount.Get() {
+					return nil
+				}
+				return core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: []core.Node{
+					core.Canvas{Style: full, TestID: id + "-chrome", Draw: func(d *core.Drawing, _ core.Size) {
+						c.chromeRev.Get()
+						if !c.showLegends {
+							return
+						}
+						snap := c.frame.Snapshot()
+						if snap.Layout == nil {
+							return
+						}
+						px := gfx.NewPixelAlign(c.pixelRatio(), 0)
+						req := c.makeFrameRequest(*snap.Layout, c.activeScales(snap), px, measurer, false)
+						c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopeLegends, &req)
+					}},
+				}}
+			}),
 
-			// 5. Last price dashed line & badge (mounted on demand via bool signal; zero unmount/remount on 10Hz ticks).
+			// 5. Last price dashed line & badge (mounted on demand via bool signal; isolated on tailRev only).
 			core.Dynamic(func(_ *core.Scope) core.Node {
 				if !c.lastPriceMount.Get() {
 					return nil
@@ -523,8 +520,6 @@ func (c *Chart) View() core.Node {
 				return core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: []core.Node{
 					core.Canvas{Style: full, TestID: id + "-last-price", Draw: func(d *core.Drawing, _ core.Size) {
 						c.tailRev.Get()
-						c.chromeRev.Get()
-						c.baseRev.Get()
 						if !c.showLastPrice {
 							return
 						}
@@ -539,26 +534,35 @@ func (c *Chart) View() core.Node {
 				}}
 			}),
 
-			// 6. Persistent overlays & markers (isolated on overlayRev; hidden via StyleFunc during panSlab slide).
-			core.View{PointerEvents: core.PointerEventsNone, StyleFunc: func() core.Style {
-				c.panSlabRev.Get()
-				s := abs
-				if c.panSlab != nil {
-					s.Width = core.Pt(0)
+			// 6. Persistent overlays & markers (mounted on demand via bool Memo; zero-size while panning).
+			core.Dynamic(func(_ *core.Scope) core.Node {
+				if !c.drawingsMounted.Get() {
+					return nil
 				}
-				return s
-			}, Children: []core.Node{
-				core.Canvas{Style: full, TestID: id + "-drawings", Draw: func(d *core.Drawing, _ core.Size) {
-					c.overlayRev.Get()
-					snap := c.frame.Snapshot()
-					if snap.Layout == nil || snap.Scales == nil {
-						return
+				return core.View{PointerEvents: core.PointerEventsNone, StyleFunc: func() core.Style {
+					c.panSlabRev.Get()
+					s := abs
+					if c.panSlab != nil {
+						s.Width = core.Pt(0)
 					}
-					px := gfx.NewPixelAlign(c.pixelRatio(), 0)
-					req := c.makeFrameRequest(*snap.Layout, snap.Scales.Scales, px, measurer, false)
-					c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopeMarkers|render.ScopeDrawings, &req)
-				}},
-			}},
+					return s
+				}, Children: []core.Node{
+					core.Canvas{Style: full, TestID: id + "-drawings", Draw: func(d *core.Drawing, _ core.Size) {
+						c.overlayRev.Get()
+						_, hasDraft := c.interact.Draft()
+						if c.interact.Store().Len() == 0 && len(c.markers) == 0 && !hasDraft {
+							return
+						}
+						snap := c.frame.Snapshot()
+						if snap.Layout == nil || snap.Scales == nil {
+							return
+						}
+						px := gfx.NewPixelAlign(c.pixelRatio(), 0)
+						req := c.makeFrameRequest(*snap.Layout, snap.Scales.Scales, px, measurer, false)
+						c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopeMarkers|render.ScopeDrawings, &req)
+					}},
+				}}
+			}),
 
 			// 7. Measure ruler layer (mounted on demand via bool Memo; zero unmount/remount while active).
 			core.Dynamic(func(_ *core.Scope) core.Node {
@@ -617,7 +621,6 @@ func (c *Chart) View() core.Node {
 				return core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: []core.Node{
 					core.Canvas{Style: full, TestID: id + "-tooltip-fixed", Draw: func(d *core.Drawing, _ core.Size) {
 						c.chromeRev.Get()
-						c.cursorRev.Get()
 						snap := c.frame.Snapshot()
 						if snap.Layout == nil {
 							return
@@ -629,11 +632,11 @@ func (c *Chart) View() core.Node {
 				}}
 			}),
 
-			// 10. Crosshair, floating tooltip & cursor axis badges (isolated on cursorRev).
+			// 10. Crosshair, floating tooltip & cursor axis badges (static Style to avoid per-hover layout).
 			core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: []core.Node{
 				core.Canvas{Style: full, TestID: id + "-cursor", Draw: func(d *core.Drawing, _ core.Size) {
 					c.cursorRev.Get()
-					if !c.cursor.Shown {
+					if !c.cursor.Shown || c.panSlab != nil {
 						return
 					}
 					snap := c.frame.Snapshot()
