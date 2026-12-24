@@ -1,117 +1,108 @@
 package main
 
 import (
-	"bytes"
-	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
-	klinechart "github.com/shenjing023/KLineChart-nsgo"
+	chart "github.com/shenjing023/KLineChart-nsgo"
 )
 
-func TestWorkstationFourSkinsDualAxisPluginAndSplitSync(t *testing.T) {
-	for _, sk := range allSkins() {
-		t.Run(sk.ID, func(t *testing.T) {
-			var ws *workstationApp
+func clickAt(app *nsgotest.App, sel string, pt core.Point) {
+	app.MouseDownAt(sel, pt, core.MouseButtonLeft)
+	app.MouseUpAt(sel, pt, core.MouseButtonLeft)
+}
+
+func TestCSVValidatesHistoryAndFutureBatches(t *testing.T) {
+	const header = "timestamp,open,high,low,close,volume\n"
+	const rows = "10,3,6,2,4,0\n18,5,8,3,7,1000\n"
+	data, err := loadCSV(strings.NewReader(header + rows))
+	if err != nil || len(data) != 2 || data[1].Timestamp != 18 {
+		t.Fatalf("CSV: %v %v", data, err)
+	}
+	for _, bad := range []string{"18,5,8,3,7,1000\n", "19,5,8,3,7,NaN\n", "19,5,1,3,7,5\n"} {
+		if _, err := loadCSV(strings.NewReader(header + rows + bad)); err == nil {
+			t.Errorf("accepts %s", bad)
+		}
+	}
+}
+
+func TestPublicHostWorkflowAndFileReload(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "drawings.json")
+	bars := demoBars()
+	root := func(cx *core.Scope) core.Node { return workstation(cx, bars, demoDataID, target) }
+	app := nsgotest.Start(t, root, nsgotest.Size(1190, 760))
+	app.Find("id:work-chart-plot")
+	app.Press("id:horizontal")
+	clickAt(app, "id:work-chart", core.Point{X: 350, Y: 175})
+	app.Find("text:画线 1 · 已选 ov-1")
+	app.Press("id:save")
+	stored, err := readDrawings(target)
+	if err != nil || stored.Version != chart.OverlayDocumentVersion || len(stored.Overlays) != 1 || stored.Overlays[0].Kind != chart.OverlayHorizontalLine {
+		t.Fatalf("persistence: %#v %v", stored, err)
+	}
+	app.Press("id:delete")
+	app.Find("text:画线 0 · 已选 ")
+	app.Press("id:restore")
+	app.Find("text:画线 1 · 已选 ")
+	app.Press("id:older")
+	app.Press("id:history")
+	app.Press("id:live")
+	app.Press("id:latest")
+	app.Press("id:theme")
+	other := nsgotest.Start(t, root, nsgotest.Size(1190, 760))
+	other.Find("text:画线 1 · 已选 ")
+	tooLong := filepath.Join(t.TempDir(), "oversized.json")
+	if err := os.WriteFile(tooLong, make([]byte, 512*1024+1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readDrawings(tooLong); err == nil {
+		t.Fatal("loaded an oversized file")
+	}
+}
+
+func TestHostReplayAdvancesWithinEngineScope(t *testing.T) {
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node { return Workstation(cx, demoBars()) }, nsgotest.Size(1190, 760))
+	state := func() string { return app.Find("id:work-state").Text }
+	before := state()
+	app.Press("id:replay")
+	app.Advance(350 * time.Millisecond)
+	after := state()
+	if after == before || !strings.Contains(after, "已接收新 K 线") {
+		t.Fatalf("replay: %q -> %q", before, after)
+	}
+	app.Press("id:replay")
+	app.Advance(500 * time.Millisecond)
+	final := state()
+	if !strings.Contains(final, "回放已暂停") || strings.SplitN(final, " · ", 3)[1] != strings.SplitN(after, " · ", 3)[1] {
+		t.Fatalf("replay pause: %q -> %q", after, final)
+	}
+}
+
+func TestIndicatorSelectorMatchesLaunchOptionsIncludingWilder(t *testing.T) {
+	for _, start := range []string{"", "RSI-WILDER"} {
+		t.Run(start, func(t *testing.T) {
 			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-				ws = buildWorkstation(cx, sk.ID)
-				return ws.view()
-			}, nsgotest.Size(1280, 760))
-			app.Settle()
-
-			plot := app.Find("id:workstation-chart-plot")
-			if plot.Drawing == nil || len(plot.Drawing.Ops) < 100 {
-				t.Fatalf("skin %s plot did not render", sk.ID)
+				return makeWorkstation(cx, demoBars(), demoDataID, "", hostOptions{indicator: start})
+			}, nsgotest.Size(1210, 870))
+			want := []string{"RSI", "RSI-WILDER", "KDJ", "EMA", "BOLL", "OBV", "CCI", "WR", "ATR", "DMI", ""}
+			if start == "RSI-WILDER" {
+				want = append(want[2:], want[:2]...)
 			}
-			drawings := app.Find("id:workstation-chart-drawings")
-			if drawings.Drawing == nil || len(drawings.Drawing.Ops) == 0 {
-				t.Fatalf("skin %s custom RiskReward overlay plugin did not render", sk.ID)
+			for _, id := range want {
+				app.Press("id:indicator-select")
+				label := "附图指标: " + id
+				if id == "" {
+					label = "已关闭附图指标"
+				}
+				if state := app.Find("id:work-state").Text; !strings.HasSuffix(state, label) {
+					t.Fatalf("expected %q, got %q", label, state)
+				}
 			}
 		})
-	}
-}
-
-func TestWorkstationChartFillsTallWindow(t *testing.T) {
-	var ws *workstationApp
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		ws = buildWorkstation(cx, "obsidian")
-		return ws.view()
-	}, nsgotest.Size(1600, 1000))
-	app.Settle()
-
-	plot := app.Find("id:workstation-chart-plot")
-	if got := plot.Bounds().Size.Height; got < 800 {
-		t.Fatalf("chart did not expand to fill tall window: height=%v, want >=800", got)
-	}
-}
-
-func TestWorkstationControlsSplitUntrackedAndLowFreqSignals(t *testing.T) {
-	var ws *workstationApp
-	var toolReads, metaReads int
-	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		ws = buildWorkstation(cx, "obsidian")
-		cx.Effect(func() {
-			_ = ws.chart.ActiveTool()
-			_ = ws.chart.ActiveDrawingKind()
-			toolReads++
-		})
-		cx.Effect(func() {
-			_ = ws.chart.SelectedOverlay()
-			_ = ws.chart.CanUndo()
-			metaReads++
-		})
-		return ws.view()
-	}, nsgotest.Size(1280, 760))
-	app.Settle()
-
-	// Hovering over the chart must NOT invalidate low-frequency toolbar signals.
-	tBefore, mBefore := toolReads, metaReads
-	app.HoverAt("id:workstation-chart", core.Point{X: 420, Y: 220})
-	app.HoverAt("id:workstation-chart", core.Point{X: 520, Y: 260})
-	if toolReads != tBefore || metaReads != mBefore {
-		t.Fatalf("chart hover triggered low-freq toolbar signals: tool %d->%d meta %d->%d", tBefore, toolReads, mBefore, metaReads)
-	}
-
-	// Toggle FitAll panoramic mode and verify all loaded bars become visible.
-	app.Press("id:toggle-fitall")
-	if !ws.chart.FitAll() {
-		t.Fatal("FitAll toggle did not activate FitAll")
-	}
-	vr := ws.chart.VisibleRange()
-	if vr.From != 0 || vr.To != ws.chart.Len() {
-		t.Fatalf("FitAll visible range = %+v, want [0, %d)", vr, ws.chart.Len())
-	}
-	app.Press("id:toggle-fitall")
-
-	// Toggle split-screen sub-chart (core.Untracked + SyncGroup) mount and unmount.
-	app.Press("id:toggle-split")
-	app.Find("id:workstation-split-chart-plot")
-	if got := len(ws.syncGroup.Charts()); got != 2 {
-		t.Fatalf("split-screen SyncGroup count = %d, want 2", got)
-	}
-	app.Press("id:toggle-split")
-	if got := len(ws.syncGroup.Charts()); got != 1 {
-		t.Fatalf("SyncGroup count after split close = %d, want 1", got)
-	}
-
-	// Select custom risk-reward drawing tool and verify PreparePNG exports cleanly.
-	app.Press("id:tool-rr")
-	if ws.chart.ActiveDrawingKind() != kindRiskRewardBox {
-		t.Fatalf("ActiveDrawingKind = %q, want %q", ws.chart.ActiveDrawingKind(), kindRiskRewardBox)
-	}
-	var buf bytes.Buffer
-	app.Post(func() {
-		enc, err := ws.chart.PreparePNG(klinechart.ExportOptions{Width: 960, Height: 540, PixelRatio: 1.0})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := enc(&buf); err != nil {
-			t.Fatal(err)
-		}
-	})
-	app.Settle()
-	if _, err := png.Decode(&buf); err != nil {
-		t.Fatalf("exported workstation PNG invalid: %v", err)
 	}
 }

@@ -1,99 +1,293 @@
 package main
 
 import (
+	"fmt"
 	"math"
 	"time"
 
-	klinechart "github.com/shenjing023/KLineChart-nsgo"
+	"github.com/nsgo-dev/nsgo/core"
+	chart "github.com/shenjing023/KLineChart-nsgo"
 )
 
-type symbolSpec struct {
-	Code  string
-	Name  string
-	Base  float64
-	Phase float64
+// The launch option and on-chart selector use the same indicator order.
+var extraIndicators = [...]string{"", "RSI", "RSI-WILDER", "KDJ", "EMA", "BOLL", "OBV", "CCI", "WR", "ATR", "DMI"}
+
+type tfSpec struct {
+	id, label string
+	w         float64
 }
 
-var workstationSymbols = []symbolSpec{
-	{Code: "600519.SH", Name: "贵州茅台", Base: 1520.0, Phase: 0.0},
-	{Code: "000858.SZ", Name: "五粮液", Base: 142.0, Phase: 1.7},
-	{Code: "300750.SZ", Name: "宁德时代", Base: 218.0, Phase: 3.1},
+var allTimeframes = [...]tfSpec{
+	{"15m", "15分", 34},
+	{"1h", "1时", 30},
+	{"4h", "4时", 30},
+	{"1d", "日线", 34},
+	{"1w", "周线", 34},
 }
 
-type intervalSpec struct {
-	Code  string
-	Label string
-	Step  time.Duration
+var compactTimeframes = [...]tfSpec{
+	{"15m", "15分", 34},
+	{"1h", "1时", 30},
+	{"1d", "日线", 34},
+	{"1w", "周线", 34},
 }
 
-var workstationIntervals = []intervalSpec{
-	{Code: "1d", Label: "日线", Step: 0},
-	{Code: "60m", Label: "60分", Step: time.Hour},
-	{Code: "15m", Label: "15分", Step: 15 * time.Minute},
+type toolDef struct {
+	id, name, term, hint string
+	kind                 string
+	msg                  string
+	w                    float64
 }
 
-func shanghaiTZ() *time.Location {
-	if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil {
-		return loc
+var drawingTools = [...]toolDef{
+	{"horizontal", "水平线", "[H]水平", "水平线 [H] · 点击一点画价位线", chart.OverlayHorizontalLine, "点击 K 线绘制水平线", 54},
+	{"trend", "趋势线", "[T]趋势", "趋势线 [T] · 同窗格点击两点", chart.OverlayTrendLine, "在同窗格点击两点绘制趋势线", 54},
+	{"vertical", "垂直线", "[V]垂直", "垂直线 [V] · 点击一点标时间", chart.OverlayVerticalLine, "点击 K 线标记垂直时间线", 54},
+	{"rect", "矩形", "[R]矩形", "矩形 [R] · 点击对角两点", chart.OverlayRectangle, "点击对角两点绘制矩形区域", 54},
+	{"fib", "斐波那契", "[F]斐波", "斐波那契 [F] · 点击高低两点", chart.OverlayFibonacciRetracement, "点击高低两点绘制斐波那契回撤", 54},
+	{"ray", "射线", "[A]射线", "射线 [A] · 点击起点与方向", chart.OverlayRayLine, "点击起点与方向绘制射线", 54},
+	{"straight", "直线", "[L]直线", "无限直线 [L] · 点击两点", chart.OverlayExtendedLine, "点击两点绘制无限延伸直线", 54},
+	{"channel", "平行通道", "[C]通道", "平行通道 [C] · 依次点击三点", chart.OverlayParallelChannel, "依次点击三点绘制平行通道", 54},
+	{"hray", "水平射线", "[E]水射", "水平射线 [E] · 点击起点向右延伸", chart.OverlayHorizontalRay, "点击起点绘制水平射线", 54},
+	{"note", "标注", "[N]标注", "价格/文字标注 [N] · 点击 K 线添加标注", chart.OverlayTextAnnotation, "点击 K 线添加价格标注", 54},
+	{"riskreward", "盈亏比框", "[K]盈亏", "自定义盈亏比插件 [K] · 点击两点绘制入场/止损/目标区", kindRiskRewardBox, "点击两点绘制自定义盈亏比框", 54},
+}
+
+var drawingPalette = [...]core.Color{
+	0,
+	core.RGB(0xF59E0B),
+	core.RGB(0x38BDF8),
+	core.RGB(0x22C55E),
+	core.RGB(0xEF4444),
+}
+
+func styleNameZH(s chart.PriceStyle) string {
+	switch s {
+	case chart.PriceHollow:
+		return "空心"
+	case chart.PriceOHLC:
+		return "OHLC"
+	case chart.PriceLine:
+		return "折线"
+	case chart.PriceArea:
+		return "分时"
+	default:
+		return "实体"
 	}
-	return time.FixedZone("CST", 8*3600)
 }
 
-func generateWorkstationBars(sym symbolSpec, iv intervalSpec, count int, loc *time.Location) []klinechart.Bar {
-	out := make([]klinechart.Bar, count)
-	ts := time.Date(2025, time.March, 3, 9, 30, 0, 0, loc)
-	lastClose := sym.Base
-	volScale := sym.Base * 0.008
-	for i := range out {
-		if i > 0 {
-			if iv.Step == 0 {
-				for {
-					ts = ts.AddDate(0, 0, 1)
-					if ts.Weekday() != time.Saturday && ts.Weekday() != time.Sunday {
-						break
-					}
-				}
-			} else {
-				ts = ts.Add(iv.Step)
-			}
-		}
-		f := float64(i) + sym.Phase
-		open := lastClose + math.Sin(f*1.17)*volScale*0.45
-		drift := math.Sin(f*0.18)*volScale*1.1 + math.Cos(f*0.63)*volScale*0.65 + volScale*0.03
-		closeVal := max(sym.Base*0.4, open+drift)
-		wickHi := volScale * (0.35 + 0.45*math.Abs(math.Sin(f*1.9)))
-		wickLo := volScale * (0.35 + 0.45*math.Abs(math.Cos(f*1.3)))
-		out[i] = klinechart.Bar{
-			Timestamp: ts.UnixMilli(),
+func scaleNameZH(m chart.ScaleMode) string {
+	switch m {
+	case chart.ScaleLog:
+		return "对数"
+	case chart.ScalePercent:
+		return "百分"
+	default:
+		return "线性"
+	}
+}
+
+func magnetLabelZH(m chart.MagnetMode) string {
+	switch m {
+	case chart.MagnetWeak:
+		return "弱磁"
+	case chart.MagnetStrong:
+		return "强磁"
+	default:
+		return "磁铁:关"
+	}
+}
+
+func tooltipModeLabelZH(m chart.TooltipMode) string {
+	switch m {
+	case chart.TooltipFixed:
+		return "提示:顶栏"
+	case chart.TooltipNone:
+		return "提示:隐藏"
+	default:
+		return "提示:悬浮"
+	}
+}
+
+func tooltipModeNameZH(m chart.TooltipMode) string {
+	switch m {
+	case chart.TooltipFixed:
+		return "顶栏"
+	case chart.TooltipNone:
+		return "隐藏"
+	default:
+		return "悬浮"
+	}
+}
+
+func drawingKindZH(k string) string {
+	switch k {
+	case chart.OverlayHorizontalLine:
+		return "水平线"
+	case chart.OverlayTrendLine:
+		return "趋势线"
+	case chart.OverlayVerticalLine:
+		return "垂直线"
+	case chart.OverlayRectangle:
+		return "矩形"
+	case chart.OverlayFibonacciRetracement:
+		return "斐波那契"
+	case chart.OverlayRayLine:
+		return "射线"
+	case chart.OverlayExtendedLine:
+		return "无限直线"
+	case chart.OverlayParallelChannel:
+		return "平行通道"
+	case chart.OverlayHorizontalRay:
+		return "水平射线"
+	case chart.OverlayTextAnnotation:
+		return "标注"
+	case kindRiskRewardBox:
+		return "盈亏比框"
+	default:
+		return k
+	}
+}
+
+func buildCompareBars(primary []chart.Bar) []chart.Bar {
+	out := make([]chart.Bar, len(primary))
+	idx := 4100.0
+	for i, b := range primary {
+		f := float64(i)
+		delta := math.Sin(f*0.18)*18 + math.Cos(f*0.07)*12
+		open := idx
+		closeV := open + delta
+		idx = closeV
+		out[i] = chart.Bar{
+			Timestamp: b.Timestamp,
 			Open:      open,
-			High:      max(open, closeVal) + wickHi,
-			Low:       min(open, closeVal) - wickLo,
-			Close:     closeVal,
-			Volume:    120_000 + 65_000*math.Abs(math.Sin(f*0.73)) + 25_000*math.Abs(closeVal-open)/max(0.01, volScale),
+			High:      max(open, closeV) + 12,
+			Low:       min(open, closeV) - 12,
+			Close:     closeV,
+			Volume:    b.Volume * 1.4,
 		}
-		lastClose = closeVal
 	}
 	return out
 }
 
-// generateCompareIndex produces a correlated benchmark series (HS300) aligned to primary timestamps.
-func generateCompareIndex(primary []klinechart.Bar) []klinechart.Bar {
-	out := make([]klinechart.Bar, len(primary))
-	val := 3820.0
-	for i, b := range primary {
-		f := float64(i)
-		delta := math.Sin(f*0.14)*18.0 + math.Cos(f*0.41)*9.5 + 0.8
-		open := val
-		closeVal := max(2500.0, open+delta)
-		out[i] = klinechart.Bar{
-			Timestamp: b.Timestamp,
-			Open:      open,
-			High:      max(open, closeVal) + 12,
-			Low:       min(open, closeVal) - 12,
-			Close:     closeVal,
-			Volume:    b.Volume * 1.4,
+func buildDemoMarkers(sl []chart.Bar) []chart.BarMarker {
+	var out []chart.BarMarker
+	upRun, dnRun := 0, 0
+	for i := 4; i < len(sl); i++ {
+		b := sl[i]
+		switch {
+		case b.Close > sl[i-4].Close:
+			upRun++
+			dnRun = 0
+			if upRun <= 9 {
+				out = append(out, chart.BarMarker{
+					Timestamp: b.Timestamp,
+					Position:  chart.MarkerAboveBar,
+					Shape:     chart.MarkerText,
+					Text:      fmt.Sprintf("%d", upRun),
+					Color:     core.RGBA(0xf47578, 1),
+				})
+			}
+			if upRun == 9 {
+				out = append(out, chart.BarMarker{
+					Timestamp: b.Timestamp,
+					Position:  chart.MarkerAboveBar,
+					Shape:     chart.MarkerArrowDown,
+					Text:      "顶",
+					Color:     core.RGBA(0xf47578, 1),
+				})
+				upRun = 0
+			}
+		case b.Close < sl[i-4].Close:
+			dnRun++
+			upRun = 0
+			if dnRun <= 9 {
+				out = append(out, chart.BarMarker{
+					Timestamp: b.Timestamp,
+					Position:  chart.MarkerBelowBar,
+					Shape:     chart.MarkerText,
+					Text:      fmt.Sprintf("%d", dnRun),
+					Color:     core.RGBA(0x38bc95, 1),
+				})
+			}
+			if dnRun == 9 {
+				out = append(out, chart.BarMarker{
+					Timestamp: b.Timestamp,
+					Position:  chart.MarkerBelowBar,
+					Shape:     chart.MarkerArrowUp,
+					Text:      "底",
+					Color:     core.RGBA(0x38bc95, 1),
+				})
+				dnRun = 0
+			}
+		default:
+			upRun, dnRun = 0, 0
 		}
-		val = closeVal
+	}
+	if len(sl) > 12 {
+		b := sl[len(sl)-6]
+		out = append(out, chart.BarMarker{
+			Timestamp: b.Timestamp,
+			Position:  chart.MarkerBelowBar,
+			Shape:     chart.MarkerArrowUp,
+			Text:      "突破",
+			Color:     core.RGBA(0xf59e0b, 1),
+		})
+	}
+	return out
+}
+
+func demoBars() []chart.Bar {
+	return demoBarsFor("1d")
+}
+
+func demoBarsFor(interval string) []chart.Bar {
+	const count = 320
+	out := make([]chart.Bar, count)
+	start := time.Date(2026, time.January, 5, 9, 30, 0, 0, time.UTC)
+	if interval == "1d" || interval == "1w" {
+		start = time.Date(2026, time.January, 5, 0, 0, 0, 0, time.UTC)
+	}
+	var step time.Duration
+	scale, volScale, phase := 1.0, 1.0, 0.0
+	switch interval {
+	case "15m":
+		step, scale, volScale, phase = 15*time.Minute, 0.35, 0.22, 1.2
+	case "1h":
+		step, scale, volScale, phase = time.Hour, 0.55, 0.45, 2.4
+	case "4h":
+		step, scale, volScale, phase = 4*time.Hour, 0.80, 0.72, 3.6
+	case "1w":
+		step, scale, volScale, phase = 7*24*time.Hour, 1.95, 4.2, 0.7
+	default: // "1d"
+		step, scale, volScale, phase = 0, 1.0, 1.0, 0.0
+	}
+
+	lastClose := 104.0
+	for i := range out {
+		f := float64(i) + phase
+		open := lastClose + math.Sin(f*2.23)*1.4*scale
+		lastClose = open + (math.Sin(f*.285)*2.7+math.Cos(f*1.7)*1.9+.20)*scale
+		if i > 0 {
+			if step == 0 {
+				for {
+					start = start.AddDate(0, 0, 1)
+					if start.Weekday() != time.Saturday && start.Weekday() != time.Sunday {
+						break
+					}
+				}
+			} else {
+				start = start.Add(step)
+			}
+		}
+		out[i] = chart.Bar{
+			Timestamp: start.UnixMilli(),
+			Open:      open,
+			High:      max(open, lastClose) + (.8+math.Abs(math.Sin(f*1.3)))*scale,
+			Low:       min(open, lastClose) - (.8+math.Abs(math.Cos(f*.9)))*scale,
+			Close:     lastClose,
+			Volume:    (85000 + 28000*math.Abs(lastClose-open)/max(0.2, scale) + 50000*math.Abs(math.Sin(f*.81))) * volScale,
+		}
 	}
 	return out
 }

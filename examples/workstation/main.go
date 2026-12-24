@@ -1,473 +1,350 @@
-// Command workstation is the native Chinese four-skin desktop demo for KLineChart-nsgo,
-// built strictly on the public klinechart package API.
+// The workstation is a host app using only KLineChart's public API.
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
-	klinechart "github.com/shenjing023/KLineChart-nsgo"
+	chart "github.com/shenjing023/KLineChart-nsgo"
+)
+
+const (
+	appWindowTitle = "KLineChart-nsgo"
+	defaultWindowW = 1190
+	defaultWindowH = 760
 )
 
 func main() {
-	skinFlag := flag.String("skin", "obsidian", "Workstation skin: obsidian, paper, studio, terminal")
+	input := flag.String("csv", "", "CSV 行情路径: timestamp,open,high,low,close,volume (Unix 毫秒)")
+	drawingFile := flag.String("drawings", "", "可选画线持久化 JSON 文件路径")
+	symbol := flag.String("symbol", "", "可选 CSV 品种代码（默认取文件名）")
+	interval := flag.String("interval", "source", "可选 CSV 周期元信息")
+	live := flag.Bool("live-stdin", false, "先加载完整 CSV 历史，再从标准输入逐行接收实时 OHLCV")
+	styles := flag.String("style", "candle", "主图形态: candle, hollow, ohlc, line 或 area")
+	extra := flag.String("indicator", "", "可选附图指标: "+strings.Join(extraIndicators[1:], ", "))
+	skinFlag := flag.String("skin", string(skinObsidian), "界面皮肤: obsidian, paper, studio 或 terminal")
+	exportDir := flag.String("export-dir", "", "可选 PNG 快照导出目录（默认当前目录）")
 	flag.Parse()
+
+	sty, ok := parsePriceStyle(*styles)
+	if !ok {
+		fmt.Fprintln(os.Stderr, "未知的 -style 参数:", *styles)
+		os.Exit(2)
+	}
+	ind := strings.ToUpper(strings.TrimSpace(*extra))
+	if !slices.Contains(extraIndicators[:], ind) {
+		fmt.Fprintln(os.Stderr, "未知的 -indicator 参数:", *extra)
+		os.Exit(2)
+	}
+	sk, ok := parseSkinID(*skinFlag)
+	if !ok {
+		fmt.Fprintln(os.Stderr, "未知的 -skin 参数:", *skinFlag)
+		os.Exit(2)
+	}
+	if *live && *input == "" {
+		fmt.Fprintln(os.Stderr, "-live-stdin 需要配合 -csv history.csv 使用")
+		os.Exit(2)
+	}
+	var feed io.ReadCloser
+	if *live {
+		feed = os.Stdin
+	}
+	bars := demoBars()
+	external := false
+	if *input != "" {
+		external = true
+		f, err := os.Open(*input)
+		if err == nil {
+			bars, err = loadCSV(f)
+			_ = f.Close()
+		}
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+	}
+	data := demoDataID
+	if *input != "" {
+		if *symbol == "" {
+			*symbol = filepath.Base(*input)
+		}
+		data = chart.Series{Symbol: *symbol, Interval: *interval}
+	}
+	applyWindowBranding(appWindowTitle)
 	nsgo.Run(func(cx *core.Scope) core.Node {
-		return buildWorkstation(cx, *skinFlag).view()
-	}, nsgo.WindowSize(1280, 760))
+		return makeWorkstation(cx, bars, data, *drawingFile, hostOptions{
+			feed: feed, style: sty, indicator: ind, skin: sk, externalData: external, exportDir: *exportDir,
+		})
+	}, nsgo.WindowSize(defaultWindowW, defaultWindowH))
 }
 
-// Root builds the default obsidian workstation view.
-func Root(cx *core.Scope) core.Node {
-	return buildWorkstation(cx, "obsidian").view()
+func Workstation(cx *core.Scope, bars []chart.Bar) core.Node {
+	return workstation(cx, bars, demoDataID, "")
+}
+
+func workstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawingPath string) core.Node {
+	return makeWorkstation(cx, bars, meta, drawingPath, hostOptions{})
+}
+
+type hostOptions struct {
+	feed         io.ReadCloser
+	style        chart.PriceStyle
+	indicator    string
+	skin         skinID
+	externalData bool
+	exportDir    string
+	syncGroup    *chart.SyncGroup
 }
 
 type workstationApp struct {
 	cx          *core.Scope
-	loc         *time.Location
-	chart       *klinechart.Chart
-	splitChart  *klinechart.Chart
-	chartH      float64
-	syncGroup   *klinechart.SyncGroup
-	skin        *core.Signal[workstationSkin]
-	symIdx      *core.Signal[int]
-	ivIdx       *core.Signal[int]
-	priceStyle  *core.Signal[klinechart.PriceStyle]
-	fitAll      *core.Signal[bool]
-	compareOn   *core.Signal[bool]
-	splitOn     *core.Signal[bool]
-	bollOn      *core.Signal[bool]
-	macdOn      *core.Signal[bool]
-	vwapOn      *core.Signal[bool]
-	statusText  *core.Signal[string]
-	allBars     []klinechart.Bar
-	loadedStart int
-	loadedEnd   int
-	compareBars []klinechart.Bar
+	c           *chart.Chart
+	subChart    *chart.Chart
+	syncGroup   *chart.SyncGroup
+	o           hostOptions
+	meta        chart.Series
+	drawingPath string
+
+	curBars    []chart.Bar
+	head, end  int
+	epoch      uint64
+	saved      chart.OverlayDocument
+	savedOK    bool
+	stopReplay func() bool
+	lastSize   core.Size
+	exportBusy bool
+
+	status         *core.Signal[string]
+	hoverHint      *core.Signal[string]
+	skinSig        *core.Signal[skinID]
+	inspectorOpen  *core.Signal[bool]
+	priceStyleSig  *core.Signal[chart.PriceStyle]
+	scaleModeSig   *core.Signal[chart.ScaleMode]
+	tooltipModeSig *core.Signal[chart.TooltipMode]
+	magnetModeSig  *core.Signal[chart.MagnetMode]
+	maximizedSig   *core.Signal[chart.PaneID]
+	compareOn      *core.Signal[bool]
+	maVisible      *core.Signal[bool]
+	vwapVisible    *core.Signal[bool]
+	maPresetExt    *core.Signal[bool]
+	sarEnabled     *core.Signal[bool]
+	volEnhanced    *core.Signal[bool]
+	markersEnabled *core.Signal[bool]
+	extraInd       *core.Signal[string]
+	replaying      *core.Signal[bool]
+	timeframeSig   *core.Signal[string]
+	latestQuote    *core.Signal[quoteSnap]
+	loadedCount    *core.Signal[int]
+	totalCount     *core.Signal[int]
+	winSize        *core.Signal[core.Size]
+	splitEnabled   *core.Signal[bool]
+	syncTimeRange  *core.Signal[bool]
+	splitVisible   *core.Memo[bool]
 }
 
-func buildWorkstation(cx *core.Scope, initialSkin string) *workstationApp {
-	loc := shanghaiTZ()
-	sk := skinByID(initialSkin)
+func parsePriceStyle(raw string) (chart.PriceStyle, bool) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "candle", "candles":
+		return chart.PriceCandles, true
+	case "hollow":
+		return chart.PriceHollow, true
+	case "ohlc":
+		return chart.PriceOHLC, true
+	case "line":
+		return chart.PriceLine, true
+	case "area":
+		return chart.PriceArea, true
+	default:
+		return "", false
+	}
+}
 
-	c := klinechart.New(cx, klinechart.Options{
-		Height: 610,
-		TestID: "workstation-chart",
-		Theme:  &sk.ChartTheme,
+type mid7Kernel struct{}
+
+func (mid7Kernel) ComputeRange(_ *time.Location, src chart.ComputeBarView, _ []chart.ComputeSeriesView, out chart.ComputeOutputWriter, from, to int, _ bool) {
+	for i := from; i < to; i++ {
+		if i < 6 {
+			out.Set(i, 0, math.NaN())
+			continue
+		}
+		b0 := src.Bar(i - 6)
+		hi, lo := b0.High, b0.Low
+		for j := i - 5; j <= i; j++ {
+			b := src.Bar(j)
+			hi = max(hi, b.High)
+			lo = min(lo, b.Low)
+		}
+		out.Set(i, 0, (hi+lo)*0.5)
+	}
+}
+
+func (k mid7Kernel) UpdateTail(tz *time.Location, src chart.ComputeBarView, inputs []chart.ComputeSeriesView, out chart.ComputeOutputWriter, _ bool) {
+	n := src.Len()
+	if n == 0 {
+		return
+	}
+	k.ComputeRange(tz, src, inputs, out, n-1, n, false)
+}
+
+func makeWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawingPath string, o hostOptions) core.Node {
+	_, node := newWorkstation(cx, bars, meta, drawingPath, o)
+	return node
+}
+
+func newWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawingPath string, o hostOptions) (*workstationApp, core.Node) {
+	initialSkin := o.skin
+	if initialSkin == "" {
+		initialSkin = skinObsidian
+	}
+	initSpec := lookupSkin(initialSkin)
+	initTheme := initSpec.theme
+	initLayout := computeLayout(initialSkin, defaultWindowW, defaultWindowH, true)
+
+	c := chart.New(cx, chart.Options{
+		Height: core.Points(initLayout.chart.h),
+		TestID: "work-chart",
+		Theme:  &initTheme,
 	})
-	c.SetTimezone(loc)
-	c.SetRightOffsetBars(10)
+	c.SetRightOffsetBars(8)
+	c.SetCursorAxisBadgesVisible(true)
 	c.SetLastPriceLineVisible(true)
 	c.SetPaneLegendsVisible(true)
-	c.SetCursorAxisBadgesVisible(true)
-	_ = c.SetTooltipMode(klinechart.TooltipFixed)
-	_ = c.RegisterOverlay(riskRewardBoxSpec{})
-
-	sg := klinechart.NewSyncGroup(klinechart.SyncOptions{Crosshair: true, TimeRange: true})
-	_ = sg.Add(c)
-
-	app := &workstationApp{
-		cx:         cx,
-		loc:        loc,
-		chart:      c,
-		chartH:     610,
-		syncGroup:  sg,
-		skin:       core.NewSignal(cx, sk),
-		symIdx:     core.NewSignal(cx, 0),
-		ivIdx:      core.NewSignal(cx, 0),
-		priceStyle: core.NewSignal(cx, klinechart.PriceCandles),
-		fitAll:     core.NewSignal(cx, false),
-		compareOn:  core.NewSignal(cx, true),
-		splitOn:    core.NewSignal(cx, false),
-		bollOn:     core.NewSignal(cx, true),
-		macdOn:     core.NewSignal(cx, true),
-		vwapOn:     core.NewSignal(cx, false),
-		statusText: core.NewSignal(cx, "就绪 · 双轴对比与盈亏比插件已启用"),
+	mustSetup(c.RegisterOverlay(riskRewardBoxSpec{}))
+	if o.style != "" {
+		_ = c.SetPriceStyle(o.style)
 	}
-	app.loadSeries(0, 0)
-	return app
-}
 
-func (a *workstationApp) loadSeries(symIdx, ivIdx int) {
-	sym := workstationSymbols[symIdx]
-	iv := workstationIntervals[ivIdx]
-	a.allBars = generateWorkstationBars(sym, iv, 320, a.loc)
-	a.compareBars = generateCompareIndex(a.allBars)
-	a.loadedStart = 80
-	a.loadedEnd = 280
-
-	slice := a.allBars[a.loadedStart:a.loadedEnd]
-	_, _ = a.chart.SetSeries(klinechart.Series{Symbol: sym.Code, Interval: iv.Code}, slice)
-	a.syncIndicators()
-	a.syncCompare()
-	a.seedDefaultOverlays(slice)
-	a.fitAll.Set(false)
-	a.symIdx.Set(symIdx)
-	a.ivIdx.Set(ivIdx)
-	a.statusText.Set(fmt.Sprintf("%s %s · %s · 已载入 %d 根", sym.Code, sym.Name, iv.Label, len(slice)))
-}
-
-func (a *workstationApp) syncIndicators() {
-	if a.bollOn.Get() {
-		_ = a.chart.AddIndicator("ws-boll", "BOLL", klinechart.PricePane)
-	} else {
-		a.chart.RemoveIndicator("ws-boll")
+	syncGroup := o.syncGroup
+	if syncGroup == nil {
+		syncGroup = chart.NewSyncGroup(chart.SyncOptions{Crosshair: true, TimeRange: false})
 	}
-	if a.macdOn.Get() {
-		_ = a.chart.AddPane(klinechart.PaneOptions{ID: "macd", Label: "MACD (12,26,9)", Weight: 1.0})
-		_ = a.chart.AddIndicator("ws-macd", "MACD", "macd")
-	} else {
-		a.chart.RemoveIndicator("ws-macd")
-		_ = a.chart.RemovePane("macd")
-	}
-	a.chart.SetAveragePriceLineVisible(a.vwapOn.Get())
-}
+	_ = syncGroup.Add(c)
 
-func (a *workstationApp) syncCompare() {
-	a.chart.RemoveCompareSeries("ws-hs300")
-	if a.compareOn.Get() {
-		_ = a.chart.AddAxis(klinechart.PricePane, klinechart.AxisOptions{
-			ID:        "left",
-			Side:      klinechart.AxisLeft,
-			Mode:      klinechart.ScaleLinear,
-			Precision: 0,
-		})
-		_ = a.chart.AddCompareSeries(
-			"ws-hs300",
-			klinechart.PricePane,
-			"left",
-			klinechart.AlignExact,
-			a.skin.Get().CompareCol,
-			"沪深300",
-			a.compareBars[a.loadedStart:a.loadedEnd],
-		)
-	} else {
-		_ = a.chart.RemoveAxis(klinechart.PricePane, "left")
+	a := &workstationApp{
+		cx:             cx,
+		c:              c,
+		syncGroup:      syncGroup,
+		o:              o,
+		meta:           meta,
+		drawingPath:    drawingPath,
+		lastSize:       core.Size{Width: defaultWindowW, Height: defaultWindowH},
+		status:         core.NewSignal(cx, "就绪"),
+		hoverHint:      core.NewSignal(cx, ""),
+		skinSig:        core.NewSignal(cx, initialSkin),
+		inspectorOpen:  core.NewSignal(cx, true),
+		priceStyleSig:  core.NewSignal(cx, c.PriceStyle()),
+		scaleModeSig:   core.NewSignal(cx, chart.ScaleLinear),
+		tooltipModeSig: core.NewSignal(cx, c.TooltipMode()),
+		magnetModeSig:  core.NewSignal(cx, c.MagnetMode()),
+		maximizedSig:   core.NewSignal(cx, c.MaximizedPane()),
+		compareOn:      core.NewSignal(cx, false),
+		maVisible:      core.NewSignal(cx, c.DefaultAveragesVisible()),
+		vwapVisible:    core.NewSignal(cx, c.AveragePriceLineVisible()),
+		maPresetExt:    core.NewSignal(cx, false),
+		sarEnabled:     core.NewSignal(cx, false),
+		volEnhanced:    core.NewSignal(cx, false),
+		markersEnabled: core.NewSignal(cx, false),
+		extraInd:       core.NewSignal(cx, o.indicator),
+		replaying:      core.NewSignal(cx, false),
+		timeframeSig:   core.NewSignal(cx, meta.Interval),
+		latestQuote:    core.NewSignal(cx, quoteSnap{}),
+		winSize:        core.NewSignal(cx, core.Size{Width: defaultWindowW, Height: defaultWindowH}),
+		splitEnabled:   core.NewSignal(cx, false),
+		syncTimeRange:  core.NewSignal(cx, false),
 	}
-}
-
-func (a *workstationApp) seedDefaultOverlays(slice []klinechart.Bar) {
-	if len(slice) < 40 {
-		return
-	}
-	b0 := slice[len(slice)-36]
-	b1 := slice[len(slice)-14]
-	lo := min(b0.Low, b1.Low)
-	hi := max(b0.High, b1.High)
-	_ = a.chart.AddOverlay(klinechart.Overlay{
-		ID:   "ws-rr-sample",
-		Kind: kindRiskRewardBox,
-		Pane: klinechart.PricePane,
-		Points: []klinechart.Anchor{
-			{Timestamp: b0.Timestamp, Value: lo},
-			{Timestamp: b1.Timestamp, Value: hi + (hi-lo)*0.35},
-		},
-		Props: json.RawMessage(`{"stopRatio":0.32}`),
+	a.splitVisible = core.NewMemo(cx, func() bool {
+		return !a.o.externalData && a.o.feed == nil && a.splitEnabled.Get() && float64(a.winSize.Get().Width) >= 760
 	})
-	_ = a.chart.AddOverlay(klinechart.Overlay{
-		ID:     "ws-support",
-		Kind:   klinechart.OverlayHorizontalLine,
-		Pane:   klinechart.PricePane,
-		Points: []klinechart.Anchor{{Timestamp: b0.Timestamp, Value: lo}},
-		Style:  &klinechart.OverlayStyle{Dashed: true, LineWidth: 1.2},
-	})
-}
 
-func (a *workstationApp) setSkin(id string) {
-	sk := skinByID(id)
-	a.skin.Set(sk)
-	a.chart.SetTheme(sk.ChartTheme)
-	if a.splitChart != nil {
-		a.splitChart.SetTheme(sk.ChartTheme)
+	mustSetup(c.AddPane(chart.PaneOptions{ID: "macd", Label: "MACD 12 / 26 / 9"}))
+	mustSetup(c.AddIndicator("macd-default", "MACD", "macd"))
+	mustSetup(c.AddPane(chart.PaneOptions{ID: "trend", Label: "自定义指标 · 7周期高低中轨", Weight: .8}))
+	mustSetup(c.RegisterIndicator("MID7", chart.ComputeNodeSpec{
+		ID:       "MID7",
+		Label:    "7周期高低中轨",
+		Lookback: 7,
+		Outputs:  []chart.ComputePlotSpec{{Name: "MID7", Kind: chart.PlotLine, Color: core.RGBA(0xe5a451, 1)}},
+		Factory:  func() chart.ComputeKernel { return mid7Kernel{} },
+	}))
+	mustSetup(c.AddIndicator("midpoint-host", "MID7", "trend"))
+	maExtDef, maExtErr := chart.NewMA(5, 10, 20, 60, 120)
+	mustSetup(maExtErr)
+	mustSetup(c.RegisterIndicator("MA-EXT", maExtDef))
+
+	a.curBars = bars
+	a.head, a.end = len(a.curBars)/4, max(1, len(a.curBars)*4/5)
+	a.end = min(a.end, len(a.curBars))
+	if o.indicator != "" {
+		mustSetup(c.AddPane(chart.PaneOptions{ID: "extra", Label: "附图指标"}))
+		mustSetup(c.AddIndicator("extra", o.indicator, "extra"))
 	}
-	if a.compareOn.Get() {
-		a.syncCompare()
+	if o.feed != nil {
+		a.head, a.end = 0, len(a.curBars)
 	}
-	a.statusText.Set("皮肤已切换：" + sk.Name)
-}
-
-func (a *workstationApp) toggleCompare() {
-	a.compareOn.Set(!a.compareOn.Get())
-	a.syncCompare()
-}
-
-func (a *workstationApp) toggleFitAll() {
-	next := !a.fitAll.Get()
-	a.fitAll.Set(next)
-	a.chart.SetFitAll(next)
-}
-
-func (a *workstationApp) toggleBOLL() {
-	a.bollOn.Set(!a.bollOn.Get())
-	a.syncIndicators()
-}
-
-func (a *workstationApp) toggleMACD() {
-	a.macdOn.Set(!a.macdOn.Get())
-	a.syncIndicators()
-}
-
-func (a *workstationApp) toggleVWAP() {
-	a.vwapOn.Set(!a.vwapOn.Get())
-	a.syncIndicators()
-}
-
-func (a *workstationApp) loadOlder() {
-	if a.loadedStart <= 0 {
-		a.statusText.Set("无更多历史数据")
-		return
-	}
-	nextStart := max(0, a.loadedStart-40)
-	if err := a.chart.PrependHistory(a.allBars[nextStart:a.loadedStart]); err != nil {
-		a.statusText.Set("前插失败：" + err.Error())
-		return
-	}
-	a.loadedStart = nextStart
-	if a.compareOn.Get() {
-		a.syncCompare()
-	}
-	a.statusText.Set(fmt.Sprintf("已前插历史 · 当前 %d 根", a.chart.Len()))
-}
-
-func (a *workstationApp) stepLiveBar() {
-	if a.loadedEnd >= len(a.allBars) {
-		a.statusText.Set("模拟行情已到末尾")
-		return
-	}
-	bar := a.allBars[a.loadedEnd]
-	if err := a.chart.UpdateBar(bar); err != nil {
-		a.statusText.Set("更新失败：" + err.Error())
-		return
-	}
-	a.loadedEnd++
-	a.statusText.Set(fmt.Sprintf("实时更新 · 最新收盘 %.2f", bar.Close))
-}
-
-func (a *workstationApp) exportPNG() {
-	enc, err := a.chart.PreparePNG(klinechart.ExportOptions{Width: 1280, Height: 720, PixelRatio: 1.5})
+	initialSlice := a.curBars[a.head:a.end]
+	epoch, err := c.SetSeries(meta, initialSlice)
 	if err != nil {
-		a.statusText.Set("导出失败：" + err.Error())
-		return
+		return nil, core.Text{Content: "无法加载行情数据: " + err.Error()}
 	}
-	go func() {
-		var buf bytes.Buffer
-		encErr := enc(&buf)
-		outPath := filepath.Join(os.TempDir(), fmt.Sprintf("klinechart-export-%d.png", time.Now().Unix()))
-		if encErr == nil {
-			encErr = os.WriteFile(outPath, buf.Bytes(), 0644)
-		}
-		a.cx.Post(func() {
-			if encErr != nil {
-				a.statusText.Set("导出失败：" + encErr.Error())
-			} else {
-				a.statusText.Set("已导出 PNG：" + outPath)
+	a.epoch = epoch
+	a.syncLatestFromSlice(initialSlice)
+	a.loadedCount = core.NewSignal(cx, len(initialSlice))
+	a.totalCount = core.NewSignal(cx, len(a.curBars))
+
+	if o.feed != nil {
+		ctx := cx.Context()
+		barCount := len(initialSlice)
+		go streamBars(ctx, o.feed, cx.Post, func(b chart.Bar) error {
+			if err := c.UpdateSeries(a.epoch, b); err != nil {
+				return err
 			}
+			previous := a.latestQuote.Get()
+			if !previous.valid || b.Timestamp > previous.bar.Timestamp {
+				barCount++
+			}
+			a.pushQuote(b)
+			return nil
+		}, func(n int, last int64, err error) {
+			if err != nil {
+				a.notify("", err)
+				return
+			}
+			cx.Batch(func() {
+				a.loadedCount.Set(barCount)
+				a.totalCount.Set(barCount)
+				a.status.Set(fmt.Sprintf("已接收实时流 %d 条 · 最新时间戳 %d", n, last))
+			})
 		})
-	}()
-}
-
-func (a *workstationApp) chip(testID, label string, active func() bool, onPress func()) core.Node {
-	return core.View{
-		TestID: testID,
-		OnPress: func(core.PressEvent) {
-			onPress()
-		},
-		StyleFunc: func() core.Style {
-			sk := a.skin.Get()
-			bg := sk.ControlBG
-			if active != nil && active() {
-				bg = sk.ActiveBG
-			}
-			return core.Style{
-				Background:   bg,
-				BorderColor:  sk.Border,
-				BorderWidth:  1,
-				CornerRadius: 4,
-				Padding:      core.Edges{Top: 4, Bottom: 4, Left: 8, Right: 8},
-			}
-		},
-		Children: []core.Node{
-			core.Text{
-				Content: label,
-				StyleFunc: func() core.Style {
-					sk := a.skin.Get()
-					col := sk.Text
-					if active != nil && active() {
-						col = rgb(0xffffff)
-					}
-					return core.Style{FontSize: 12, FontWeight: 500, Color: col}
-				},
-			},
-		},
 	}
-}
 
-func (a *workstationApp) view() core.Node {
-	return core.View{
-		TestID: "workstation-root",
-		StyleFunc: func() core.Style {
-			return core.Style{
-				Width:      core.Pct(100),
-				Height:     core.Pct(100),
-				Background: a.skin.Get().WindowBG,
-				Padding:    core.All(8),
-				Gap:        6,
+	if drawingPath != "" {
+		doc, err := readDrawings(drawingPath)
+		if err == nil {
+			if err = c.RestoreOverlays(doc); err == nil {
+				a.saved, a.savedOK = doc, true
 			}
-		},
-		Children: []core.Node{
-			// Top primary bar: symbol, interval, styles, dual-Y, FitAll, skins, export.
-			core.View{
-				TestID: "ws-topbar",
-				StyleFunc: func() core.Style {
-					sk := a.skin.Get()
-					return core.Style{
-						Width:        core.Pct(100),
-						Direction:    core.Row,
-						Wrap:         core.Wrap,
-						AlignItems:   core.AlignCenter,
-						Gap:          6,
-						Padding:      core.Edges{Top: 6, Bottom: 6, Left: 10, Right: 10},
-						Background:   sk.SurfaceBG,
-						BorderColor:  sk.Border,
-						BorderWidth:  1,
-						CornerRadius: 6,
-					}
-				},
-				Children: []core.Node{
-					a.chip("sym-0", "茅台", func() bool { return a.symIdx.Get() == 0 }, func() { a.loadSeries(0, a.ivIdx.Get()) }),
-					a.chip("sym-1", "五粮液", func() bool { return a.symIdx.Get() == 1 }, func() { a.loadSeries(1, a.ivIdx.Get()) }),
-					a.chip("sym-2", "宁德", func() bool { return a.symIdx.Get() == 2 }, func() { a.loadSeries(2, a.ivIdx.Get()) }),
-					a.chip("iv-0", "日线", func() bool { return a.ivIdx.Get() == 0 }, func() { a.loadSeries(a.symIdx.Get(), 0) }),
-					a.chip("iv-1", "60分", func() bool { return a.ivIdx.Get() == 1 }, func() { a.loadSeries(a.symIdx.Get(), 1) }),
-					a.chip("style-candles", "蜡烛", func() bool { return a.priceStyle.Get() == klinechart.PriceCandles }, func() {
-						a.priceStyle.Set(klinechart.PriceCandles)
-						_ = a.chart.SetPriceStyle(klinechart.PriceCandles)
-					}),
-					a.chip("style-area", "面积", func() bool { return a.priceStyle.Get() == klinechart.PriceArea }, func() {
-						a.priceStyle.Set(klinechart.PriceArea)
-						_ = a.chart.SetPriceStyle(klinechart.PriceArea)
-					}),
-					a.chip("toggle-fitall", "全景", func() bool { return a.fitAll.Get() }, a.toggleFitAll),
-					a.chip("toggle-compare", "左轴对比", func() bool { return a.compareOn.Get() }, a.toggleCompare),
-					a.chip("toggle-boll", "BOLL", func() bool { return a.bollOn.Get() }, a.toggleBOLL),
-					a.chip("toggle-macd", "MACD", func() bool { return a.macdOn.Get() }, a.toggleMACD),
-					a.chip("toggle-vwap", "VWAP", func() bool { return a.vwapOn.Get() }, a.toggleVWAP),
-					a.chip("toggle-split", "分屏联动", func() bool { return a.splitOn.Get() }, func() { a.splitOn.Set(!a.splitOn.Get()) }),
-					a.chip("act-older", "前插", nil, a.loadOlder),
-					a.chip("act-live", "新K线", nil, a.stepLiveBar),
-					a.chip("act-png", "导出PNG", nil, a.exportPNG),
-					a.chip("skin-obsidian", "曜石", func() bool { return a.skin.Get().ID == "obsidian" }, func() { a.setSkin("obsidian") }),
-					a.chip("skin-paper", "宣纸", func() bool { return a.skin.Get().ID == "paper" }, func() { a.setSkin("paper") }),
-					a.chip("skin-studio", "暗灰", func() bool { return a.skin.Get().ID == "studio" }, func() { a.setSkin("studio") }),
-					a.chip("skin-terminal", "终端", func() bool { return a.skin.Get().ID == "terminal" }, func() { a.setSkin("terminal") }),
-				},
-			},
-
-			// Low-frequency drawing toolbar: subscribes ONLY to toolRev & overlayMetaRev.
-			core.View{
-				TestID: "ws-drawbar",
-				StyleFunc: func() core.Style {
-					sk := a.skin.Get()
-					return core.Style{
-						Width:        core.Pct(100),
-						Direction:    core.Row,
-						AlignItems:   core.AlignCenter,
-						Gap:          6,
-						Padding:      core.Edges{Top: 5, Bottom: 5, Left: 10, Right: 10},
-						Background:   sk.SurfaceBG,
-						BorderColor:  sk.Border,
-						BorderWidth:  1,
-						CornerRadius: 6,
-					}
-				},
-				Children: []core.Node{
-					a.chip("tool-idle", "浏览", func() bool { return a.chart.ActiveTool() == klinechart.ToolIdle }, func() { a.chart.SetTool(klinechart.ToolIdle, "") }),
-					a.chip("tool-trend", "趋势线", func() bool { return a.chart.ActiveDrawingKind() == klinechart.OverlayTrendLine }, func() { a.chart.SetTool(klinechart.ToolDrawing, klinechart.OverlayTrendLine) }),
-					a.chip("tool-hline", "水平线", func() bool { return a.chart.ActiveDrawingKind() == klinechart.OverlayHorizontalLine }, func() { a.chart.SetTool(klinechart.ToolDrawing, klinechart.OverlayHorizontalLine) }),
-					a.chip("tool-rr", "盈亏比框", func() bool { return a.chart.ActiveDrawingKind() == kindRiskRewardBox }, func() { a.chart.SetTool(klinechart.ToolDrawing, kindRiskRewardBox) }),
-					a.chip("tool-measure", "测距", func() bool { return a.chart.ActiveTool() == klinechart.ToolMeasure }, func() { a.chart.SetTool(klinechart.ToolMeasure, "") }),
-					a.chip("tool-boxzoom", "框选放大", func() bool { return a.chart.ActiveTool() == klinechart.ToolBoxZoom }, func() { a.chart.SetTool(klinechart.ToolBoxZoom, "") }),
-					a.chip("act-undo", "撤销", func() bool { return a.chart.CanUndo() }, func() { a.chart.Undo() }),
-					a.chip("act-redo", "重做", func() bool { return a.chart.CanRedo() }, func() { a.chart.Redo() }),
-					core.Text{
-						TestID: "ws-status",
-						ContentFunc: func() string {
-							sel := a.chart.SelectedOverlay()
-							if sel != "" {
-								return a.statusText.Get() + " · 选中:" + sel
-							}
-							return a.statusText.Get()
-						},
-						StyleFunc: func() core.Style {
-							return core.Style{FontSize: 12, Color: a.skin.Get().Muted}
-						},
-					},
-				},
-			},
-
-			// Main chart area (with optional synced split-screen sub-chart wrapped in core.Untracked).
-			core.View{
-				Style: core.Style{
-					Width:     core.Pct(100),
-					FlexGrow:  1,
-					Direction: core.Row,
-					Gap:       6,
-				},
-				OnLayout: func(b core.Bounds) {
-					h := float64(b.Size.Height)
-					if h >= 140 {
-						a.chartH = h
-						a.chart.SetHeight(h)
-						if a.splitChart != nil {
-							a.splitChart.SetHeight(h)
-						}
-					}
-				},
-				Children: []core.Node{
-					core.View{
-						Style:    core.Style{FlexGrow: 1, Height: core.Pct(100)},
-						Children: []core.Node{a.chart.View()},
-					},
-					core.Dynamic(func(sc *core.Scope) core.Node {
-						if !a.splitOn.Get() {
-							return nil
-						}
-						return core.Untracked(sc, func() core.Node {
-							sk := a.skin.Get()
-							sec := klinechart.New(sc, klinechart.Options{
-								Height: core.Points(max(140.0, a.chartH)),
-								TestID: "workstation-split-chart",
-								Theme:  &sk.ChartTheme,
-							})
-							a.splitChart = sec
-							sc.Cleanup(func() {
-								if a.splitChart == sec {
-									a.splitChart = nil
-								}
-							})
-							sec.SetTimezone(a.loc)
-							sec.SetPaneLegendsVisible(true)
-							sec.SetCursorAxisBadgesVisible(true)
-							_ = sec.SetTooltipMode(klinechart.TooltipFixed)
-							sym := workstationSymbols[a.symIdx.Get()]
-							subBars := generateWorkstationBars(sym, workstationIntervals[1], 240, a.loc)
-							_, _ = sec.SetSeries(klinechart.Series{Symbol: sym.Code, Interval: "60m"}, subBars)
-							_ = a.syncGroup.Add(sec)
-							return core.View{
-								Style:    core.Style{FlexGrow: 1, Height: core.Pct(100)},
-								Children: []core.Node{sec.View()},
-							}
-						})
-					}),
-				},
-			},
-		},
+		}
+		if err != nil && !os.IsNotExist(err) {
+			a.notify("", err)
+		}
 	}
+
+	if o.feed == nil {
+		trigger := 30
+		if o.externalData {
+			trigger = 0
+		} // CSV browsing stays manual.
+		c.SetHistoryHandler(trigger, a.historyProvider)
+	}
+
+	return a, a.rootView()
 }
