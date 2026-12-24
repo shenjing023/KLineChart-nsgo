@@ -1,47 +1,44 @@
 # 渲染分层与性能红线
 
-> 适用场景：修改 `render*.go`、`chart.go`（`View()`）、`pan.go`、`crosshair.go`、`legends.go`、`last_price.go`、`display_badges.go`、`box_zoom.go` 或优化帧率与内存时加载。历史实测记录见 [docs/PERFORMANCE.md](../PERFORMANCE.md)。
+> 适用场景：修改 `internal/render/*`、`internal/raster/*`、`view.go`、`chart.go`（`commit()` 与 `pointerPan()`）或优化帧率与内存时加载。历史实测记录见 [docs/PERFORMANCE.md](../PERFORMANCE.md)。
 
 ## 1. Canvas 分层架构（自底向上）
 
-`(*Chart).View()` 将画面拆为独立订阅不同 `core.Signal` / `core.Memo` 的覆盖层，严禁把高频交互合并回底图：
+`(*Chart).View()` 通过按 `render.Scope` 调度的单轨管线（`internal/render/Pipeline`）与直连分层修订信号拆分画布，可选图层通过 `Chart.commit()` 末尾集中同步的 6 路布尔信号按需 `core.Dynamic` 挂载，严禁把高频交互合并回底图：
 
-| 层级 TestID | 渲染内容 | 订阅的失效信号 | 设计目的 |
+| 层级 TestID | 渲染内容与 `render.Scope` | 订阅的修订 / 挂载信号 | 设计目的 |
 | --- | --- | --- | --- |
-| `<id>-plot` | 网格、坐标轴、蜡烛/折线/面积、成交量、均线、指标（不含可见末根与拖动态） | `plotRevision`、`slide` | 最重图层，仅在数据全量/缩放/量程变化/布局变化时重录 |
-| `<id>-tail` | 仅覆盖最新一根 K 线的窄画布区域 | `tailRevision`、`revision`、`slide` | 10 Hz 实时末根同量程更新的局部快路径 |
-| `<id>-pan` | 保留式拖动条带（原生 DPI 快照平移） | `slide` | 拖动时直接 `Transform` 平移，避免每帧重绘全图 |
-| `<id>-last-price` + `-last-price-value` | 最新价水平虚线与右轴实时价签（按需 `Dynamic` 挂载） | `lastPriceEnabled`、`lastPrice`、`lastPriceBadge` | 关闭时零节点开销；末根更新轻量刷新 |
-| `<id>-legends` | 各窗格左上角动态数值图例（悬停读光标，离开读末根） | `legendsEnabled`、`legendIndex` | 移动光标仅刷图例层，不碰底图 |
-| `<id>-drawings` | 10 种画线、K 线事件标记（按需订阅 `tailRevision`） | `drawing.revision`、`markers.revision`、`revision` | 画线编辑与底图解耦 |
-| `<id>-hover` | 空闲悬停高亮（分割线或画线轮廓/端点，按需挂载，`PointerEventsNone`） | 游标、`drawing.revision`、几何帧与工具激活信号 | 与点击共用命中；同一目标移动不重录，跨目标仅刷新该层 |
-| `<id>-measure` | 测距尺（首个锚点之后按需挂载） | `measure.revision`、`revision`；量尺包含末根时另订阅 `tailRevision` | 同量程实时更新只刷新受影响的量尺，不重录底图与画线；缓存选区的不可变历史部分 |
-| `<id>-crosshair-x` / `-crosshair-y` | 十字光标竖线（跨窗格）与横线（当前窗格） | `cursorFrame`、`cursorInk` | 仅移动已绘细线，零底图重录 |
-| `<id>-cursor` / `-tooltip-fixed` / `-cursor-indicators` | 悬浮 OHLCV 框 / 顶栏固定条 / 浮动指标读数 | `tooltipMode`、`cursorDetails`、`cursorReadout`、`legendsEnabled` | `TooltipFixed` 与 `PaneLegends` 自动避让 |
-| `<id>-cursor-price` / `-cursor-time` | 价格轴与时间轴光标浮标（按需 `Dynamic` 挂载） | `cursorBadges`、`cursorValueBadge`、`cursorTimeBadge` | 关闭时零开销；开启时独立平移更新 |
-| `<id>-divider-guide` / `-box-zoom` | 窗格分割线拖拽参考线 / 框选放大半透明选区 | `dividerGuide`、`boxZoomOverlay` | 仅在对应手势激活时动态挂载 |
+| `<id>-plot` | 背景、网格、Y 轴、全量序列与时间轴（`ScopeBasePlot` / 拖动态 `ScopeBasePlotPanning`） | `baseRev` | 最重图层，仅在数据/视窗/量程/布局/主题变化时重录 |
+| `<id>-tail` | 仅覆盖可见末根 K 线的窄画布区域（`ScopeTail`） | `baseRev`、`tailRev` | 10 Hz 同量程末根更新的局部快路径；切换最新价开关不触发 |
+| `<id>-pan` | 保留式拖动条带（`ScopePanSlab`，纯 `Transform.TranslateX` 平移） | `panSlabRev`、`overlayRev`、`panTransformRev` | 拖动期间直接 GPU 平移条带，避免每帧重录底图 |
+| `<id>-chrome` | 各窗格左上角动态数值图例（`ScopeLegends`，按需挂载） | `legendsMount`、`chromeRev` | 悬停读光标、离开读末根；同 K 线内移动不重录 |
+| `<id>-last-price` | 最新价水平虚线与右轴实时价签（`ScopeLastPrice`，按需挂载） | `lastPriceMount`、`lastPriceRev` | 关闭时零 GPU 表面；独立于 `tailRev` 隔离响应开关与量程变化 |
+| `<id>-drawings` | 持久覆盖层、草稿覆盖层与 K 线事件标记（`ScopeMarkers \| ScopeDrawings`，按需挂载） | `drawingsMount`、`overlayRev`、`panSlabRev` | 画线与标记编辑与底图解耦；拖动期间宽置 `0` 由 `-pan` 承接 |
+| `<id>-measure` | 波段测距尺与统计卡片（`ScopeMeasure`，按需挂载） | `measureMount`、`measureRev`、`panSlabRev` | 独立修订信号，悬停画线不触发测距重录；含末根时随 `DirtyTail` 同步 |
+| `<id>-interact` | 框选放大、分隔条参考线、磁铁吸附环与画线悬停高亮（`ScopeHover`，按需挂载） | `interactMount`、`interactUIRev` | 仅当存在瞬态交互反馈或悬停画线时挂载，悬停坐标轴/分隔线不挂载 |
+| `<id>-tooltip-fixed` | 顶部固定 OHLCV 信息条（`ScopeTooltip`，按需挂载） | `fixedTipMount`、`chromeRev` | 同 K 线移动不重录；与 `-chrome` 图例自动避让 |
+| `<id>-cursor` | 十字光标、悬浮 OHLCV 卡片与坐标轴浮标（`ScopeCrosshair \| ScopeTooltip \| ScopeBadges`） | `cursorRev` | 静态样式零布局开销，移动鼠标与远程同步仅刷新此层 |
 
 ## 2. 失效与快路径规则
 
-1. **光标零底图重录铁律**：本地移动鼠标（`OnMouseMove`）或 `SyncGroup` 接收远程光标广播时，**只能**更新 `cursor` / `syncedCursor` 及其下游 `Memo`，绝对禁止递增 `plotRevision`。
-2. **悬停只读**：悬停目标由 `core.Memo` 推导，不修改选择、撤销栈、文字命中缓存或磁铁状态，不写入导出与持久化；移动指针不得重录 `-plot` 与 `-drawings`。
-3. **尾区热更新条件**：当 `UpdateBar` 仅替换当前可见的最后一根 K 线、且所有参与绘制窗格的纵轴量程未发生变化时，只递增 `tailRevision`（不递增 `plotRevision`）。若量程变化、追加新柱触发跟随或切换样式，则走全量失效。
-4. **历史浏览静默更新**：当处于历史视窗（`!FollowingLatest()`）且最新一根 K 线位于可见区间外时，实时 `UpdateBar` 不应触发可见图表重绘。
-5. **保留式拖动条带（`panSlab`）**：
-   - 单次拖动内，仅当新进入视窗的极值超出当前条带量程时才扩大量程（单调不收缩防抖动）；松手或拖出条带边界后按当前可见区重新贴合。
+1. **光标零底图重录铁律**：本地移动鼠标（`OnMouseMove`）或 `SyncGroup` 接收远程光标广播时，**只能**提交 `gfx.DirtyCursor`（触发 `cursorRev` 及跨柱时的 `chromeRev`），绝对禁止递增 `baseRev`。
+2. **悬停只读与按需挂载**：悬停目标由 `interact.Controller` 统一 `HitTest` 推导，不修改选择、撤销栈或持久化状态；仅当命中覆盖层本体/手柄或存在框选/分隔线/磁铁反馈时挂载 `-interact`，悬停坐标轴或空白区零额外画布开销。
+3. **尾区热更新与 5 项同步契约**：当 `UpdateBar` 仅替换当前可见末根且所有参与绘制窗格的纵轴量程未变化时，仅提交 `gfx.DirtyTail`（不递增 `baseRev`），并同步刷新：最新价（`lastPriceRev`）、读取末根的图例/顶栏/光标（`chromeRev`/`cursorRev`）、覆盖末根的可见测距尺（`measureRev`）、锚定末根的标记（`overlayRev`）以及 `FitAll` 末桶（`baseRev`）。
+4. **按 `Scope` 懒构造请求**：`Chart.makeFrameRequest(scope, ...)` 仅在 `scope.Has(ScopeMeasure)` 时构造 `MeasurePaint`，仅在 `scope.Has(ScopeHover)` 时构造 `HoverUIPaint`，其余画布层零无效统计分配。
+5. **保留式拖动条带（`PanSlab`）**：
+   - 单次拖动内，仅当新进入视窗的极值超出当前条带量程时才单调扩大量程（防抖动）；松手或拖出边界后恢复按当前可见区精确贴合。
    - 物理像素面积上限 `8,000,000 px`（高 DPI 防爆显存），超出时自动退化为普通矢量重绘。
-6. **按颜色合批绘制**：可见蜡烛（涨/跌/平）与默认成交量柱按颜色分批绘制；禁止在可见区间外扫描全量 10 万根历史数据。
-7. **离屏导出零副作用**：`ExportImage` / `ExportPNG` 必须使用 `Viewport` 值拷贝与独立 `core.NewDrawing`，严禁修改 `c.window`、`c.bounds` 或触发任何 `Signal.Set`。
+6. **按颜色合批与离屏导出零副作用**：可见蜡烛（涨/跌/平）与默认成交量柱按颜色分批绘制；`ExportImage` / `ExportPNG` / `PreparePNG` 使用 `Viewport` 值拷贝记录不可变 `gfx.Tape`，严禁修改实时 `Chart` 状态或触发任何信号。
 
 ## 3. Windows 11 性能红线（不可退化）
 
 测试基准：Windows 11 x64、150% DPI、60 Hz、1280×720 逻辑点、100,000 根历史、~250 根可见、`cmd/winbench` 发行构建（`baseline` 与 `features` 各 3 轮）：
 
-| 指标 | 硬性预算 | v0.6.0 实测基线（参考） |
+| 指标 | 硬性预算 | M4 实测基线（`8aaf538` 参考） |
 | --- | --- | --- |
-| 首帧渲染（数据入内存起） | `≤ 2000 ms` | `baseline` 34.8–35.1 ms / `features` 52.1–52.9 ms |
-| 30s 拖动 + 十字线端到端 P95 | `≤ 33.3 ms` | `baseline` 18.65–18.68 ms / `features` 18.68–18.91 ms（0 missed） |
-| 300 次 10 Hz 末根更新 P95 | `≤ 33.3 ms` | `baseline` 19.08–19.27 ms / `features` 19.82–19.99 ms（0 missed） |
-| 10 万根常驻 Go 堆（Post-GC） | `≤ 35 MB` | `baseline` ~15.6 MB / `features` ~21.8 MB |
+| 首帧渲染（数据入内存起） | `≤ 2000 ms` | `baseline` 35.29–36.94 ms / `features` 35.11–35.97 ms |
+| 30s 拖动 + 十字线端到端 P95 | `≤ 33.3 ms` | `baseline` 18.30–18.66 ms / `features` 18.39–18.49 ms |
+| 300 次 10 Hz 末根更新 P95 | `≤ 33.3 ms` | `baseline` 20.74–20.87 ms / `features` 23.47–23.64 ms（300/300） |
+| 10 万根常驻 Go 堆（Post-GC） | `≤ 35 MB` | `baseline` 16.21 MB / `features` 19.93 MB |
 
 > **Windows DWM 提醒**：60 Hz VSync 下 `GetDC(0) + BitBlt` 锁定在 ~16.7 ms 帧窗口；单帧绘制一旦超过 16.67 ms 就会掉到下一帧（~33.3 ms）。任何新增渲染逻辑不得在鼠标移动或 10 Hz 热路径中引入全量遍历或高频堆分配。

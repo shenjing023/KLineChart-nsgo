@@ -228,9 +228,9 @@ primary.SetHistoryHandler(30, func(req klinechart.HistoryRequest) {
 })
 ```
 
-### 指标热更新
+### 指标注册与挂载
 
-相同实例 ID 原地替换定义，保留窗格与绘制顺序并重算；注册与挂载 ID 相互独立：
+注册 ID 与实例 ID 相互独立；单一 `New*` 工厂体系同时支持图表指标与独立计算 DAG（通过 `WithID` / `WithInput` / `Output` 组合上游节点）：
 
 ```go
 def, err := klinechart.NewEMA(12, 26)
@@ -242,30 +242,34 @@ if err != nil {
 	log.Printf("add indicator: %v", err)
 }
 
+// 更换参数时移除旧实例并重新注册/挂载：
+primary.RemoveIndicator("ema-host")
 updated, err := klinechart.NewEMA(20, 40)
 if err != nil {
 	log.Printf("indicator update definition: %v", err)
-} else if err := primary.UpdateIndicator("ema-host", updated); err != nil {
-	log.Printf("update indicator: %v", err)
+} else if err := primary.RegisterIndicator("EMA-HOST", updated); err != nil {
+	log.Printf("re-register indicator: %v", err)
+} else if err := primary.AddIndicator("ema-host", "EMA-HOST", klinechart.PricePane); err != nil {
+	log.Printf("re-add indicator: %v", err)
 }
 ```
 
-### 画线 JSON v1
+### 覆盖层 JSON v2
 
-`DrawingDocument.Version` 固定为 `1`，样式与文本扩展字段带 `omitempty`。恢复顺序为 `SetSeries`、`AddPane`、`RestoreDrawings`；整批校验失败返回 `ErrDrawing` 并保持旧图形：
+`OverlayDocument.Version` 固定为 `2`（旧版 `v1` 或缺失 `overlays` 字段均整批拒绝并返回 `ErrInvalidDocument`）。恢复顺序为 `SetSeries`、`AddPane`/`AddAxis`、`RestoreOverlays`；有效恢复计入单步可撤销历史，校验失败保持旧画线不变：
 
 ```go
-doc := primary.SnapshotDrawings()
+doc := primary.SnapshotOverlays()
 raw, err := json.Marshal(doc)
 if err != nil {
-	log.Printf("snapshot drawings: %v", err)
+	log.Printf("snapshot overlays: %v", err)
 } else {
 	// 宿主将 raw 保存到自己的存储。
-	var restored klinechart.DrawingDocument
+	var restored klinechart.OverlayDocument
 	if err := json.Unmarshal(raw, &restored); err != nil {
-		log.Printf("decode drawings: %v", err)
-	} else if err := primary.RestoreDrawings(restored); err != nil {
-		log.Printf("restore drawings: %v", err)
+		log.Printf("decode overlays: %v", err)
+	} else if err := primary.RestoreOverlays(restored); err != nil {
+		log.Printf("restore overlays: %v", err)
 	}
 }
 ```

@@ -4,7 +4,7 @@
 
 ## 1. 不可违背的红线
 
-1. **依赖隔离**：`internal/gfx`、`internal/data`、`internal/compute`、`internal/scene`、`internal/interact` 严禁引入任何非标准库依赖（禁止 `nsgo`、`golang.org/x/image`）；`internal/raster` 仅允许 `internal/gfx` 与 `golang.org/x/image`；`examples/*` 与 `cmd/*` 严禁直接导入任何 `internal/*`（由 `boundary_test.go` 9 包 AST 门禁机械校验）。
+1. **依赖隔离**：`model` 仅允许标准库；`internal/gfx`、`internal/data`、`internal/compute`、`internal/scene`、`internal/interact` 严禁引入任何非标准库第三方依赖（仅可按矩阵依赖 `model` 及低层 `internal/*`，禁止 `nsgo`、`golang.org/x/image`）；`internal/raster` 仅允许 `internal/gfx` 与 `golang.org/x/image`；`examples/*` 与 `cmd/*` 严禁直接导入任何 `internal/*`（由 `boundary_test.go` 10 包 AST 门禁机械校验）。
 2. **单线程引擎模型**：所有 `*Chart` 与 `*SyncGroup` 方法只能在 NSGo 引擎线程调用；后台行情/历史 I/O 必须经 `core.Scope.Post` 回投，且通过 `SetSeries` / `UpdateSeries` / `PrependSeries` 代次或 `HistoryRequest.RequestID` 防陈旧写入。
 3. **动态挂载隔离**：在 `core.Dynamic(func(sc *core.Scope) core.Node)` 中创建/配置子 `*Chart` 时，必须用 `core.Untracked(sc, ...)` 包裹初始化，防止 `Dynamic` 订阅图表内部信号引发重绘循环。
 4. **渲染分层与性能红线**：
@@ -23,7 +23,7 @@
 | 新增/移动文件、调整目录、命名类型或测试 | [目录与命名契约](docs/rules/directory-and-naming.md) | — |
 | 改动公开 API、错误 Sentinel、跨包依赖或持久化结构 | [接口类型与模块边界](docs/rules/interfaces-and-boundaries.md) | [API-STABILITY.md](docs/API-STABILITY.md) |
 | 改动 `render*.go`、`crosshair.go`、`pan.go`、`legends.go` 等绘制与性能 | [渲染分层与性能红线](docs/rules/render-and-performance.md) | [PERFORMANCE.md](docs/PERFORMANCE.md) |
-| 改动 `internal/chartcore`、指标、画线、标记、联动或离屏导出 | [数据与扩展开发规范](docs/rules/data-and-extensions.md) | [INTEGRATION.md](docs/INTEGRATION.md) |
+| 改动 `internal/data`/`compute`/`scene`/`interact`、指标、画线、标记、联动或离屏导出 | [数据与扩展开发规范](docs/rules/data-and-extensions.md) | [INTEGRATION.md](docs/INTEGRATION.md) |
 | 编写测试、修改 `examples/workstation`、发版或实机压测 | [测试、宿主与发布门禁](docs/rules/testing-and-release.md) | [COMPATIBILITY.md](docs/COMPATIBILITY.md) |
 | 评估重大架构变更、查阅历史设计权衡 | [架构决策记录 (ADR)](docs/adr/README.md) | [API-STABILITY.md](docs/API-STABILITY.md) |
 
@@ -31,15 +31,16 @@
 
 ```text
 .
-├── *.go                     # 根包 klinechart：薄外观 API、6+2 路信号、View() 装配、公开插件接口与适配器
+├── *.go                     # 根包 klinechart：薄外观 API、model 类型别名透出、直连分层信号、View() 装配、公开插件接口与适配器
+├── model/                   # 纯标准库零依赖公开值叶子包（Bar/Range/Bounds/Anchor/Point/Rect/Segment、ID 与纯值枚举）
 ├── internal/
 │   ├── gfx/                 # 纯 Go 绘图原语、PixelAlign、DirtyMask、Painter 与不可变 Tape
 │   ├── data/                # Chunked SoA (4096) 与 3 层块内金字塔 + OHLCV LOD
 │   ├── compute/             # 同步计算 DAG、13 内置指标 + MA + VWAP、2 层 OutputStore 金字塔
 │   ├── scene/               # 统一 Pane/Axis/Series、双 Y 轴、FitAll 全景、跨标的对齐、混合锚点
-│   ├── interact/            # 正交 HSM + Clock、统一 HitTest、OverlaySpec 注册表、Command 撤销栈、v2 JSON
+│   ├── interact/            # 正交 HSM + Clock、统一 HitTest、OverlaySpec 注册表、CoW 不可变快照撤销栈、v2 JSON
 │   ├── raster/              # 纯 Go 池化软件光栅器（x/image）与 PNG 导出
-│   └── render/              # FrameState 懒快照、单轨 RenderPass[]、PanSlab 与薄 NSGoPainter 适配
+│   └── render/              # FrameState 懒快照、按 Scope 调度的单轨渲染管线、PanSlab 与薄 NSGoPainter 适配
 ├── cmd/winbench/            # Windows 11 实机端到端压测程序（非 Windows 为构建占位）
 ├── examples/
 │   ├── basic/               # 最小可运行嵌入示例（含 FitAll 全景模式演示）
@@ -48,7 +49,7 @@
 ├── scripts/                 # Windows 实机压测（run_winbench.ps1）、严格判定夹具与工作台截图
 └── docs/
     ├── rules/               # 按需加载的工程规范模块（当前生效）
-    ├── adr/                 # 架构决策记录（ADR-0001..0013）
+    ├── adr/                 # 架构决策记录（ADR-0001..0014）
     └── *.md                 # 稳定基线（API-STABILITY / COMPATIBILITY / INTEGRATION / PERFORMANCE）
 ```
 

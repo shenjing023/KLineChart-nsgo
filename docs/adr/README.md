@@ -19,6 +19,7 @@
 | [ADR-0011](0011-frame-state-signals-and-single-track-render.md) | FrameState 懒快照、6+2 路信号扇出与单轨 RenderPass 管线 | Accepted | `internal/gfx/`、`internal/raster/`、`internal/render/` |
 | [ADR-0012](0012-orthogonal-hsm-and-overlay-plugins.md) | 正交交互状态机、统一 HitTest 与开放覆盖层插件体系 | Accepted | `internal/interact/` |
 | [ADR-0013](0013-public-api-boundary.md) | 根包公开 API 冻结边界与插件适配器收口 | Accepted | 根包 `klinechart`、`boundary_test.go` |
+| [ADR-0014](0014-model-leaf-single-factory-and-cow-undo.md) | 零依赖值叶子包 `model`、单一 `New*` 指标工厂与 CoW 快照撤销栈 | Accepted | `model/`、`internal/*`、根包 `klinechart` |
 
 ## 新增 ADR 规则
 

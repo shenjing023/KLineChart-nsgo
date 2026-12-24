@@ -1,6 +1,6 @@
 # 数据与扩展开发规范
 
-> 适用场景：改动 `internal/chartcore`、新增指标工厂、扩展画线/标记/磁铁/测距、维护多图联动或离屏导出时加载。
+> 适用场景：改动 `internal/data`、`internal/compute`、`internal/scene`、`internal/interact`、新增指标工厂、扩展画线/标记/磁铁/测距、维护多图联动或离屏导出时加载。
 
 ## 1. 行情数据与时间轴契约
 
@@ -20,21 +20,21 @@
    - 自定义窗格不可在仍挂载指标或画线时删除；高度不足时优先隐藏末尾自定义窗格，恢复高度后复现。
    - 右轴拖拽进入手动缩放模式（成交量固定底边 `0`）；双击右轴或 `ResetPaneScale` 恢复自动缩放。
 
-## 3. 指标开发规范（`indicator.go` / `builtins*.go`）
+## 3. 指标开发规范（`internal/compute/` 与 `compute_api.go`）
 
 1. **计算一致性**：同一指标在「全量 `SetData`」「`PrependHistory` 前插」「`UpdateBar` 末根替换与追加」三种路径下，同一时间戳的计算结果必须逐点一致。
 2. **预热与无值**：数据不足期数时输出 `math.NaN()`，禁止补 `0`；折线绘制遇 `NaN` 断开不跨空值连线；柱状图基线为 `0`。
 3. **无状态 vs 递推状态**：
-   - 仅依赖有限窗口（如 MA、BOLL、CCI、WR）保持 `StateSize == 0`，前插仅重算受影响前缀。
-   - 依赖递推初值（如 EMA、MACD、RSI-WILDER、KDJ、SAR、OBV、ATR、DMI）显式声明 `StateSize > 0`，前插自动全量重算保证一致性。
-4. **兼容性**：保留已有内置指标 ID（`EMA`/`MACD`/`BOLL`/`RSI`/`RSI-WILDER`/`KDJ`/`VOL-MA`/`SAR`/`OBV`/`CCI`/`WR`/`ATR`/`DMI`）与默认参数口径不变（特别是 `RSI` 保留旧滚动窗口口径，Wilder 平滑独立为 `RSI-WILDER`）。
+   - 仅依赖有限窗口（如 MA、BOLL、CCI、WR）声明 `IncrementalPrepend: true`，前插仅重算受影响前缀。
+   - 依赖递推初值（如 EMA、MACD、RSI-WILDER、KDJ、SAR、OBV、ATR、DMI、VWAP）声明 `IncrementalPrepend: false`，前插自动全量重算保证一致性；内部递推核共用 `statefulKernel[S]` 泛型模板并维护 `prevState`/`lastState` 双快照支撑同柱末根无损覆盖。
+4. **单一工厂与兼容性**：内置与独立 DAG 共用单一 `New*` 工厂体系（`NewMA`..`NewDMI` + `NewVWAP()`），通过 `ComputeNodeSpec.WithID`/`WithInput`/`Output` 及 `NodeOutput` 组合上游输入；固定 OHLCV 输入指标拒绝 `WithInput`（返回 `ErrIndicator`）。保留已有内置指标 ID（`EMA`/`MACD`/`BOLL`/`RSI`/`RSI-WILDER`/`KDJ`/`VOL-MA`/`SAR`/`OBV`/`CCI`/`WR`/`ATR`/`DMI`）与默认参数口径不变（`RSI` 保留滚动窗口口径，Wilder 平滑独立为 `RSI-WILDER`）。
 
 ## 4. 画线、磁铁、测距与标记规范
 
-1. **数据坐标锚定**：所有画线与标记仅以 `(Timestamp, Value, PaneID)` 持久化，绝不保存像素坐标或数组下标。离屏画线不得污染当前可见区价格轴量程。
-2. **交互三向互斥**：`BoxZoom`、`Measure` 与 `Drawing` 工具激活态三向互斥；`Esc` 按 `BoxZoom → Measure → Drawing/Selection` 顺序逐级退出。
+1. **混合数据坐标锚定**：所有画线仅以 `Anchor{Timestamp, OffsetBars, Value}` 及 `(Pane, Axis)` 持久化为 `OverlayDocument`（`Version: 2`），绝不保存像素坐标或数组下标。离屏画线不得污染当前可见区价格轴量程。
+2. **交互正交与互斥**：`ToolIdle`、`ToolDrawing`、`ToolMeasure` 与 `ToolBoxZoom` 互斥；`Esc` 按当前活动手势/工具/选中态逐级退出。
 3. **磁铁吸附**：仅在绘制落点、拖动端点或测距时计算主图 OHLC 吸附（弱磁铁 `≤ 16 pt`，强磁铁强制吸附，`Ctrl` 临时反转），空闲悬停零探测开销。
-4. **撤销/重做**：画线变更推入 200 步有界历史栈；拖动整线/端点在松手后合并为单次记录；更换不同品种/周期的 `SetSeries` 清空历史栈；同序列 `SetSeries` 和 `SetData` 保留，`RestoreOverlays` 的有效替换计入一次撤销；`RemovePane` / `RemoveAxis` 在无活跃数据系列时移除目标并级联清理对应窗格或轴的覆盖层、选中态、标记及孤立历史。
+4. **CoW 快照撤销/重做**：覆盖层变更推入不可变 `[]*Overlay` CoW 快照撤销栈（上限 200 步且总字节预算 `≤ 4 MiB`）；拖动整线/端点期间经 `PreviewReplace` 原地预览、松手合并为单次快照、取消零分配回滚；更换不同品种/周期的 `SetSeries` 清空历史栈，同序列 `SetSeries` 和 `SetData` 保留；有效 `RestoreOverlays` 计入单次撤销（空覆盖空幂等），`UpdateOverlay` 禁止跨 `(Pane, Axis)` 迁移（返回 `ErrOverlay`）；`RemovePane` / `RemoveAxis` 在无活跃数据系列时移除目标并级联清理对应窗格或轴的覆盖层、选中态、标记及撤销栈中孤立条目。
 5. **标记层（`BarMarker`）**：不参与价格轴自动量程计算；同时间戳同侧自动堆叠；无标记时零额外渲染开销。
 
 ## 5. 多图联动与离屏导出规范
