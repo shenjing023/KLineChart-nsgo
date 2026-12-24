@@ -713,7 +713,7 @@ func (pl *Pipeline) drawPrimaryOHLC(p gfx.Painter, req *FrameRequest, top, botto
 				)
 				p.FillPolygon(lineCol.WithAlphaFrac(0.18), pl.poly)
 			}
-			p.StrokePolyline(lineCol, 1.5, nil, gfx.JoinRound, pl.pts)
+			p.StrokePolyline(lineCol, 1.5, nil, gfx.JoinMiter, pl.pts)
 		}
 		if clipBase {
 			p.Restore()
@@ -974,7 +974,7 @@ func (pl *Pipeline) drawComputeNormal(p gfx.Painter, req *FrameRequest, spec sce
 					)
 					p.FillPolygon(style.Color.WithAlphaFrac(alpha), pl.poly)
 				}
-				p.StrokePolyline(style.Color, lineW, style.Dash, gfx.JoinRound, pl.pts)
+				p.StrokePolyline(style.Color, lineW, style.Dash, gfx.JoinMiter, pl.pts)
 			}
 			pl.pts = pl.pts[:0]
 		}
@@ -1092,7 +1092,7 @@ func (pl *Pipeline) drawCompareNormal(p gfx.Painter, req *FrameRequest, spec sce
 	pl.pts = pl.pts[:0]
 	flush := func() {
 		if len(pl.pts) >= 2 {
-			p.StrokePolyline(style.Color, lineW, style.Dash, gfx.JoinRound, pl.pts)
+			p.StrokePolyline(style.Color, lineW, style.Dash, gfx.JoinMiter, pl.pts)
 		}
 		pl.pts = pl.pts[:0]
 	}

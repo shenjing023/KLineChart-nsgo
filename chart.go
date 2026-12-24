@@ -93,15 +93,16 @@ type Chart struct {
 	history    historyState
 	sync       syncMemberState
 
-	// 6 canvas revision signals + 2 low-frequency metadata signals.
-	baseRev        *core.Signal[uint64]
-	tailRev        *core.Signal[uint64]
-	chromeRev      *core.Signal[uint64]
-	overlayRev     *core.Signal[uint64]
-	interactRev    *core.Signal[uint64]
-	cursorRev      *core.Signal[uint64]
-	toolRev        *core.Signal[uint64]
-	overlayMetaRev *core.Signal[uint64]
+	// 6 canvas revision signals + 2 low-frequency metadata signals + internal pan Transform tick.
+	baseRev         *core.Signal[uint64]
+	tailRev         *core.Signal[uint64]
+	chromeRev       *core.Signal[uint64]
+	overlayRev      *core.Signal[uint64]
+	interactRev     *core.Signal[uint64]
+	cursorRev       *core.Signal[uint64]
+	panTransformRev *core.Signal[uint64]
+	toolRev         *core.Signal[uint64]
+	overlayMetaRev  *core.Signal[uint64]
 
 	// Comparable downstream Memos isolating hover / measure / transient UI.
 	hoverMemo     *core.Memo[hoverMemoKey]
@@ -154,6 +155,7 @@ func New(cx *core.Scope, options Options) *Chart {
 		overlayRev:        core.NewSignal(cx, uint64(0)),
 		interactRev:       core.NewSignal(cx, uint64(0)),
 		cursorRev:         core.NewSignal(cx, uint64(0)),
+		panTransformRev:   core.NewSignal(cx, uint64(0)),
 		toolRev:           core.NewSignal(cx, uint64(0)),
 		overlayMetaRev:    core.NewSignal(cx, uint64(0)),
 	}
@@ -762,15 +764,36 @@ func (c *Chart) pointerPan(delta float64) {
 		c.commit(gfx.DirtyViewport | gfx.DirtyScale)
 		return
 	}
+	prevSlab := c.panSlab
 	c.panSlab = slab
 	c.scope.Batch(func() {
 		if changed {
-			// PanSlab created or widened: refresh fixed Y axes & chrome so scales match candles.
-			bump(c.chromeRev)
+			scalesWidened := prevSlab == nil || len(prevSlab.Scales) != len(slab.Scales)
+			if !scalesWidened {
+				for k, v := range slab.Scales {
+					if ov, exists := prevSlab.Scales[k]; !exists || ov != v {
+						scalesWidened = true
+						break
+					}
+				}
+			}
+			// Compare against beforeScales on initial slab creation so unchanged Y axes skip chrome re-record.
+			if prevSlab == nil && len(beforeScales) == len(slab.Scales) {
+				scalesWidened = false
+				for k, v := range slab.Scales {
+					if ov, exists := beforeScales[k]; !exists || ov != v {
+						scalesWidened = true
+						break
+					}
+				}
+			}
+			if scalesWidened {
+				bump(c.chromeRev)
+			}
 			bump(c.baseRev)
 		}
-		// Trigger lightweight Transform update on the pan canvas via interactRev/cursorRev without touching baseRev.
-		bump(c.cursorRev)
+		// Pure GPU Transform shift on -pan without re-recording -cursor or -tooltip-fixed.
+		bump(c.panTransformRev)
 	})
 }
 

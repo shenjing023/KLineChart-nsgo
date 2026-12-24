@@ -453,7 +453,7 @@ func (c *Chart) View() core.Node {
 
 			// 3. Retained PanSlab container clipped at [PlotLeft, PlotLeft+PlotWidth].
 			core.View{PointerEvents: core.PointerEventsNone, StyleFunc: func() core.Style {
-				c.cursorRev.Get()
+				c.panTransformRev.Get()
 				c.baseRev.Get()
 				s := core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Height: core.Pct(100), Overflow: core.Hidden, Width: core.Pt(0)}
 				if c.panSlab != nil {
@@ -465,7 +465,7 @@ func (c *Chart) View() core.Node {
 				return s
 			}, Children: []core.Node{
 				core.Canvas{TestID: id + "-pan", StyleFunc: func() core.Style {
-					c.cursorRev.Get()
+					c.panTransformRev.Get()
 					c.baseRev.Get()
 					s := core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Height: core.Pct(100), Width: core.Pt(0)}
 					if c.panSlab != nil {

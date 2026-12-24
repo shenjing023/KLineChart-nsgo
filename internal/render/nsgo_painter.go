@@ -15,7 +15,7 @@ type NSGoPainter struct {
 	dashBuf    []float32
 	dashActive bool
 	dashLen    int
-	miterSet   bool
+	lastJoin   gfx.LineJoin
 }
 
 // NewNSGoPainter wraps d for direct screen recording.
@@ -28,7 +28,7 @@ func (p *NSGoPainter) Reset(d *core.Drawing) {
 	p.d = d
 	p.dashActive = false
 	p.dashLen = 0
-	p.miterSet = false
+	p.lastJoin = gfx.JoinMiter
 }
 
 // Save pushes transform, clip, and drawing state.
@@ -41,6 +41,7 @@ func (p *NSGoPainter) Restore() {
 	p.d.Restore()
 	p.dashActive = false
 	p.dashLen = 0
+	p.lastJoin = gfx.JoinMiter
 }
 
 // Translate shifts subsequent drawing coordinates by (dx, dy).
@@ -122,20 +123,20 @@ func (p *NSGoPainter) StrokePolyline(c gfx.Color, width float64, dash []float64,
 		return
 	}
 	p.syncDash(dash)
-	if !p.miterSet {
-		p.d.SetMiterLimit(4)
-		p.miterSet = true
+	if join != p.lastJoin {
+		var cj core.LineJoin
+		switch join {
+		case gfx.JoinRound:
+			cj = core.JoinRound
+		case gfx.JoinBevel:
+			cj = core.JoinBevel
+		default:
+			cj = core.JoinMiter
+		}
+		p.d.SetLineJoin(cj)
+		p.lastJoin = join
 	}
-	var cj core.LineJoin
-	switch join {
-	case gfx.JoinRound:
-		cj = core.JoinRound
-	case gfx.JoinBevel:
-		cj = core.JoinBevel
-	default:
-		cj = core.JoinMiter
-	}
-	p.d.SetLineJoin(cj).SetStrokeColor(core.Color(c)).SetLineWidth(float32(width)).BeginPath()
+	p.d.SetStrokeColor(core.Color(c)).SetLineWidth(float32(width)).BeginPath()
 	p.d.MoveTo(float32(pts[0].X), float32(pts[0].Y))
 	for _, pt := range pts[1:] {
 		p.d.LineTo(float32(pt.X), float32(pt.Y))
