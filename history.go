@@ -100,6 +100,9 @@ func (c *Chart) ApplyHistoryPage(requestID uint64, bars []Bar, hasMore bool) err
 	if requestID == 0 || requestID != c.history.pendingID {
 		return ErrHistoryRequest
 	}
+	if len(bars) == 0 && hasMore {
+		return ErrHistoryPage
+	}
 	if len(bars) > 0 {
 		if err := c.PrependHistory(bars); err != nil {
 			return ErrHistoryPage

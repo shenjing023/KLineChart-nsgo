@@ -11,6 +11,7 @@ import (
 const (
 	syncPanMinPx       = 4.0
 	syncPanMinInterval = 16 * time.Millisecond
+	maxSyncGroupCharts = 8
 )
 
 // SyncOptions selects which interactions synchronize across charts in a SyncGroup.
@@ -53,6 +54,9 @@ func (g *SyncGroup) Add(c *Chart) error {
 		}
 		return ErrSync
 	}
+	if len(g.charts) >= maxSyncGroupCharts {
+		return ErrSync
+	}
 	c.sync.group = g
 	g.charts = append(g.charts, c)
 	return nil
@@ -77,6 +81,37 @@ func (g *SyncGroup) Remove(c *Chart) {
 			c.commit(gfx.DirtyCursor)
 		}
 	}
+}
+
+// SyncCrosshair reports whether crosshair synchronization is enabled.
+func (g *SyncGroup) SyncCrosshair() bool { return g != nil && g.opts.Crosshair }
+
+// SetSyncCrosshair toggles crosshair synchronization across member charts.
+func (g *SyncGroup) SetSyncCrosshair(enabled bool) {
+	if g == nil || g.opts.Crosshair == enabled {
+		return
+	}
+	g.opts.Crosshair = enabled
+	if !enabled {
+		for _, ch := range g.charts {
+			if ch.cursor.Shown && ch.cursor.Remote {
+				ch.cursor = render.CursorSnapshot{}
+				ch.sync.hasSyncedTS = false
+				ch.commit(gfx.DirtyCursor)
+			}
+		}
+	}
+}
+
+// SyncTimeRange reports whether horizontal time-range synchronization is enabled.
+func (g *SyncGroup) SyncTimeRange() bool { return g != nil && g.opts.TimeRange }
+
+// SetSyncTimeRange toggles horizontal time-range synchronization across member charts.
+func (g *SyncGroup) SetSyncTimeRange(enabled bool) {
+	if g == nil {
+		return
+	}
+	g.opts.TimeRange = enabled
 }
 
 // Charts returns a defensive slice of active charts currently in g.

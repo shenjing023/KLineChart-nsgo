@@ -486,6 +486,7 @@ func (m *Model) SetAxisMode(pane PaneID, axis AxisID, mode ScaleMode) error {
 		return ErrAxis
 	}
 	m.panes[pIdx].Axes[aIdx].Mode = mode
+	m.panes[pIdx].Axes[aIdx].ManualScale = nil
 	return nil
 }
 

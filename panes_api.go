@@ -10,6 +10,26 @@ import (
 	"github.com/shenjing023/KLineChart-nsgo/internal/scene"
 )
 
+// Panes returns a defensive copy of all configured panes.
+func (c *Chart) Panes() []PaneOptions {
+	src := c.scene.Panes()
+	out := make([]PaneOptions, len(src))
+	for i, p := range src {
+		out[i] = PaneOptions{ID: PaneID(p.ID), Label: p.Label, Weight: p.Weight}
+	}
+	return out
+}
+
+// PaneCollapsed reports whether pane id is currently collapsed.
+func (c *Chart) PaneCollapsed(id PaneID) bool {
+	for _, p := range c.scene.Panes() {
+		if p.ID == scene.PaneID(id) {
+			return p.Collapsed
+		}
+	}
+	return false
+}
+
 // AddPane appends a custom sub-pane.
 func (c *Chart) AddPane(opts PaneOptions) error {
 	if err := c.scene.AddPane(scene.PaneSpec{

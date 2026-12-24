@@ -57,6 +57,7 @@ func Root(cx *core.Scope) core.Node {
 					ui.Button{Text: "Next live bar", TestID: "live", OnPress: nextBar,
 						Disabled: func() bool { return end.Get() == len(bars) }},
 					ui.Button{Text: "Zoom in", TestID: "zoom-in", OnPress: func() { r := chart.VisibleRange(); chart.ZoomAt((r.To-r.From)*3/4, 1) }},
+					ui.Button{Text: "FitAll", TestID: "fit-all", OnPress: func() { chart.SetFitAll(!chart.FitAll()) }},
 					ui.Button{Text: "Latest", TestID: "latest", OnPress: chart.ScrollToLatest},
 					core.Text{TestID: "visible", ContentFunc: func() string {
 						if chart.FollowingLatest() {

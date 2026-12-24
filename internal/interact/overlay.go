@@ -19,6 +19,8 @@ const (
 	OverlayDocumentVersion = 2
 	// MaxOverlayPropsBytes bounds serialized custom plugin properties per overlay.
 	MaxOverlayPropsBytes = 16 * 1024
+	// MaxOverlays caps persistent overlays per chart to keep hit-testing and rendering bounded.
+	MaxOverlays = 512
 	// MaxUndoDepth caps the incremental Command stack depth.
 	MaxUndoDepth = 200
 )
@@ -479,6 +481,9 @@ func ValidateOverlay(ov Overlay, reg *Registry, hasPaneAxis func(scene.PaneID, s
 
 // Add validates and appends ov, pushing an O(1) AddOverlayCmd onto the undo stack.
 func (s *OverlayStore) Add(ov Overlay, reg *Registry, hasPaneAxis func(scene.PaneID, scene.AxisID) bool) error {
+	if len(s.items) >= MaxOverlays {
+		return ErrOverlay
+	}
 	clean, err := ValidateOverlay(ov, reg, hasPaneAxis)
 	if err != nil {
 		return err
@@ -675,6 +680,9 @@ func (s *OverlayStore) Restore(
 		return ErrInvalidDocument
 	}
 	if expectedSymbol != "" && doc.Symbol != "" && doc.Symbol != expectedSymbol {
+		return ErrInvalidDocument
+	}
+	if len(doc.Overlays) > MaxOverlays {
 		return ErrInvalidDocument
 	}
 	validated := make([]Overlay, 0, len(doc.Overlays))

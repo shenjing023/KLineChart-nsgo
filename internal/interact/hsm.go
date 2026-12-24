@@ -708,14 +708,20 @@ func (c *Controller) OnMouseMove(ctx FrameContext, pt gfx.Point, buttonDown bool
 		sc := c.dragAxisScale
 		mid := (sc.Low + sc.High) / 2
 		half := (sc.High - sc.Low) / 2 * factor
-		if sc.IsLog() && sc.Low > 0 {
+		switch {
+		case c.dragAxisKey.Pane == scene.VolumePane && sc.Low == 0 && sc.High > 0:
+			res.SetManualScale = &ManualScaleAction{
+				Key:    c.dragAxisKey,
+				Bounds: scene.Bounds{Low: 0, High: max(1e-6, sc.High*factor)},
+			}
+		case sc.IsLog() && sc.Low > 0:
 			logMid := (math.Log10(sc.Low) + math.Log10(sc.High)) / 2
 			logHalf := (math.Log10(sc.High) - math.Log10(sc.Low)) / 2 * factor
 			res.SetManualScale = &ManualScaleAction{
 				Key:    c.dragAxisKey,
 				Bounds: scene.Bounds{Low: math.Pow(10, logMid-logHalf), High: math.Pow(10, logMid+logHalf)},
 			}
-		} else {
+		default:
 			res.SetManualScale = &ManualScaleAction{
 				Key:    c.dragAxisKey,
 				Bounds: scene.Bounds{Low: mid - half, High: mid + half},

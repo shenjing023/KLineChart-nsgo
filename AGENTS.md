@@ -4,14 +4,14 @@
 
 ## 1. 不可违背的红线
 
-1. **依赖隔离**：`internal/chartcore` 严禁引入任何非标准库依赖（禁止 `nsgo`、`golang.org/x/image`）；`examples/*` 与 `cmd/*` 严禁直接导入 `internal/chartcore`。
+1. **依赖隔离**：`internal/gfx`、`internal/data`、`internal/compute`、`internal/scene`、`internal/interact` 严禁引入任何非标准库依赖（禁止 `nsgo`、`golang.org/x/image`）；`internal/raster` 仅允许 `internal/gfx` 与 `golang.org/x/image`；`examples/*` 与 `cmd/*` 严禁直接导入任何 `internal/*`（由 `boundary_test.go` 9 包 AST 门禁机械校验）。
 2. **单线程引擎模型**：所有 `*Chart` 与 `*SyncGroup` 方法只能在 NSGo 引擎线程调用；后台行情/历史 I/O 必须经 `core.Scope.Post` 回投，且通过 `SetSeries` / `UpdateSeries` / `PrependSeries` 代次或 `HistoryRequest.RequestID` 防陈旧写入。
 3. **动态挂载隔离**：在 `core.Dynamic(func(sc *core.Scope) core.Node)` 中创建/配置子 `*Chart` 时，必须用 `core.Untracked(sc, ...)` 包裹初始化，防止 `Dynamic` 订阅图表内部信号引发重绘循环。
 4. **渲染分层与性能红线**：
-   - 移动十字光标或跨图同步光标，**绝不能**触发底图 `klinechart-plot` 重录。
-   - 稳态末根更新保持 `klinechart-tail` 尾区快路径；拖动复用 `panSlab` 保留条带。
-   - Windows 11 x64（150% DPI、60 Hz、1280×720、10 万根历史、250 根可见）：首帧 `≤ 2000 ms`，拖动+十字线 P95 `≤ 33.3 ms`，10 Hz 更新 P95 `≤ 33.3 ms`。
-5. **数据与持久化原子性**：所有批次写入先完整校验再原子发布，失败保持旧快照；画线持久化仅存数据坐标 `(Timestamp, Value, PaneID)`，保持 JSON `v1` 向后兼容（新增字段带 `omitempty`）。
+   - 移动十字光标、悬停或跨图同步光标，**绝不能**触发底图 `klinechart-plot` 重录。
+   - 稳态末根更新保持 `klinechart-tail` 尾区快路径；拖动复用 `PanSlab` 保留条带。
+   - Windows 11 x64（150% DPI、60 Hz、1280×720、10 万根历史、250 根可见）：首帧 `≤ 2000 ms`，拖动+十字线 P95 `≤ 33.3 ms`，10 Hz 更新 P95 `≤ 33.3 ms`，回收后 Go 堆 `≤ 35 MB`。
+5. **数据与持久化原子性**：所有批次写入先完整校验再原子发布，失败保持旧快照；覆盖层持久化仅存混合数据坐标 `Anchor{Timestamp, OffsetBars, Value}`，采用 `OverlayDocument`（`Version: 2`），遇旧版 `v1` 或畸形内容整批原子拒绝。
 6. **防膨胀边界**：图表内核绝不内置联网行情、券商交易、复权计算、交易日历、周期合成或复杂配置弹窗 UI。
 
 ## 2. 按需加载规范模块（只读当前任务所需）
@@ -31,18 +31,25 @@
 
 ```text
 .
-├── *.go                     # 根包 klinechart：NSGo 视图调度、交互（input.go/hover.go）、渲染、指标/画线/联动/导出公开 API
-├── internal/chartcore/      # 纯 Go 零外部依赖内核：Store、Viewport/Projection、Geometry/PriceScale、Ticks、IndicatorSeries
+├── *.go                     # 根包 klinechart：薄外观 API、6+2 路信号、View() 装配、公开插件接口与适配器
+├── internal/
+│   ├── gfx/                 # 纯 Go 绘图原语、PixelAlign、DirtyMask、Painter 与不可变 Tape
+│   ├── data/                # Chunked SoA (4096) 与 3 层块内金字塔 + OHLCV LOD
+│   ├── compute/             # 同步计算 DAG、13 内置指标 + MA + VWAP、2 层 OutputStore 金字塔
+│   ├── scene/               # 统一 Pane/Axis/Series、双 Y 轴、FitAll 全景、跨标的对齐、混合锚点
+│   ├── interact/            # 正交 HSM + Clock、统一 HitTest、OverlaySpec 注册表、Command 撤销栈、v2 JSON
+│   ├── raster/              # 纯 Go 池化软件光栅器（x/image）与 PNG 导出
+│   └── render/              # FrameState 懒快照、单轨 RenderPass[]、PanSlab 与薄 NSGoPainter 适配
 ├── cmd/winbench/            # Windows 11 实机端到端压测程序（非 Windows 为构建占位）
 ├── examples/
-│   ├── basic/               # 最小可运行嵌入示例
+│   ├── basic/               # 最小可运行嵌入示例（含 FitAll 全景模式演示）
 │   ├── workstation/         # 原生中文四皮肤桌面工作台（仅用公开 API）
-│   └── external-host/       # 独立 Go Module 回归夹具（验证外部宿主集成）
-├── scripts/                 # Windows 实机压测（run_winbench.ps1）、严格判定夹具（run_winbench.tests.ps1）与工作台截图（capture_workstation.ps1）
+│   └── external-host/       # 独立 Go Module 回归夹具（验证外部宿主集成与自定义插件）
+├── scripts/                 # Windows 实机压测（run_winbench.ps1）、严格判定夹具与工作台截图
 └── docs/
     ├── rules/               # 按需加载的工程规范模块（当前生效）
-    ├── adr/                 # 架构决策记录（ADR-0001+）
-    └── *.md                 # 稳定基线（API-STABILITY / COMPATIBILITY / INTEGRATION / PERFORMANCE）与历史版本记录
+    ├── adr/                 # 架构决策记录（ADR-0001..0013）
+    └── *.md                 # 稳定基线（API-STABILITY / COMPATIBILITY / INTEGRATION / PERFORMANCE）
 ```
 
 ## 4. 常用验证命令

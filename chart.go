@@ -608,6 +608,9 @@ func (c *Chart) SetTimezone(loc *time.Location) {
 	c.commit(gfx.DirtyTheme | gfx.DirtyScale)
 }
 
+// PriceStyle returns the active primary price rendering style.
+func (c *Chart) PriceStyle() PriceStyle { return c.priceStyle }
+
 // SetPriceStyle changes the primary price series visual style.
 func (c *Chart) SetPriceStyle(style PriceStyle) error {
 	switch style {
@@ -624,6 +627,9 @@ func (c *Chart) SetPriceStyle(style PriceStyle) error {
 	return nil
 }
 
+// TooltipMode returns the active OHLCV tooltip mode.
+func (c *Chart) TooltipMode() TooltipMode { return c.tooltipMode }
+
 // SetTooltipMode changes how the OHLCV tooltip is displayed.
 func (c *Chart) SetTooltipMode(mode TooltipMode) error {
 	switch mode {
@@ -639,6 +645,9 @@ func (c *Chart) SetTooltipMode(mode TooltipMode) error {
 	return nil
 }
 
+// LastPriceLineVisible reports whether the latest price line and badge are enabled.
+func (c *Chart) LastPriceLineVisible() bool { return c.showLastPrice }
+
 // SetLastPriceLineVisible toggles the latest price horizontal dashed line and badge.
 func (c *Chart) SetLastPriceLineVisible(visible bool) {
 	if c.showLastPrice == visible {
@@ -648,6 +657,9 @@ func (c *Chart) SetLastPriceLineVisible(visible bool) {
 	c.commit(gfx.DirtyTail)
 }
 
+// PaneLegendsVisible reports whether dynamic pane legends are enabled.
+func (c *Chart) PaneLegendsVisible() bool { return c.showLegends }
+
 // SetPaneLegendsVisible toggles dynamic per-pane indicator/value legends.
 func (c *Chart) SetPaneLegendsVisible(visible bool) {
 	if c.showLegends == visible {
@@ -656,6 +668,9 @@ func (c *Chart) SetPaneLegendsVisible(visible bool) {
 	c.showLegends = visible
 	c.commit(gfx.DirtyTheme)
 }
+
+// CursorAxisBadgesVisible reports whether cursor price/time axis badges are enabled.
+func (c *Chart) CursorAxisBadgesVisible() bool { return c.showCursorBadges }
 
 // SetCursorAxisBadgesVisible toggles cursor price & time axis badges.
 func (c *Chart) SetCursorAxisBadgesVisible(visible bool) {
@@ -680,8 +695,17 @@ func (c *Chart) SetVolumeStyle(fn VolumeStyleFunc) {
 	c.commit(gfx.DirtyTheme)
 }
 
-// SetMarkers replaces all bar markers on the chart.
+// DefaultAveragesVisible reports whether built-in MA5/10/20 lines are shown.
+func (c *Chart) DefaultAveragesVisible() bool { return !c.hideDefaultAverages }
+
+// AveragePriceLineVisible reports whether the intraday VWAP line is shown.
+func (c *Chart) AveragePriceLineVisible() bool { return c.showVWAP }
+
+// SetMarkers replaces all bar markers on the chart (up to 4096 items).
 func (c *Chart) SetMarkers(items []BarMarker) {
+	if len(items) > 4096 {
+		items = items[:4096]
+	}
 	out := make([]render.MarkerItem, len(items))
 	for i, m := range items {
 		pane := scene.PaneID(m.Pane)

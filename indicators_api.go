@@ -250,9 +250,14 @@ func (c *Chart) AddIndicator(instanceID, name string, pane PaneID) error {
 	return c.AddIndicatorOnAxis(instanceID, name, pane, DefaultAxis)
 }
 
+const maxActiveIndicators = 16
+
 // AddIndicatorOnAxis instantiates a registered indicator onto (pane, axis).
 func (c *Chart) AddIndicatorOnAxis(instanceID, name string, pane PaneID, axis AxisID) error {
 	if instanceID == "" || name == "" {
+		return ErrIndicator
+	}
+	if len(c.indicators) >= maxActiveIndicators {
 		return ErrIndicator
 	}
 	if _, dup := c.indicators[instanceID]; dup {
