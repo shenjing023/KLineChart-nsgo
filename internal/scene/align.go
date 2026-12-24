@@ -52,15 +52,73 @@ type AlignedBucket struct {
 	Valid bool
 }
 
-// AlignLODInto aligns a secondary store onto primary panoramic buckets in O(W)
-// time by querying secondary's aggregate pyramid per bucket time window.
+// AlignLODInto aligns a secondary store onto primary panoramic buckets.
+// When primary is available, callers should prefer AlignLODForPrimaryInto so
+// AlignExact checks every primary bar timestamp inside each bucket.
 func AlignLODInto(secondary *data.Store, primaryBuckets []data.OHLCVBucket, mode AlignMode, dst []AlignedBucket) []AlignedBucket {
+	return AlignLODForPrimaryInto(nil, secondary, primaryBuckets, mode, dst)
+}
+
+// AlignLODForPrimaryInto aligns a secondary store onto primary panoramic buckets.
+// For AlignExact, only secondary bars whose timestamp exactly matches a primary bar
+// inside the bucket are aggregated; for AlignFloor, bucket windows query the pyramid.
+func AlignLODForPrimaryInto(primary, secondary *data.Store, primaryBuckets []data.OHLCVBucket, mode AlignMode, dst []AlignedBucket) []AlignedBucket {
 	dst = dst[:0]
 	if secondary == nil || secondary.Len() == 0 || len(primaryBuckets) == 0 {
 		return dst
 	}
 	if cap(dst) < len(primaryBuckets) {
 		dst = make([]AlignedBucket, 0, len(primaryBuckets))
+	}
+	if mode == AlignExact {
+		secLen := secondary.Len()
+		secIdx := 0
+		if primary != nil && primary.Len() > 0 {
+			if idx, ok := secondary.FloorIndex(primary.Timestamp(primaryBuckets[0].From)); ok {
+				secIdx = idx
+			}
+		}
+		for _, bk := range primaryBuckets {
+			var out AlignedBucket
+			if primary != nil && bk.From < bk.To && bk.To <= primary.Len() {
+				for i := bk.From; i < bk.To; i++ {
+					pts := primary.Timestamp(i)
+					for secIdx < secLen && secondary.Timestamp(secIdx) < pts {
+						secIdx++
+					}
+					if secIdx < secLen && secondary.Timestamp(secIdx) == pts {
+						b := secondary.Bar(secIdx)
+						if !out.Valid {
+							out = AlignedBucket{Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Valid: true}
+						} else {
+							out.High = max(out.High, b.High)
+							out.Low = min(out.Low, b.Low)
+							out.Close = b.Close
+						}
+					}
+				}
+			} else {
+				// Fallback when primary store is unavailable: check bucket boundary timestamps.
+				check := func(ts int64) {
+					if idx, ok := secondary.Index(ts); ok {
+						b := secondary.Bar(idx)
+						if !out.Valid {
+							out = AlignedBucket{Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Valid: true}
+						} else {
+							out.High = max(out.High, b.High)
+							out.Low = min(out.Low, b.Low)
+							out.Close = b.Close
+						}
+					}
+				}
+				check(bk.StartTime)
+				if bk.EndTime != bk.StartTime {
+					check(bk.EndTime)
+				}
+			}
+			dst = append(dst, out)
+		}
+		return dst
 	}
 	for _, bk := range primaryBuckets {
 		sFrom, sTo := secondary.RangeByTime(bk.StartTime, bk.EndTime)

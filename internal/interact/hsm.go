@@ -3,6 +3,7 @@ package interact
 import (
 	"fmt"
 	"math"
+	"strings"
 	"time"
 
 	"github.com/shenjing023/KLineChart-nsgo/internal/data"
@@ -11,10 +12,11 @@ import (
 )
 
 const (
-	panActivationPt     = 6.0
-	axisDoubleClickDur  = 350 * time.Millisecond
-	wheelHistoryDebDur  = 200 * time.Millisecond
-	dividerHitTolerance = 5.0
+	panActivationPt      = 6.0
+	axisDoubleClickDur   = 350 * time.Millisecond
+	axisDoubleClickMaxPt = 8.0
+	wheelHistoryDebDur   = 200 * time.Millisecond
+	dividerHitTolerance  = 5.0
 )
 
 // Clock abstracts time reading so interaction tests run deterministically with zero time.Sleep.
@@ -98,6 +100,7 @@ type HitResult struct {
 type MeasureStats struct {
 	PriceDelta    float64
 	PercentChange float64
+	HasPercent    bool
 	BarCount      int
 	SumVolume     float64
 }
@@ -136,24 +139,26 @@ type FrameContext struct {
 
 // EventResult describes side effects requested by Controller on the owning Chart.
 type EventResult struct {
-	Dirty            gfx.DirtyMask
-	PanDeltaBars     float64
-	PanFinished      bool
-	ZoomSpace        float64
-	ZoomX            float64
-	FocusRange       *[2]int
-	SetManualScale   *ManualScaleAction
-	ResetManualScale *scene.AxisKey
-	ResizePanes      *ResizePanesAction
-	RequestHistory   bool
-	ToolChanged      bool
-	MetaChanged      bool
-	CursorUpdated    bool
-	CursorHidden     bool
-	CursorX          float64
-	CursorY          float64
-	CursorPane       scene.PaneID
-	CursorIndex      int
+	Dirty             gfx.DirtyMask
+	PanDeltaBars      float64
+	WheelPanDeltaBars float64
+	PanFinished       bool
+	ScrollToLatest    bool
+	ZoomSpace         float64
+	ZoomX             float64
+	FocusRange        *[2]int
+	SetManualScale    *ManualScaleAction
+	ResetManualScale  *scene.AxisKey
+	ResizePanes       *ResizePanesAction
+	RequestHistory    bool
+	ToolChanged       bool
+	MetaChanged       bool
+	CursorUpdated     bool
+	CursorHidden      bool
+	CursorX           float64
+	CursorY           float64
+	CursorPane        scene.PaneID
+	CursorIndex       int
 }
 
 // ManualScaleAction instructs the Chart to pin an axis manual scale.
@@ -183,21 +188,25 @@ type Controller struct {
 	nextID      uint64
 
 	gesture       GestureKind
+	pointerDown   bool
 	suppressClick bool
 	pressPt       gfx.Point
 	lastPt        gfx.Point
 	pressHit      HitResult
 
 	// Active drag snapshots for rollback and incremental drag updates.
-	dragStartOv    Overlay
-	dragAxisKey    scene.AxisKey
-	dragAxisScale  scene.PriceScale
-	dragAxisTop    float64
-	dragAxisBottom float64
-	dragDivUpper   scene.PaneID
-	dragDivLower   scene.PaneID
-	dragDivStartY  float64
-	dividerGuideY  float64
+	dragStartOv        Overlay
+	dragAxisKey        scene.AxisKey
+	dragAxisScale      scene.PriceScale
+	dragAxisHadManual  bool
+	dragAxisOrigManual scene.Bounds
+	dragAxisMoved      bool
+	dragAxisTop        float64
+	dragAxisBottom     float64
+	dragDivUpper       scene.PaneID
+	dragDivLower       scene.PaneID
+	dragDivStartY      float64
+	dividerGuideY      float64
 
 	selectedID string
 	hover      HitResult
@@ -211,6 +220,8 @@ type Controller struct {
 
 	lastAxisClickAt  time.Time
 	lastAxisClickKey scene.AxisKey
+	lastAxisClickPt  gfx.Point
+	lastAxisDragged  bool
 	lastWheelHistAt  time.Time
 }
 
@@ -312,7 +323,7 @@ func (c *Controller) SetTool(mode ToolMode, drawingKind string) EventResult {
 		}
 	}
 	if c.gesture != GestureNone && c.gesture != GestureConsumed {
-		res.Dirty |= c.rollbackGesture()
+		c.rollbackGestureInto(&res)
 		c.gesture = GestureConsumed
 		c.suppressClick = true
 	}
@@ -328,6 +339,10 @@ func (c *Controller) SetTool(mode ToolMode, drawingKind string) EventResult {
 		c.draftStep = 0
 		res.Dirty |= gfx.DirtyDrawings
 	}
+	if c.measure.Visible && !c.measure.Settled {
+		c.measure = MeasureState{}
+		res.Dirty |= gfx.DirtyMeasure
+	}
 	if mode != ToolBoxZoom && c.boxZoom.Active {
 		c.boxZoom = BoxZoomState{}
 		res.Dirty |= gfx.DirtyOverlayUI
@@ -342,6 +357,44 @@ func (c *Controller) SetTool(mode ToolMode, drawingKind string) EventResult {
 	return res
 }
 
+// OnRestoreOverlays invalidates any in-flight overlay drag or draft after a successful
+// RestoreOverlays without rolling back the newly restored overlays.
+func (c *Controller) OnRestoreOverlays() EventResult {
+	var res EventResult
+	if c.gesture == GestureOverlayDrag {
+		c.dragStartOv = Overlay{}
+		c.gesture = GestureConsumed
+		c.suppressClick = true
+	}
+	if c.draft != nil {
+		c.draft = nil
+		c.draftStep = 0
+	}
+	c.selectedID = ""
+	if c.hover.Kind != HitNone {
+		c.hover = HitResult{}
+		res.Dirty |= gfx.DirtyHover
+	}
+	if c.magnetSnap != nil {
+		c.magnetSnap = nil
+		res.Dirty |= gfx.DirtyOverlayUI
+	}
+	res.Dirty |= gfx.DirtyDrawings
+	return res
+}
+
+// SyncSelection clears selectedID if it no longer exists in store (e.g. after Undo/Redo).
+func (c *Controller) SyncSelection() bool {
+	if c.selectedID == "" {
+		return false
+	}
+	if _, ok := c.store.Get(c.selectedID); !ok {
+		c.selectedID = ""
+		return true
+	}
+	return false
+}
+
 // CancelMeasure clears any visible measure ruler.
 func (c *Controller) CancelMeasure() EventResult {
 	if !c.measure.Visible {
@@ -354,8 +407,13 @@ func (c *Controller) CancelMeasure() EventResult {
 // OnSeriesReset clears drafts, measure, selection, and overlays on symbol switch.
 func (c *Controller) OnSeriesReset(clearOverlays bool) EventResult {
 	var res EventResult
-	res.Dirty |= c.rollbackGesture()
-	c.gesture = GestureNone
+	c.rollbackGestureInto(&res)
+	if c.pointerDown {
+		c.gesture = GestureConsumed
+		c.suppressClick = true
+	} else {
+		c.gesture = GestureNone
+	}
 	c.draft = nil
 	c.draftStep = 0
 	c.measure = MeasureState{}
@@ -376,12 +434,10 @@ func (c *Controller) OnSeriesReset(clearOverlays bool) EventResult {
 func (c *Controller) OnBlur() EventResult {
 	var res EventResult
 	if c.gesture != GestureNone {
-		if c.gesture == GestureViewportPan {
-			res.PanFinished = true
-		}
-		res.Dirty |= c.rollbackGesture()
+		c.rollbackGestureInto(&res)
 		c.gesture = GestureNone
 	}
+	c.pointerDown = false
 	c.shiftHeld = false
 	c.ctrlHeld = false
 	c.suppressClick = false
@@ -396,31 +452,42 @@ func (c *Controller) OnBlur() EventResult {
 	return res
 }
 
-func (c *Controller) rollbackGesture() gfx.DirtyMask {
-	var dirty gfx.DirtyMask
+func (c *Controller) rollbackGestureInto(res *EventResult) {
 	switch c.gesture {
+	case GestureViewportPan:
+		res.PanFinished = true
+	case GestureAxisDrag:
+		if c.dragAxisMoved {
+			key := c.dragAxisKey
+			if c.dragAxisHadManual {
+				res.SetManualScale = &ManualScaleAction{Key: key, Bounds: c.dragAxisOrigManual}
+			} else {
+				res.ResetManualScale = &key
+			}
+			res.Dirty |= gfx.DirtyScale
+		}
+		c.dragAxisMoved = false
 	case GestureOverlayDrag:
 		if c.dragStartOv.ID != "" {
 			c.store.PreviewReplace(c.dragStartOv)
-			dirty |= gfx.DirtyDrawings
+			res.Dirty |= gfx.DirtyDrawings
 		}
 		c.dragStartOv = Overlay{}
 	case GestureBoxZoomDrag:
 		c.boxZoom = BoxZoomState{}
-		dirty |= gfx.DirtyOverlayUI
+		res.Dirty |= gfx.DirtyOverlayUI
 	case GestureDividerDrag:
 		c.dividerGuideY = 0
-		dirty |= gfx.DirtyOverlayUI
+		res.Dirty |= gfx.DirtyOverlayUI
 	case GestureMeasureDrag:
 		c.measure = MeasureState{}
-		dirty |= gfx.DirtyMeasure
-	case GestureNone, GestureAxisDrag, GestureViewportPan, GestureConsumed:
+		res.Dirty |= gfx.DirtyMeasure
+	case GestureNone, GestureConsumed:
 	}
 	if c.magnetSnap != nil {
 		c.magnetSnap = nil
-		dirty |= gfx.DirtyOverlayUI
+		res.Dirty |= gfx.DirtyOverlayUI
 	}
-	return dirty
 }
 
 func (c *Controller) frameFor(ctx FrameContext, paneID scene.PaneID, axisID scene.AxisID) (OverlayFrame, bool) {
@@ -469,13 +536,13 @@ func (c *Controller) frameFor(ctx FrameContext, paneID scene.PaneID, axisID scen
 }
 
 func (c *Controller) effectiveMagnet() MagnetMode {
-	if c.magnet != MagnetOff {
-		return c.magnet
-	}
 	if c.ctrlHeld {
-		return MagnetWeak
+		if c.magnet == MagnetOff {
+			return MagnetWeak
+		}
+		return MagnetOff
 	}
-	return MagnetOff
+	return c.magnet
 }
 
 // HitTest resolves the top-most target at pt in strict priority order:
@@ -600,6 +667,7 @@ func (c *Controller) HitTest(ctx FrameContext, pt gfx.Point) HitResult {
 // OnMouseDown handles primary pointer press and initiates the appropriate orthogonal gesture.
 func (c *Controller) OnMouseDown(ctx FrameContext, pt gfx.Point, mods Modifiers) EventResult {
 	var res EventResult
+	c.pointerDown = true
 	c.shiftHeld = mods.Shift
 	c.ctrlHeld = mods.Ctrl || mods.Meta
 	c.pressPt = pt
@@ -613,7 +681,10 @@ func (c *Controller) OnMouseDown(ctx FrameContext, pt gfx.Point, mods Modifiers)
 	case HitAxis:
 		key := scene.AxisKey{Pane: hit.Pane, Axis: hit.Axis}
 		now := c.clock.Now()
-		if key == c.lastAxisClickKey && now.Sub(c.lastAxisClickAt) <= axisDoubleClickDur {
+		if key == c.lastAxisClickKey &&
+			!c.lastAxisDragged &&
+			now.Sub(c.lastAxisClickAt) <= axisDoubleClickDur &&
+			math.Hypot(pt.X-c.lastAxisClickPt.X, pt.Y-c.lastAxisClickPt.Y) <= axisDoubleClickMaxPt {
 			c.lastAxisClickAt = time.Time{}
 			c.gesture = GestureConsumed
 			res.ResetManualScale = &key
@@ -622,6 +693,8 @@ func (c *Controller) OnMouseDown(ctx FrameContext, pt gfx.Point, mods Modifiers)
 		}
 		c.lastAxisClickAt = now
 		c.lastAxisClickKey = key
+		c.lastAxisClickPt = pt
+		c.lastAxisDragged = false
 		if pane, ok := ctx.Layout.PaneByID(hit.Pane); ok {
 			if top, bot, ok := pane.AxisRect(hit.Axis); ok {
 				if sc, ok := ctx.Scales[key]; ok {
@@ -630,6 +703,16 @@ func (c *Controller) OnMouseDown(ctx FrameContext, pt gfx.Point, mods Modifiers)
 					c.dragAxisScale = sc
 					c.dragAxisTop = top
 					c.dragAxisBottom = bot
+					c.dragAxisMoved = false
+					c.dragAxisHadManual = false
+					c.dragAxisOrigManual = scene.Bounds{}
+					for _, ax := range pane.Axes {
+						if ax.Spec.ID == hit.Axis && ax.Spec.ManualScale != nil {
+							c.dragAxisHadManual = true
+							c.dragAxisOrigManual = *ax.Spec.ManualScale
+							break
+						}
+					}
 					return res
 				}
 			}
@@ -645,8 +728,14 @@ func (c *Controller) OnMouseDown(ctx FrameContext, pt gfx.Point, mods Modifiers)
 		res.Dirty |= gfx.DirtyOverlayUI
 		return res
 
-	case HitOverlayHandle, HitOverlayBody:
-		if c.tool == ToolIdle {
+	case HitOverlayHandle, HitOverlayBody, HitPlotArea:
+		if c.tool == ToolBoxZoom || (c.tool == ToolIdle && mods.Shift) {
+			c.gesture = GestureBoxZoomDrag
+			c.boxZoom = BoxZoomState{Active: true, StartX: pt.X, CurX: pt.X}
+			res.Dirty |= gfx.DirtyOverlayUI
+			return res
+		}
+		if (hit.Kind == HitOverlayHandle || hit.Kind == HitOverlayBody) && c.tool == ToolIdle {
 			if c.selectedID != hit.OverlayID {
 				c.selectedID = hit.OverlayID
 				res.Dirty |= gfx.DirtyDrawings
@@ -660,14 +749,7 @@ func (c *Controller) OnMouseDown(ctx FrameContext, pt gfx.Point, mods Modifiers)
 			}
 			return res
 		}
-	case HitPlotArea, HitNone:
-	}
-
-	if hit.Kind == HitPlotArea && c.tool == ToolBoxZoom {
-		c.gesture = GestureBoxZoomDrag
-		c.boxZoom = BoxZoomState{Active: true, StartX: pt.X, CurX: pt.X}
-		res.Dirty |= gfx.DirtyOverlayUI
-		return res
+	case HitNone:
 	}
 	return res
 }
@@ -703,6 +785,10 @@ func (c *Controller) OnMouseMove(ctx FrameContext, pt gfx.Point, buttonDown bool
 
 	case GestureAxisDrag:
 		dy := pt.Y - c.pressPt.Y
+		if math.Abs(dy) >= 2 {
+			c.dragAxisMoved = true
+			c.lastAxisDragged = true
+		}
 		factor := math.Exp(dy * 0.008)
 		factor = min(8.0, max(0.125, factor))
 		sc := c.dragAxisScale
@@ -758,15 +844,19 @@ func (c *Controller) OnMouseMove(ctx FrameContext, pt gfx.Point, buttonDown bool
 			handle = -1
 		}
 		updated, snap := spec.ApplyDrag(curOv, frame, handle, c.dragStartOv, c.pressPt, pt)
-		c.store.PreviewReplace(updated)
-		res.Dirty |= gfx.DirtyDrawings
-		if snap.Snapped {
-			s := snap
-			c.magnetSnap = &s
-			res.Dirty |= gfx.DirtyOverlayUI
-		} else if c.magnetSnap != nil {
-			c.magnetSnap = nil
-			res.Dirty |= gfx.DirtyOverlayUI
+		if updated.ID == c.dragStartOv.ID && updated.Kind == c.dragStartOv.Kind {
+			if clean, err := ValidateOverlay(updated, c.reg, ctx.HasPaneAxis); err == nil {
+				c.store.PreviewReplace(clean)
+				res.Dirty |= gfx.DirtyDrawings
+				if snap.Snapped {
+					s := snap
+					c.magnetSnap = &s
+					res.Dirty |= gfx.DirtyOverlayUI
+				} else if c.magnetSnap != nil {
+					c.magnetSnap = nil
+					res.Dirty |= gfx.DirtyOverlayUI
+				}
+			}
 		}
 		return res
 
@@ -776,10 +866,12 @@ func (c *Controller) OnMouseMove(ctx FrameContext, pt gfx.Point, buttonDown bool
 	// Idle / draft preview updates.
 	c.lastPt = pt
 
-	// Update crosshair when inside plot area.
+	// Update crosshair when inside plot area over a real bar; hide on whitespace/axes/outside.
+	cursorHit := false
 	if pt.X >= ctx.Layout.PlotLeft && pt.X <= ctx.Layout.PlotRight() {
 		if pane, ok := ctx.Layout.PaneAt(pt.Y); ok {
 			if idx, ok := ctx.Layout.Time.Pick(pt.X - ctx.Layout.PlotLeft); ok {
+				cursorHit = true
 				res.CursorUpdated = true
 				res.CursorX = pt.X
 				res.CursorY = pt.Y
@@ -789,24 +881,30 @@ func (c *Controller) OnMouseMove(ctx FrameContext, pt gfx.Point, buttonDown bool
 			}
 		}
 	}
+	if !cursorHit {
+		res.CursorHidden = true
+		res.Dirty |= gfx.DirtyCursor
+	}
 
 	// Live preview of active multi-point drawing draft.
 	if c.tool == ToolDrawing && c.draft != nil {
 		if frame, ok := c.frameFor(ctx, c.draft.Pane, c.draft.Axis); ok {
 			snap := frame.SnapPoint(pt, false)
-			if len(c.draft.Points) == c.draftStep {
-				c.draft.Points = append(c.draft.Points, snap.Anchor)
-			} else if len(c.draft.Points) > c.draftStep {
-				c.draft.Points[c.draftStep] = snap.Anchor
-			}
-			res.Dirty |= gfx.DirtyDrawings
-			if snap.Snapped {
-				s := snap
-				c.magnetSnap = &s
-				res.Dirty |= gfx.DirtyOverlayUI
-			} else if c.magnetSnap != nil {
-				c.magnetSnap = nil
-				res.Dirty |= gfx.DirtyOverlayUI
+			if snap.Valid {
+				if len(c.draft.Points) == c.draftStep {
+					c.draft.Points = append(c.draft.Points, snap.Anchor)
+				} else if len(c.draft.Points) > c.draftStep {
+					c.draft.Points[c.draftStep] = snap.Anchor
+				}
+				res.Dirty |= gfx.DirtyDrawings
+				if snap.Snapped {
+					s := snap
+					c.magnetSnap = &s
+					res.Dirty |= gfx.DirtyOverlayUI
+				} else if c.magnetSnap != nil {
+					c.magnetSnap = nil
+					res.Dirty |= gfx.DirtyOverlayUI
+				}
 			}
 		}
 	}
@@ -815,8 +913,10 @@ func (c *Controller) OnMouseMove(ctx FrameContext, pt gfx.Point, buttonDown bool
 	if c.tool == ToolMeasure && c.measure.Visible && !c.measure.Settled {
 		if frame, ok := c.frameFor(ctx, c.measure.Pane, c.measure.Axis); ok {
 			snap := frame.SnapPoint(pt, false)
-			c.measure.End = snap.Anchor
-			res.Dirty |= gfx.DirtyMeasure
+			if snap.Valid {
+				c.measure.End = snap.Anchor
+				res.Dirty |= gfx.DirtyMeasure
+			}
 		}
 	}
 
@@ -837,6 +937,7 @@ func (c *Controller) OnMouseMove(ctx FrameContext, pt gfx.Point, buttonDown bool
 // OnMouseUp finalizes an active drag or processes a clean click (placement/selection).
 func (c *Controller) OnMouseUp(ctx FrameContext, pt gfx.Point, mods Modifiers) EventResult {
 	var res EventResult
+	c.pointerDown = false
 	c.shiftHeld = mods.Shift
 	c.ctrlHeld = mods.Ctrl || mods.Meta
 
@@ -896,9 +997,20 @@ func (c *Controller) OnMouseUp(ctx FrameContext, pt gfx.Point, mods Modifiers) E
 			c.magnetSnap = nil
 			res.Dirty |= gfx.DirtyOverlayUI
 		}
-		if cur, ok := c.store.Get(c.dragStartOv.ID); ok && math.Hypot(pt.X-c.pressPt.X, pt.Y-c.pressPt.Y) >= 1 {
-			c.store.CommitDrag(c.dragStartOv, cur)
-			res.MetaChanged = true
+		if cur, ok := c.store.Get(c.dragStartOv.ID); ok {
+			if math.Hypot(pt.X-c.pressPt.X, pt.Y-c.pressPt.Y) >= 1 {
+				if clean, err := ValidateOverlay(cur, c.reg, ctx.HasPaneAxis); err == nil {
+					c.store.CommitDrag(c.dragStartOv, clean)
+					res.MetaChanged = true
+				} else {
+					c.store.PreviewReplace(c.dragStartOv)
+					res.Dirty |= gfx.DirtyDrawings
+				}
+			} else {
+				// Below drag threshold: restore pre-drag snapshot so no silent mutation escapes undo.
+				c.store.PreviewReplace(c.dragStartOv)
+				res.Dirty |= gfx.DirtyDrawings
+			}
 		}
 		c.dragStartOv = Overlay{}
 		return res
@@ -939,10 +1051,20 @@ func (c *Controller) handleClick(ctx FrameContext, pt gfx.Point) EventResult {
 			return res
 		}
 		snap := frame.SnapPoint(pt, false)
+		if !snap.Valid {
+			return res
+		}
 		if c.draft == nil {
-			c.nextID++
+			var id string
+			for {
+				c.nextID++
+				id = fmt.Sprintf("ov-%d", c.nextID)
+				if _, exists := c.store.Get(id); !exists {
+					break
+				}
+			}
 			c.draft = &Overlay{
-				ID:     fmt.Sprintf("ov-%d", c.nextID),
+				ID:     id,
 				Kind:   c.drawingKind,
 				Pane:   paneID,
 				Axis:   axisID,
@@ -988,6 +1110,9 @@ func (c *Controller) handleClick(ctx FrameContext, pt gfx.Point) EventResult {
 			return res
 		}
 		snap := frame.SnapPoint(pt, false)
+		if !snap.Valid {
+			return res
+		}
 		if !c.measure.Visible || c.measure.Settled {
 			c.measure = MeasureState{
 				Visible: true,
@@ -1040,14 +1165,14 @@ func (c *Controller) OnWheel(ctx FrameContext, pt gfx.Point, deltaX, deltaY, sen
 	if sensitivity <= 0 {
 		sensitivity = 1.0
 	}
-	// Horizontal scroll or Shift+wheel pans the viewport.
+	// Horizontal scroll or Shift+wheel pans the viewport cleanly without leaving a dangling PanSlab.
 	if math.Abs(deltaX) > math.Abs(deltaY) || (mods.Shift && deltaY != 0) {
 		panDelta := deltaX
 		if panDelta == 0 {
 			panDelta = deltaY
 		}
-		res.PanDeltaBars = panDelta / max(4.0, ctx.Layout.Time.Space())
-		if res.PanDeltaBars < 0 {
+		res.WheelPanDeltaBars = panDelta / max(4.0, ctx.Layout.Time.Space())
+		if res.WheelPanDeltaBars < 0 {
 			vis := ctx.Layout.Time.Visible()
 			if vis.From <= 10 {
 				now := c.clock.Now()
@@ -1082,16 +1207,16 @@ func (c *Controller) OnPinch(ctx FrameContext, pt gfx.Point, scaleFactor float64
 	return res
 }
 
-// OnKeyDown handles Escape, Delete/Backspace, and Undo/Redo shortcuts.
+// OnKeyDown handles Escape, Delete/Backspace, Undo/Redo, Home, and Arrow navigation.
 func (c *Controller) OnKeyDown(key string, mods Modifiers) EventResult {
 	var res EventResult
 	c.shiftHeld = mods.Shift
 	c.ctrlHeld = mods.Ctrl || mods.Meta
 
-	switch key {
-	case "Escape":
+	switch strings.ToLower(key) {
+	case "escape", "esc":
 		if c.gesture != GestureNone && c.gesture != GestureConsumed {
-			res.Dirty |= c.rollbackGesture()
+			c.rollbackGestureInto(&res)
 			c.gesture = GestureConsumed
 			c.suppressClick = true
 			if c.tool == ToolBoxZoom {
@@ -1121,7 +1246,7 @@ func (c *Controller) OnKeyDown(key string, mods Modifiers) EventResult {
 		}
 		return res
 
-	case "Delete", "Backspace":
+	case "delete", "backspace":
 		if c.selectedID != "" {
 			if ov, ok := c.store.Get(c.selectedID); ok && !ov.Locked {
 				if c.store.Remove(c.selectedID) {
@@ -1133,28 +1258,38 @@ func (c *Controller) OnKeyDown(key string, mods Modifiers) EventResult {
 		}
 		return res
 
-	case "z", "Z":
+	case "home":
+		res.ScrollToLatest = true
+		return res
+
+	case "arrowleft", "left":
+		res.WheelPanDeltaBars = -5
+		return res
+
+	case "arrowright", "right":
+		res.WheelPanDeltaBars = 5
+		return res
+
+	case "z":
 		if mods.Ctrl || mods.Meta {
 			if mods.Shift {
 				if c.store.Redo() {
+					c.SyncSelection()
 					res.Dirty |= gfx.DirtyDrawings
 					res.MetaChanged = true
 				}
 			} else if c.store.Undo() {
-				if c.selectedID != "" {
-					if _, ok := c.store.Get(c.selectedID); !ok {
-						c.selectedID = ""
-					}
-				}
+				c.SyncSelection()
 				res.Dirty |= gfx.DirtyDrawings
 				res.MetaChanged = true
 			}
 		}
 		return res
 
-	case "y", "Y":
+	case "y":
 		if mods.Ctrl || mods.Meta {
 			if c.store.Redo() {
+				c.SyncSelection()
 				res.Dirty |= gfx.DirtyDrawings
 				res.MetaChanged = true
 			}
@@ -1177,8 +1312,9 @@ func ComputeMeasureStats(store *data.Store, m MeasureState) (MeasureStats, bool)
 	}
 	lo, hi := min(i1, i2), max(i1, i2)
 	delta := m.End.Value - m.Start.Value
-	pct := 0.0
-	if m.Start.Value != 0 {
+	pct := math.NaN()
+	hasPct := m.Start.Value != 0
+	if hasPct {
 		pct = (delta / m.Start.Value) * 100
 	}
 	clampedLo := max(0, min(store.Len(), lo))
@@ -1190,9 +1326,34 @@ func ComputeMeasureStats(store *data.Store, m MeasureState) (MeasureStats, bool)
 	return MeasureStats{
 		PriceDelta:    delta,
 		PercentChange: pct,
+		HasPercent:    hasPct,
 		BarCount:      hi - lo + 1,
 		SumVolume:     sumVol,
 	}, true
+}
+
+// PaintHoveredOverlay draws the currently hovered overlay's highlight & handles
+// onto the transient -interact layer without re-recording -plot or -drawings.
+func (c *Controller) PaintHoveredOverlay(p gfx.Painter, ctx FrameContext) {
+	if c.hover.Kind != HitOverlayBody && c.hover.Kind != HitOverlayHandle {
+		return
+	}
+	ov, ok := c.store.Get(c.hover.OverlayID)
+	if !ok || ov.Hidden {
+		return
+	}
+	spec, ok := c.reg.Get(ov.Kind)
+	if !ok {
+		return
+	}
+	frame, ok := c.frameFor(ctx, ov.Pane, ov.Axis)
+	if !ok {
+		return
+	}
+	p.Save()
+	p.ClipRect(gfx.Rect{X: ctx.Layout.PlotLeft, Y: frame.Pane.Top, W: ctx.Layout.PlotWidth, H: frame.Pane.Bottom - frame.Pane.Top})
+	spec.Paint(p, ov, frame, true, true, false)
+	p.Restore()
 }
 
 // PaintAll paints persistent overlays and any active draft overlay using one ClipRect per pane.

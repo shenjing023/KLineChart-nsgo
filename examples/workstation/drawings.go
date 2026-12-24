@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io"
@@ -9,6 +10,8 @@ import (
 
 	chart "github.com/shenjing023/KLineChart-nsgo"
 )
+
+const maxDrawingFileBytes int64 = 512 * 1024
 
 var demoDataID = chart.Series{Symbol: "DEMO", Interval: "1d"}
 
@@ -19,12 +22,11 @@ func readDrawings(path string) (chart.OverlayDocument, error) {
 		return doc, err
 	}
 	defer func() { _ = f.Close() }()
-	const maxFile int64 = 512 * 1024
-	raw, err := io.ReadAll(io.LimitReader(f, maxFile+1))
+	raw, err := io.ReadAll(io.LimitReader(f, maxDrawingFileBytes+1))
 	if err != nil {
 		return doc, err
 	}
-	if int64(len(raw)) > maxFile {
+	if int64(len(raw)) > maxDrawingFileBytes {
 		return doc, errors.New("drawing document exceeds 512 KiB")
 	}
 	err = json.Unmarshal(raw, &doc)
@@ -32,14 +34,21 @@ func readDrawings(path string) (chart.OverlayDocument, error) {
 }
 
 func writeDrawings(path string, doc chart.OverlayDocument) error {
+	var buf bytes.Buffer
+	encoder := json.NewEncoder(&buf)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(doc); err != nil {
+		return err
+	}
+	if int64(buf.Len()) > maxDrawingFileBytes {
+		return errors.New("drawing document exceeds 512 KiB")
+	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".kline-drawings-*.tmp")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.Remove(f.Name()) }()
-	encoder := json.NewEncoder(f)
-	encoder.SetIndent("", "  ")
-	err = encoder.Encode(doc)
+	_, err = f.Write(buf.Bytes())
 	if err == nil {
 		err = f.Sync()
 	}

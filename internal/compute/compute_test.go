@@ -937,3 +937,88 @@ func BenchmarkHeavyDAG100K(b *testing.B) {
 		}
 	})
 }
+
+func TestComputeEmptyResetCancellationRewireAndValidation(t *testing.T) {
+	// 1. Empty-series reset must clear stateful kernel state before subsequent bars.
+	eng := NewEngine(time.UTC)
+	emaSpec, err := NewEMA("ema", InputRef{Kind: InputClose}, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.AddNode(emaSpec); err != nil {
+		t.Fatal(err)
+	}
+	var st data.Store
+	first := testBars(1_700_000_000_000, 30, 60_000, 11)
+	if err := st.Replace(first); err != nil {
+		t.Fatal(err)
+	}
+	eng.Reset(&st)
+	if err := st.Replace(nil); err != nil {
+		t.Fatal(err)
+	}
+	eng.Reset(&st)
+	second := testBars(1_700_100_000_000, 20, 60_000, 22)
+	for _, b := range second {
+		app, ch, err := st.Update(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ch {
+			eng.UpdateTail(&st, app)
+		}
+	}
+	fresh := NewEngine(time.UTC)
+	_ = fresh.AddNode(emaSpec)
+	fresh.Reset(&st)
+	for i := range second {
+		assertNear(t, "ema_after_empty", i, 0, eng.Output("ema").Value(i, 0), fresh.Output("ema").Value(i, 0), 1e-12)
+	}
+
+	// 2. Extreme cancellation [1e18, 10, 10] in MA(2) & BOLL(2,2) matches full and tail update.
+	extBars := []data.Bar{
+		{Timestamp: 1, Open: 1e18, High: 1e18, Low: 1e18, Close: 1e18, Volume: 1},
+		{Timestamp: 2, Open: 10, High: 10, Low: 10, Close: 10, Volume: 1},
+		{Timestamp: 3, Open: 10, High: 10, Low: 10, Close: 10, Volume: 1},
+	}
+	var extStore data.Store
+	_ = extStore.Replace(extBars)
+	eExt := NewEngine(time.UTC)
+	ma2, _ := NewMA("ma2", InputRef{Kind: InputClose}, 2)
+	boll2, _ := NewBOLL("boll2", InputRef{Kind: InputClose}, 2, 2)
+	_ = eExt.AddNode(ma2)
+	_ = eExt.AddNode(boll2)
+	eExt.Reset(&extStore)
+	assertNear(t, "ma2_cancel", 2, 0, eExt.Output("ma2").Value(2, 0), 10, 1e-9)
+	assertNear(t, "boll2_upper_cancel", 2, 1, eExt.Output("boll2").Value(2, 1), 10, 1e-9)
+
+	// 3. Rewiring active node B to depend on dormant node A wakes and materializes A.
+	eRewire := NewEngine(time.UTC)
+	nodeA, _ := NewMA("a", InputRef{Kind: InputClose}, 2)
+	nodeB, _ := NewMA("b", InputRef{Kind: InputClose}, 2)
+	_ = eRewire.AddNode(nodeA)
+	_ = eRewire.AddNode(nodeB)
+	eRewire.Reset(&st)
+	_ = eRewire.Release("a")
+	if eRewire.Active("a") {
+		t.Fatal("expected a dormant")
+	}
+	nodeBRewired, _ := NewMA("b", InputRef{Kind: InputNodeOutput, Node: "a", Output: 0}, 2)
+	if err := eRewire.UpdateNode(nodeBRewired); err != nil {
+		t.Fatal(err)
+	}
+	if !eRewire.Active("a") || eRewire.Output("a") == nil || eRewire.Output("a").Len() != st.Len() {
+		t.Fatal("dormant upstream a was not materialized on UpdateNode rewire")
+	}
+	if _, ok := eRewire.Value("b", st.Len()-1, 0); !ok {
+		t.Fatal("rewired node b missing tail output")
+	}
+
+	// 4. Invalid InputKind rejected by ValidateSpec.
+	badSpec := ma2
+	badSpec.ID = "bad"
+	badSpec.Inputs = []InputRef{{Kind: InputKind(255)}}
+	if err := eRewire.AddNode(badSpec); !errors.Is(err, ErrInvalidSpec) {
+		t.Fatalf("invalid InputKind err = %v, want ErrInvalidSpec", err)
+	}
+}

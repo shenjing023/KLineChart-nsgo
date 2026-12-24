@@ -360,3 +360,44 @@ func FuzzPriceScaleRoundTrip(f *testing.F) {
 		}
 	})
 }
+
+func TestSceneLogDegenerateManualBoundsEnumsAndAlignExactLOD(t *testing.T) {
+	m := DefaultStockPreset(2)
+	// Invalid axis side, mode, and align mode rejected without mutating prior config.
+	if err := m.AddAxis(PricePane, AxisSpec{ID: "badside", Side: AxisSide(99)}); !errors.Is(err, ErrAxis) {
+		t.Fatalf("invalid AxisSide err = %v, want ErrAxis", err)
+	}
+	if err := m.SetAxisManualScale(PricePane, DefaultAxis, &Bounds{Low: 90, High: 110}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetAxisMode(PricePane, DefaultAxis, ScaleMode(99)); !errors.Is(err, ErrAxis) {
+		t.Fatalf("invalid ScaleMode err = %v, want ErrAxis", err)
+	}
+	// Prior manual bounds must be preserved on rejected mode switch.
+	if panes := m.Panes(); len(panes) == 0 || panes[0].Axes[0].ManualScale == nil {
+		t.Fatal("failed SetAxisMode cleared prior manual scale")
+	}
+	if err := m.SetAxisMode(PricePane, DefaultAxis, ScaleLog); err != nil {
+		t.Fatal(err)
+	}
+	// Adjacent float64 values whose Log10 collapse must be rejected on Log axis.
+	hi := math.Nextafter(100.0, math.Inf(1))
+	if err := m.SetAxisManualScale(PricePane, DefaultAxis, &Bounds{Low: 100.0, High: hi}); !errors.Is(err, ErrAxis) {
+		t.Fatalf("degenerate log bounds err = %v, want ErrAxis", err)
+	}
+	if err := m.AddSeries(SeriesSpec{ID: "badalign", Pane: PricePane, Axis: DefaultAxis, Kind: SeriesLine, Align: AlignMode(99)}); !errors.Is(err, ErrSeries) {
+		t.Fatalf("invalid AlignMode err = %v, want ErrSeries", err)
+	}
+
+	// AlignLODForPrimaryInto with AlignExact must omit non-matching timestamps.
+	var primary, secondary data.Store
+	_ = primary.Replace(makeSceneBars(1_700_000_000_000, 100, 60_000, 100))
+	_ = secondary.Replace(makeSceneBars(1_700_000_030_000, 100, 60_000, 200))
+	buckets := primary.QueryLOD(0, 100, 10)
+	pts := AlignLODForPrimaryInto(&primary, &secondary, buckets, AlignExact, nil)
+	for i, pt := range pts {
+		if pt.Valid {
+			t.Fatalf("AlignExact LOD bucket[%d] unexpectedly valid for disjoint timestamps: %+v", i, pt)
+		}
+	}
+}

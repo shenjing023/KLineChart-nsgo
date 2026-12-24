@@ -316,17 +316,11 @@ func (s *session) DrawText(txt string, pos gfx.Point, spec gfx.FontSpec, c gfx.C
 		return
 	}
 
-	mask := s.acquireTextMask(adv, th)
-	dr := font.Drawer{
-		Dst:  mask,
-		Src:  image.Opaque,
-		Face: face,
-		Dot:  fixed.P(0, ascentPx),
-	}
-	dr.DrawString(txt)
-
 	px := s.cur.tx + pos.X*s.scale
 	py := s.cur.ty + pos.Y*s.scale
+	if math.IsNaN(px) || math.IsInf(px, 0) || math.IsNaN(py) || math.IsInf(py, 0) {
+		return
+	}
 	var ox int
 	switch align {
 	case gfx.AlignCenter:
@@ -360,12 +354,23 @@ func (s *session) DrawText(txt string, pos gfx.Point, spec gfx.FontSpec, c gfx.C
 	if xStart >= xEnd || yStart >= yEnd {
 		return
 	}
+	visW := xEnd - xStart
+	mask := s.acquireTextMask(visW, th)
+	dr := font.Drawer{
+		Dst:  mask,
+		Src:  image.Opaque,
+		Face: face,
+		Dot:  fixed.P(-xStart, ascentPx),
+	}
+	dr.DrawString(txt)
+
 	dst := s.dst
+	dxStart := ox + xStart
 	for my := yStart; my < yEnd; my++ {
 		mRow := mask.Pix[my*mask.Stride:]
 		dy := oy + my
-		dRow := dst.Pix[dst.PixOffset(ox, dy):]
-		for mx := xStart; mx < xEnd; mx++ {
+		dRow := dst.Pix[dst.PixOffset(dxStart, dy):]
+		for mx := 0; mx < visW; mx++ {
 			cov := mRow[mx]
 			if cov > 0 {
 				blendPixelSlice(dRow[mx*4:], col, cov)
@@ -540,84 +545,246 @@ func (s *session) fillPolygonPhysical(pts []gfx.Point, col rgba8) {
 	}
 }
 
-func (s *session) strokeSegPhysical(a, b gfx.Point, halfW float64, col rgba8) {
+func finitePt(p gfx.Point) bool {
+	return !math.IsNaN(p.X) && !math.IsInf(p.X, 0) && !math.IsNaN(p.Y) && !math.IsInf(p.Y, 0)
+}
+
+// clipSegmentToRect computes the visible parameter interval [t0, t1] subset [0, 1]
+// of segment a->b against [minX, maxX] x [minY, maxY] via Liang-Barsky.
+func clipSegmentToRect(a, b gfx.Point, minX, minY, maxX, maxY float64) (t0, t1 float64, ok bool) {
+	if !finitePt(a) || !finitePt(b) || minX > maxX || minY > maxY {
+		return 0, 0, false
+	}
 	dx, dy := b.X-a.X, b.Y-a.Y
+	t0, t1 = 0.0, 1.0
+	clipEdge := func(p, q float64) bool {
+		if p == 0 {
+			return q >= 0
+		}
+		r := q / p
+		if p < 0 {
+			if r > t1 {
+				return false
+			}
+			if r > t0 {
+				t0 = r
+			}
+		} else {
+			if r < t0 {
+				return false
+			}
+			if r < t1 {
+				t1 = r
+			}
+		}
+		return true
+	}
+	if !clipEdge(-dx, a.X-minX) ||
+		!clipEdge(dx, maxX-a.X) ||
+		!clipEdge(-dy, a.Y-minY) ||
+		!clipEdge(dy, maxY-a.Y) {
+		return 0, 0, false
+	}
+	return t0, t1, t0 <= t1
+}
+
+type dashCursor struct {
+	pattern []float64
+	cycle   float64
+	idx     int
+	rem     float64
+}
+
+func newDashCursor(dash []float64, scale float64) dashCursor {
+	n := len(dash)
+	if n == 0 {
+		return dashCursor{}
+	}
+	patLen := n
+	if n%2 == 1 {
+		patLen = n * 2
+	}
+	pat := make([]float64, patLen)
+	cycle := 0.0
+	for i := 0; i < patLen; i++ {
+		v := max(0.5, dash[i%n]*scale)
+		pat[i] = v
+		cycle += v
+	}
+	return dashCursor{
+		pattern: pat,
+		cycle:   cycle,
+		idx:     0,
+		rem:     pat[0],
+	}
+}
+
+func (dc *dashCursor) advance(dist float64) {
+	if len(dc.pattern) == 0 || dc.cycle <= 0 || dist <= 0 || math.IsNaN(dist) || math.IsInf(dist, 0) {
+		return
+	}
+	rem := math.Mod(dist, dc.cycle)
+	for rem > 1e-9 {
+		if rem < dc.rem-1e-9 {
+			dc.rem -= rem
+			return
+		}
+		rem -= dc.rem
+		dc.idx = (dc.idx + 1) % len(dc.pattern)
+		dc.rem = dc.pattern[dc.idx]
+	}
+}
+
+func (s *session) strokeSegPhysical(a, b gfx.Point, halfW float64, col rgba8) {
+	if !finitePt(a) || !finitePt(b) || s.cur.clip.Empty() {
+		return
+	}
+	pad := math.Ceil(halfW) + 2
+	clip := s.cur.clip
+	ct0, ct1, ok := clipSegmentToRect(a, b,
+		float64(clip.Min.X)-pad, float64(clip.Min.Y)-pad,
+		float64(clip.Max.X)+pad, float64(clip.Max.Y)+pad,
+	)
+	if !ok {
+		return
+	}
+	dx0, dy0 := b.X-a.X, b.Y-a.Y
+	ca := gfx.Point{X: a.X + dx0*ct0, Y: a.Y + dy0*ct0}
+	cb := gfx.Point{X: a.X + dx0*ct1, Y: a.Y + dy0*ct1}
+
+	dx, dy := cb.X-ca.X, cb.Y-ca.Y
 	dist := math.Hypot(dx, dy)
 	if dist < 1e-6 {
-		s.fillRectPhysical(a.X-halfW, a.Y-halfW, a.X+halfW, a.Y+halfW, col)
+		s.fillRectPhysical(ca.X-halfW, ca.Y-halfW, ca.X+halfW, ca.Y+halfW, col)
 		return
 	}
 	if math.Abs(dy) < 1e-6 {
-		s.fillRectPhysical(a.X, a.Y-halfW, b.X, b.Y+halfW, col)
+		s.fillRectPhysical(ca.X, ca.Y-halfW, cb.X, cb.Y+halfW, col)
 		return
 	}
 	if math.Abs(dx) < 1e-6 {
-		s.fillRectPhysical(a.X-halfW, a.Y, b.X+halfW, b.Y, col)
+		s.fillRectPhysical(ca.X-halfW, ca.Y, cb.X+halfW, cb.Y, col)
 		return
 	}
 	nx := -dy / dist * halfW
 	ny := dx / dist * halfW
 	quad := [4]gfx.Point{
-		{X: a.X + nx, Y: a.Y + ny},
-		{X: b.X + nx, Y: b.Y + ny},
-		{X: b.X - nx, Y: b.Y - ny},
-		{X: a.X - nx, Y: a.Y - ny},
+		{X: ca.X + nx, Y: ca.Y + ny},
+		{X: cb.X + nx, Y: cb.Y + ny},
+		{X: cb.X - nx, Y: cb.Y - ny},
+		{X: ca.X - nx, Y: ca.Y - ny},
 	}
 	s.fillPolygonPhysical(quad[:], col)
 }
 
 func (s *session) strokeDashedSeg(a, b gfx.Point, halfW float64, dash []float64, col rgba8) {
-	dx, dy := b.X-a.X, b.Y-a.Y
-	segLen := math.Hypot(dx, dy)
-	if segLen < 1e-6 {
+	if !finitePt(a) || !finitePt(b) || len(dash) == 0 || s.cur.clip.Empty() {
 		return
 	}
-	dashIdx := 0
-	dashRem := max(0.5, dash[0]*s.scale)
+	dx, dy := b.X-a.X, b.Y-a.Y
+	segLen := math.Hypot(dx, dy)
+	if segLen < 1e-6 || math.IsNaN(segLen) || math.IsInf(segLen, 0) {
+		return
+	}
+	pad := math.Ceil(halfW) + 2
+	clip := s.cur.clip
+	ct0, ct1, ok := clipSegmentToRect(a, b,
+		float64(clip.Min.X)-pad, float64(clip.Min.Y)-pad,
+		float64(clip.Max.X)+pad, float64(clip.Max.Y)+pad,
+	)
+	if !ok {
+		return
+	}
+	ca := gfx.Point{X: a.X + dx*ct0, Y: a.Y + dy*ct0}
+	cb := gfx.Point{X: a.X + dx*ct1, Y: a.Y + dy*ct1}
+	cdx, cdy := cb.X-ca.X, cb.Y-ca.Y
+	visLen := math.Hypot(cdx, cdy)
+	if visLen < 1e-6 {
+		return
+	}
+	dc := newDashCursor(dash, s.scale)
+	if ct0 > 0 {
+		dc.advance(ct0 * segLen)
+	}
 	pos := 0.0
-	for pos < segLen {
-		step := min(dashRem, segLen-pos)
-		t0 := pos / segLen
-		t1 := (pos + step) / segLen
-		if dashIdx%2 == 0 {
+	for pos < visLen {
+		step := min(dc.rem, visLen-pos)
+		if step <= 0 || pos+step <= pos {
+			break
+		}
+		t0 := pos / visLen
+		t1 := (pos + step) / visLen
+		if dc.idx%2 == 0 {
 			s.strokeSegPhysical(
-				gfx.Point{X: a.X + dx*t0, Y: a.Y + dy*t0},
-				gfx.Point{X: a.X + dx*t1, Y: a.Y + dy*t1},
+				gfx.Point{X: ca.X + cdx*t0, Y: ca.Y + cdy*t0},
+				gfx.Point{X: ca.X + cdx*t1, Y: ca.Y + cdy*t1},
 				halfW, col,
 			)
 		}
 		pos += step
-		dashRem -= step
-		if dashRem <= 1e-6 {
-			dashIdx = (dashIdx + 1) % len(dash)
-			dashRem = max(0.5, dash[dashIdx]*s.scale)
+		dc.rem -= step
+		if dc.rem <= 1e-6 {
+			dc.idx = (dc.idx + 1) % len(dc.pattern)
+			dc.rem = dc.pattern[dc.idx]
 		}
 	}
 }
 
 func (s *session) strokeDashedPolyline(pts []gfx.Point, halfW float64, dash []float64, join gfx.LineJoin, col rgba8) {
-	dashIdx := 0
-	dashRem := max(0.5, dash[0]*s.scale)
+	if len(pts) < 2 || len(dash) == 0 || s.cur.clip.Empty() {
+		return
+	}
+	dc := newDashCursor(dash, s.scale)
+	pad := math.Ceil(halfW) + 2
+	clip := s.cur.clip
+	minX, minY := float64(clip.Min.X)-pad, float64(clip.Min.Y)-pad
+	maxX, maxY := float64(clip.Max.X)+pad, float64(clip.Max.Y)+pad
+
 	var prevA, prevB gfx.Point
 	hasPrevOn := false
 	for i := 0; i < len(pts)-1; i++ {
 		a := gfx.Point{X: s.cur.tx + pts[i].X*s.scale, Y: s.cur.ty + pts[i].Y*s.scale}
 		b := gfx.Point{X: s.cur.tx + pts[i+1].X*s.scale, Y: s.cur.ty + pts[i+1].Y*s.scale}
+		if !finitePt(a) || !finitePt(b) {
+			hasPrevOn = false
+			continue
+		}
 		dx, dy := b.X-a.X, b.Y-a.Y
 		segLen := math.Hypot(dx, dy)
-		if segLen < 1e-6 {
+		if segLen < 1e-6 || math.IsNaN(segLen) || math.IsInf(segLen, 0) {
+			continue
+		}
+		ct0, ct1, ok := clipSegmentToRect(a, b, minX, minY, maxX, maxY)
+		if !ok {
+			dc.advance(segLen)
+			hasPrevOn = false
+			continue
+		}
+		if ct0 > 0 {
+			dc.advance(ct0 * segLen)
+			hasPrevOn = false
+		}
+		ca := gfx.Point{X: a.X + dx*ct0, Y: a.Y + dy*ct0}
+		cb := gfx.Point{X: a.X + dx*ct1, Y: a.Y + dy*ct1}
+		cdx, cdy := cb.X-ca.X, cb.Y-ca.Y
+		visLen := math.Hypot(cdx, cdy)
+		if visLen < 1e-6 {
+			dc.advance((1 - ct0) * segLen)
 			continue
 		}
 		pos := 0.0
-		for pos < segLen {
-			step := min(dashRem, segLen-pos)
-			t0 := pos / segLen
-			t1 := (pos + step) / segLen
-			p0 := gfx.Point{X: a.X + dx*t0, Y: a.Y + dy*t0}
-			p1 := gfx.Point{X: a.X + dx*t1, Y: a.Y + dy*t1}
-			if dashIdx%2 == 0 {
+		for pos < visLen {
+			step := min(dc.rem, visLen-pos)
+			if step <= 0 || pos+step <= pos {
+				break
+			}
+			t0 := pos / visLen
+			t1 := (pos + step) / visLen
+			p0 := gfx.Point{X: ca.X + cdx*t0, Y: ca.Y + cdy*t0}
+			p1 := gfx.Point{X: ca.X + cdx*t1, Y: ca.Y + cdy*t1}
+			if dc.idx%2 == 0 {
 				s.strokeSegPhysical(p0, p1, halfW, col)
-				if hasPrevOn && pos == 0 {
+				if hasPrevOn && ct0 == 0 && pos == 0 {
 					s.fillJoin(prevA, prevB, p1, halfW, join, col)
 				}
 				prevA, prevB = p0, p1
@@ -626,11 +793,15 @@ func (s *session) strokeDashedPolyline(pts []gfx.Point, halfW float64, dash []fl
 				hasPrevOn = false
 			}
 			pos += step
-			dashRem -= step
-			if dashRem <= 1e-6 {
-				dashIdx = (dashIdx + 1) % len(dash)
-				dashRem = max(0.5, dash[dashIdx]*s.scale)
+			dc.rem -= step
+			if dc.rem <= 1e-6 {
+				dc.idx = (dc.idx + 1) % len(dc.pattern)
+				dc.rem = dc.pattern[dc.idx]
 			}
+		}
+		if ct1 < 1 {
+			dc.advance((1 - ct1) * segLen)
+			hasPrevOn = false
 		}
 	}
 }

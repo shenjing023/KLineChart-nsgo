@@ -85,14 +85,16 @@ type Chart struct {
 	indicators          map[string]*indicatorAttachment
 
 	// Live transient state.
-	panSlab       *render.PanSlab
-	cursor        render.CursorSnapshot
-	lastLegendBar int
-	measureVer    uint64
-	series        Series
-	generation    uint64
-	history       historyState
-	sync          syncMemberState
+	viewRef        core.Ref
+	pinchLastScale float64
+	panSlab        *render.PanSlab
+	cursor         render.CursorSnapshot
+	lastLegendBar  int
+	measureVer     uint64
+	series         Series
+	generation     uint64
+	history        historyState
+	sync           syncMemberState
 
 	// 6 canvas revision signals + 2 low-frequency metadata signals + internal pan strip signals.
 	baseRev         *core.Signal[uint64]
@@ -382,6 +384,16 @@ func (c *Chart) clearPanSlab() bool {
 	return true
 }
 
+func (c *Chart) syncViewportWidth() {
+	if c.bounds.Width <= 0 || c.bounds.Height <= 0 {
+		return
+	}
+	layout := c.scene.Layout(float64(c.bounds.Width), float64(c.bounds.Height), c.vp)
+	if layout.PlotWidth > 0 {
+		c.vp.Resize(layout.PlotWidth)
+	}
+}
+
 func (c *Chart) invalidateAll() {
 	c.clearPanSlab()
 	c.commit(gfx.DirtyAll)
@@ -417,6 +429,9 @@ func (c *Chart) replaceData(meta Series, bars []Bar) error {
 			c.markers = nil
 		}
 		c.cursor = render.CursorSnapshot{}
+		c.sync.hasSyncedTS = false
+		c.sync.syncedTS = 0
+		c.sync.remoteSource = nil
 		c.broadcastCursor()
 		if res.MetaChanged {
 			bump(c.overlayMetaRev)
@@ -431,6 +446,11 @@ func (c *Chart) PrependHistory(bars []Bar) error {
 	if len(bars) == 0 {
 		return nil
 	}
+	var cursorTS int64
+	hasLocalCursor := c.cursor.Shown && !c.cursor.Remote && c.cursor.Index >= 0 && c.cursor.Index < c.store.Len()
+	if hasLocalCursor {
+		cursorTS = c.store.Timestamp(c.cursor.Index)
+	}
 	if err := c.store.Prepend(toDataBars(bars)); err != nil {
 		return err
 	}
@@ -439,7 +459,19 @@ func (c *Chart) PrependHistory(bars []Bar) error {
 		c.vp.Prepend(len(bars))
 		c.resetHistory()
 		c.clearPanSlab()
-		c.commit(gfx.DirtyData | gfx.DirtyViewport | gfx.DirtyScale)
+		dirty := gfx.DirtyData | gfx.DirtyViewport | gfx.DirtyScale
+		if hasLocalCursor {
+			if idx, ok := c.store.Index(cursorTS); ok {
+				c.cursor.Index = idx
+			} else {
+				c.cursor.Index += len(bars)
+			}
+			dirty |= gfx.DirtyCursor
+		} else if c.sync.hasSyncedTS && c.cursor.Shown && c.cursor.Remote {
+			c.refreshSyncCursor()
+			dirty |= gfx.DirtyCursor
+		}
+		c.commit(dirty)
 	})
 	return nil
 }
@@ -492,10 +524,14 @@ func (c *Chart) UpdateBar(b Bar) error {
 		}
 	}
 
-	if appended && !c.vp.Following() && !c.vp.FitAll() && beforeSnap.Layout != nil {
-		vis := beforeSnap.Layout.Time.Visible()
-		if vis.From < vis.To && c.store.Len()-1 >= vis.To {
-			// Off-screen append while browsing history leaves the visible plot untouched.
+	if !c.vp.Following() && !c.vp.FitAll() && beforeSnap.Layout != nil {
+		afterVis := c.vp.Projection(beforeSnap.Layout.PlotWidth).Visible()
+		if afterVis.From < afterVis.To && c.store.Len()-1 >= afterVis.To {
+			// Off-screen append or replacement while browsing history leaves the visible plot untouched,
+			// while still synchronizing latest-bar readouts (last price, legends, fixed tooltip).
+			if c.showLastPrice || c.showLegends || c.tooltipMode == TooltipFixed {
+				c.commit(gfx.DirtyTail)
+			}
 			return nil
 		}
 	}
@@ -807,9 +843,19 @@ func (c *Chart) pointerPan(delta float64) {
 		c.commit(gfx.DirtyViewport | gfx.DirtyScale)
 		return
 	}
+	prevSlab := c.panSlab
 	c.panSlab = slab
 	c.scope.Batch(func() {
 		if changed {
+			priceKey := scene.AxisKey{Pane: scene.PricePane, Axis: scene.DefaultAxis}
+			prevScale, hadPrev := beforeScales[priceKey]
+			if prevSlab != nil {
+				prevScale, hadPrev = prevSlab.Scales[priceKey]
+			}
+			nextScale, hasNext := slab.Scales[priceKey]
+			if c.showLastPrice && hasNext && (!hadPrev || prevScale.Low != nextScale.Low || prevScale.High != nextScale.High || prevScale.Mode != nextScale.Mode) {
+				bump(c.tailRev)
+			}
 			bump(c.baseRev)
 			bump(c.panSlabRev)
 		}

@@ -109,9 +109,26 @@ func ValidateProps(props json.RawMessage) error {
 	return nil
 }
 
-// ValidateAnchor checks anchor finiteness and OffsetBars range.
+// ValidateAnchor delegates to scene.ValidateAnchor for unified value magnitude and OffsetBars bounds.
 func ValidateAnchor(a scene.Anchor) error {
-	if !data.Finite(a.Value) || a.OffsetBars < 0 || a.OffsetBars > scene.MaxOffsetBars {
+	if err := scene.ValidateAnchor(a); err != nil {
+		return ErrOverlay
+	}
+	return nil
+}
+
+// ValidateStyle checks finite bounded numeric fields on an optional OverlayStyle.
+func ValidateStyle(st *OverlayStyle) error {
+	if st == nil {
+		return nil
+	}
+	if !data.Finite(st.LineWidth) || st.LineWidth < 0 || st.LineWidth > 64 {
+		return ErrOverlay
+	}
+	if !data.Finite(st.FillAlpha) || st.FillAlpha < 0 || st.FillAlpha > 1 {
+		return ErrOverlay
+	}
+	if !data.Finite(st.FontSize) || st.FontSize < 0 || st.FontSize > 128 {
 		return ErrOverlay
 	}
 	return nil
@@ -119,6 +136,7 @@ func ValidateAnchor(a scene.Anchor) error {
 
 // SnapResult reports whether an anchor drag snapped to a bar OHLC level.
 type SnapResult struct {
+	Valid   bool
 	Snapped bool
 	Anchor  scene.Anchor
 	Screen  gfx.Point
@@ -214,11 +232,11 @@ func (f OverlayFrame) SnapPoint(pt gfx.Point, forceStrong bool) SnapResult {
 		return SnapResult{}
 	}
 	if mode == MagnetOff || f.Pane.ID != scene.PricePane || a.OffsetBars > 0 || f.Primary == nil {
-		return SnapResult{Snapped: false, Anchor: a, Screen: pt}
+		return SnapResult{Valid: true, Snapped: false, Anchor: a, Screen: pt}
 	}
 	idx, ok := f.Primary.Index(a.Timestamp)
 	if !ok {
-		return SnapResult{Snapped: false, Anchor: a, Screen: pt}
+		return SnapResult{Valid: true, Snapped: false, Anchor: a, Screen: pt}
 	}
 	b := f.Primary.Bar(idx)
 	levels := [4]float64{b.Open, b.High, b.Low, b.Close}
@@ -234,13 +252,13 @@ func (f OverlayFrame) SnapPoint(pt gfx.Point, forceStrong bool) SnapResult {
 			bestY = y
 		}
 	}
-	const weakRadius = 12.0
+	const weakRadius = 16.0
 	if mode == MagnetStrong || bestDist <= weakRadius {
 		a.Value = bestVal
 		sx := f.Layout.PlotLeft - f.OffsetX + f.Layout.Time.Center(idx)
-		return SnapResult{Snapped: true, Anchor: a, Screen: gfx.Point{X: sx, Y: bestY}}
+		return SnapResult{Valid: true, Snapped: true, Anchor: a, Screen: gfx.Point{X: sx, Y: bestY}}
 	}
-	return SnapResult{Snapped: false, Anchor: a, Screen: pt}
+	return SnapResult{Valid: true, Snapped: false, Anchor: a, Screen: pt}
 }
 
 // OverlaySpec defines the rendering, hit-testing, and drag behavior for one overlay kind.
@@ -266,9 +284,12 @@ func NewRegistry() *Registry {
 	return r
 }
 
-// Register registers spec under its Kind(). Rejects nil, empty kind, or invalid point bounds.
+// Register registers spec under its Kind(). Rejects nil, empty kind, duplicate kind, or invalid point bounds.
 func (r *Registry) Register(spec OverlaySpec) error {
 	if spec == nil || spec.Kind() == "" || spec.MinPoints() <= 0 || spec.MaxPoints() < spec.MinPoints() {
+		return ErrOverlay
+	}
+	if _, exists := r.specs[spec.Kind()]; exists {
 		return ErrOverlay
 	}
 	r.specs[spec.Kind()] = spec
@@ -309,8 +330,8 @@ type OverlayDocument struct {
 type Command interface {
 	apply(s *OverlayStore)
 	undo(s *OverlayStore)
-	referencesPane(pane scene.PaneID) bool
-	referencesAxis(pane scene.PaneID, axis scene.AxisID) bool
+	prunePane(pane scene.PaneID) (Command, bool)
+	pruneAxis(pane scene.PaneID, axis scene.AxisID) (Command, bool)
 }
 
 type addOverlayCmd struct {
@@ -325,9 +346,18 @@ func (c addOverlayCmd) undo(s *OverlayStore) {
 	s.removeByIDRaw(c.item.ID)
 }
 
-func (c addOverlayCmd) referencesPane(pane scene.PaneID) bool { return c.item.Pane == pane }
-func (c addOverlayCmd) referencesAxis(pane scene.PaneID, axis scene.AxisID) bool {
-	return c.item.Pane == pane && c.item.Axis == axis
+func (c addOverlayCmd) prunePane(pane scene.PaneID) (Command, bool) {
+	if c.item.Pane == pane {
+		return nil, false
+	}
+	return c, true
+}
+
+func (c addOverlayCmd) pruneAxis(pane scene.PaneID, axis scene.AxisID) (Command, bool) {
+	if c.item.Pane == pane && c.item.Axis == axis {
+		return nil, false
+	}
+	return c, true
 }
 
 type deleteOverlayCmd struct {
@@ -346,9 +376,18 @@ func (c deleteOverlayCmd) undo(s *OverlayStore) {
 	s.items[idx] = c.item.Clone()
 }
 
-func (c deleteOverlayCmd) referencesPane(pane scene.PaneID) bool { return c.item.Pane == pane }
-func (c deleteOverlayCmd) referencesAxis(pane scene.PaneID, axis scene.AxisID) bool {
-	return c.item.Pane == pane && c.item.Axis == axis
+func (c deleteOverlayCmd) prunePane(pane scene.PaneID) (Command, bool) {
+	if c.item.Pane == pane {
+		return nil, false
+	}
+	return c, true
+}
+
+func (c deleteOverlayCmd) pruneAxis(pane scene.PaneID, axis scene.AxisID) (Command, bool) {
+	if c.item.Pane == pane && c.item.Axis == axis {
+		return nil, false
+	}
+	return c, true
 }
 
 type updateOverlayCmd struct {
@@ -364,11 +403,18 @@ func (c updateOverlayCmd) undo(s *OverlayStore) {
 	s.replaceByIDRaw(c.before.Clone())
 }
 
-func (c updateOverlayCmd) referencesPane(pane scene.PaneID) bool {
-	return c.before.Pane == pane || c.after.Pane == pane
+func (c updateOverlayCmd) prunePane(pane scene.PaneID) (Command, bool) {
+	if c.before.Pane == pane || c.after.Pane == pane {
+		return nil, false
+	}
+	return c, true
 }
-func (c updateOverlayCmd) referencesAxis(pane scene.PaneID, axis scene.AxisID) bool {
-	return (c.before.Pane == pane && c.before.Axis == axis) || (c.after.Pane == pane && c.after.Axis == axis)
+
+func (c updateOverlayCmd) pruneAxis(pane scene.PaneID, axis scene.AxisID) (Command, bool) {
+	if (c.before.Pane == pane && c.before.Axis == axis) || (c.after.Pane == pane && c.after.Axis == axis) {
+		return nil, false
+	}
+	return c, true
 }
 
 type batchCmd struct {
@@ -387,22 +433,30 @@ func (c batchCmd) undo(s *OverlayStore) {
 	}
 }
 
-func (c batchCmd) referencesPane(pane scene.PaneID) bool {
+func (c batchCmd) prunePane(pane scene.PaneID) (Command, bool) {
+	kept := make([]Command, 0, len(c.cmds))
 	for _, sub := range c.cmds {
-		if sub.referencesPane(pane) {
-			return true
+		if k, ok := sub.prunePane(pane); ok {
+			kept = append(kept, k)
 		}
 	}
-	return false
+	if len(kept) == 0 {
+		return nil, false
+	}
+	return batchCmd{cmds: kept}, true
 }
 
-func (c batchCmd) referencesAxis(pane scene.PaneID, axis scene.AxisID) bool {
+func (c batchCmd) pruneAxis(pane scene.PaneID, axis scene.AxisID) (Command, bool) {
+	kept := make([]Command, 0, len(c.cmds))
 	for _, sub := range c.cmds {
-		if sub.referencesAxis(pane, axis) {
-			return true
+		if k, ok := sub.pruneAxis(pane, axis); ok {
+			kept = append(kept, k)
 		}
 	}
-	return false
+	if len(kept) == 0 {
+		return nil, false
+	}
+	return batchCmd{cmds: kept}, true
 }
 
 // OverlayStore owns persistent overlays and an incremental O(1) Command undo/redo stack.
@@ -472,6 +526,9 @@ func ValidateOverlay(ov Overlay, reg *Registry, hasPaneAxis func(scene.PaneID, s
 		if err := ValidateAnchor(a); err != nil {
 			return Overlay{}, err
 		}
+	}
+	if err := ValidateStyle(ov.Style); err != nil {
+		return Overlay{}, err
 	}
 	if err := ValidateProps(ov.Props); err != nil {
 		return Overlay{}, err
@@ -589,8 +646,35 @@ func (s *OverlayStore) CanUndo() bool { return len(s.undoStack) > 0 }
 // CanRedo reports whether Redo has an available entry.
 func (s *OverlayStore) CanRedo() bool { return len(s.redoStack) > 0 }
 
-// PrunePane removes all overlays on pane and purges undo/redo commands referencing pane
-// so Ctrl+Z cannot resurrect orphaned overlays after RemovePane.
+// HasPane reports whether any stored overlay currently belongs to pane.
+func (s *OverlayStore) HasPane(pane scene.PaneID) bool {
+	for _, ov := range s.items {
+		if ov.Pane == pane {
+			return true
+		}
+	}
+	return false
+}
+
+// HasAxis reports whether any stored overlay currently belongs to (pane, axis).
+func (s *OverlayStore) HasAxis(pane scene.PaneID, axis scene.AxisID) bool {
+	if axis == "" {
+		axis = scene.DefaultAxis
+	}
+	for _, ov := range s.items {
+		ovAx := ov.Axis
+		if ovAx == "" {
+			ovAx = scene.DefaultAxis
+		}
+		if ov.Pane == pane && ovAx == axis {
+			return true
+		}
+	}
+	return false
+}
+
+// PrunePane removes all overlays on pane and prunes undo/redo commands referencing pane
+// while preserving unrelated sub-commands inside batchCmd.
 func (s *OverlayStore) PrunePane(pane scene.PaneID) bool {
 	changed := false
 	kept := s.items[:0]
@@ -602,12 +686,13 @@ func (s *OverlayStore) PrunePane(pane scene.PaneID) bool {
 		kept = append(kept, ov)
 	}
 	s.items = kept
-	s.undoStack = filterCmds(s.undoStack, func(c Command) bool { return !c.referencesPane(pane) })
-	s.redoStack = filterCmds(s.redoStack, func(c Command) bool { return !c.referencesPane(pane) })
+	s.undoStack = pruneCmds(s.undoStack, func(c Command) (Command, bool) { return c.prunePane(pane) })
+	s.redoStack = pruneCmds(s.redoStack, func(c Command) (Command, bool) { return c.prunePane(pane) })
 	return changed
 }
 
-// PruneAxis removes all overlays on (pane, axis) and purges matching undo/redo commands.
+// PruneAxis removes all overlays on (pane, axis) and prunes matching undo/redo commands
+// while preserving unrelated sub-commands inside batchCmd.
 func (s *OverlayStore) PruneAxis(pane scene.PaneID, axis scene.AxisID) bool {
 	changed := false
 	kept := s.items[:0]
@@ -619,19 +704,19 @@ func (s *OverlayStore) PruneAxis(pane scene.PaneID, axis scene.AxisID) bool {
 		kept = append(kept, ov)
 	}
 	s.items = kept
-	s.undoStack = filterCmds(s.undoStack, func(c Command) bool { return !c.referencesAxis(pane, axis) })
-	s.redoStack = filterCmds(s.redoStack, func(c Command) bool { return !c.referencesAxis(pane, axis) })
+	s.undoStack = pruneCmds(s.undoStack, func(c Command) (Command, bool) { return c.pruneAxis(pane, axis) })
+	s.redoStack = pruneCmds(s.redoStack, func(c Command) (Command, bool) { return c.pruneAxis(pane, axis) })
 	return changed
 }
 
-func filterCmds(in []Command, keep func(Command) bool) []Command {
+func pruneCmds(in []Command, fn func(Command) (Command, bool)) []Command {
 	if len(in) == 0 {
 		return in
 	}
 	out := in[:0]
 	for _, c := range in {
-		if keep(c) {
-			out = append(out, c)
+		if kept, ok := fn(c); ok {
+			out = append(out, kept)
 		}
 	}
 	return out
@@ -676,7 +761,7 @@ func (s *OverlayStore) Restore(
 	reg *Registry,
 	hasPaneAxis func(scene.PaneID, scene.AxisID) bool,
 ) error {
-	if doc.Version != OverlayDocumentVersion {
+	if doc.Version != OverlayDocumentVersion || doc.Overlays == nil {
 		return ErrInvalidDocument
 	}
 	if expectedSymbol != "" && doc.Symbol != "" && doc.Symbol != expectedSymbol {

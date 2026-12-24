@@ -292,8 +292,35 @@ func DefaultStockPreset(priceDecimals int) *Model {
 	}
 }
 
+func validAxisSide(s AxisSide) bool {
+	return s == AxisRight || s == AxisLeft || s == AxisOverlay
+}
+
+func validScaleMode(m ScaleMode) bool {
+	return m == ScaleLinear || m == ScaleLog || m == ScalePercent
+}
+
+func validAlignMode(m AlignMode) bool {
+	return m == AlignExact || m == AlignFloor
+}
+
+func validManualBounds(b Bounds, mode ScaleMode) bool {
+	if !data.Finite(b.Low) || !data.Finite(b.High) || b.Low >= b.High {
+		return false
+	}
+	if mode == ScaleLog {
+		if b.Low <= 0 {
+			return false
+		}
+		if math.Log10(b.High) <= math.Log10(b.Low) {
+			return false
+		}
+	}
+	return true
+}
+
 func sanitizeAxisSpec(a AxisSpec) (AxisSpec, error) {
-	if a.ID == "" {
+	if a.ID == "" || !validAxisSide(a.Side) || !validScaleMode(a.Mode) {
 		return AxisSpec{}, ErrAxis
 	}
 	if a.Precision < 0 {
@@ -304,7 +331,7 @@ func sanitizeAxisSpec(a AxisSpec) (AxisSpec, error) {
 	}
 	if a.ManualScale != nil {
 		b := *a.ManualScale
-		if !data.Finite(b.Low) || !data.Finite(b.High) || b.Low >= b.High {
+		if !validManualBounds(b, a.Mode) {
 			return AxisSpec{}, ErrAxis
 		}
 		a.ManualScale = &b
@@ -476,6 +503,9 @@ func (m *Model) RemoveAxis(pane PaneID, axis AxisID) error {
 
 // SetAxisMode changes the scale mode of (pane, axis).
 func (m *Model) SetAxisMode(pane PaneID, axis AxisID, mode ScaleMode) error {
+	if !validScaleMode(mode) {
+		return ErrAxis
+	}
 	pIdx := m.paneIdx(pane)
 	if pIdx < 0 {
 		return ErrPane
@@ -510,7 +540,7 @@ func (m *Model) SetAxisManualScale(pane PaneID, axis AxisID, bounds *Bounds) err
 		return nil
 	}
 	b := *bounds
-	if !data.Finite(b.Low) || !data.Finite(b.High) || b.Low >= b.High {
+	if !validManualBounds(b, m.panes[pIdx].Axes[aIdx].Mode) {
 		return ErrAxis
 	}
 	m.panes[pIdx].Axes[aIdx].ManualScale = &b
@@ -520,6 +550,9 @@ func (m *Model) SetAxisManualScale(pane PaneID, axis AxisID, bounds *Bounds) err
 // AddSeries attaches a series to an existing (pane, axis).
 func (m *Model) AddSeries(spec SeriesSpec) error {
 	if spec.ID == "" {
+		return ErrSeries
+	}
+	if !validAlignMode(spec.Align) {
 		return ErrSeries
 	}
 	for _, s := range m.series {
@@ -767,23 +800,26 @@ func (m *Model) ComputeScales(primary *data.Store, eng *compute.Engine, layout L
 		}
 		key := AxisKey{Pane: s.Pane, Axis: s.Axis}
 		st, ok := acc[key]
-		if !ok || st.spec.ManualScale != nil {
+		if !ok {
 			continue
 		}
+		manual := st.spec.ManualScale != nil
 		switch s.Source.Kind {
 		case SourcePrimaryOHLC:
 			if primary != nil && visible.To > visible.From {
-				sum := primary.RangeAgg(visible.From, visible.To)
-				if sum.Valid {
-					st.low = min(st.low, sum.MinLow)
-					st.high = max(st.high, sum.MaxHigh)
-				}
 				if st.base == 0 {
 					st.base = primary.Close(visible.From)
 				}
+				if !manual {
+					sum := primary.RangeAgg(visible.From, visible.To)
+					if sum.Valid {
+						st.low = min(st.low, sum.MinLow)
+						st.high = max(st.high, sum.MaxHigh)
+					}
+				}
 			}
 		case SourcePrimaryVolume:
-			if primary != nil && visible.To > visible.From {
+			if !manual && primary != nil && visible.To > visible.From {
 				if lodActive {
 					for _, bk := range primaryBuckets {
 						st.low = min(st.low, 0)
@@ -798,7 +834,7 @@ func (m *Model) ComputeScales(primary *data.Store, eng *compute.Engine, layout L
 				}
 			}
 		case SourceComputeNode:
-			if eng != nil && visible.To > visible.From {
+			if !manual && eng != nil && visible.To > visible.From {
 				if out := eng.Output(s.Source.Node); out != nil {
 					sum := out.RangeAgg(s.Source.Output, visible.From, visible.To)
 					if sum.Valid {
@@ -810,15 +846,17 @@ func (m *Model) ComputeScales(primary *data.Store, eng *compute.Engine, layout L
 		case SourceCompareStore:
 			if primary != nil && s.Source.Store != nil && visible.To > visible.From {
 				if lodActive {
-					aligned := AlignLODInto(s.Source.Store, primaryBuckets, s.Align, nil)
+					aligned := AlignLODForPrimaryInto(primary, s.Source.Store, primaryBuckets, s.Align, nil)
 					for _, bk := range aligned {
 						if !bk.Valid {
 							continue
 						}
-						st.low = min(st.low, bk.Low)
-						st.high = max(st.high, bk.High)
 						if st.base == 0 {
 							st.base = bk.Close
+						}
+						if !manual {
+							st.low = min(st.low, bk.Low)
+							st.high = max(st.high, bk.High)
 						}
 					}
 				} else {
@@ -828,10 +866,12 @@ func (m *Model) ComputeScales(primary *data.Store, eng *compute.Engine, layout L
 							continue
 						}
 						b := s.Source.Store.Bar(secIdx)
-						st.low = min(st.low, b.Low)
-						st.high = max(st.high, b.High)
 						if st.base == 0 {
 							st.base = b.Close
+						}
+						if !manual {
+							st.low = min(st.low, b.Low)
+							st.high = max(st.high, b.High)
 						}
 					}
 				}

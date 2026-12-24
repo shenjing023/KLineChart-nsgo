@@ -24,7 +24,7 @@
 
 ### 2.3 视窗、全景 `FitAll`、多窗格与双 Y 轴
 - 视窗导航：`(*Chart).VisibleRange() Range`、`(*Chart).FollowingLatest() bool`、`(*Chart).FitAll() bool`、`(*Chart).SetFitAll(enabled bool)`、`(*Chart).PanBars(delta int)`、`(*Chart).ZoomAt(bars int, anchor float64)`、`(*Chart).ScrollToLatest()`、`(*Chart).RightOffsetBars() float64`、`(*Chart).SetRightOffsetBars(bars float64)`、`(*Chart).WheelZoomSensitivity() float64`、`(*Chart).SetWheelZoomSensitivity(factor float64)`
-- 坐标映射：`DataPoint`（支持未来留白 `OffsetBars` 与 `Axis`）、`PlotPoint`、`(*Chart).DataToScreen(DataPoint) (PlotPoint, bool)`、`(*Chart).ScreenToData(PlotPoint) (DataPoint, bool)`
+- 坐标映射：`DataPoint`（支持未来留白 `OffsetBars` 与 `Axis`）、`PlotPoint`、`(*Chart).DataToScreen(DataPoint) (PlotPoint, bool)`、`(*Chart).ScreenToData(PlotPoint) (DataPoint, bool)`、`(*Chart).ScreenToDataOnAxis(PlotPoint, AxisID) (DataPoint, bool)`
 - 窗格与多轴：`PaneID`（`PricePane` / `VolumePane`）、`AxisID`（`DefaultAxis`）、`AxisSide`（`AxisRight` / `AxisLeft` / `AxisOverlay`）、`ScaleMode`（`ScaleLinear` / `ScaleLog` / `ScalePercent`）、`Bounds`、`PaneOptions`、`AxisOptions`、`(*Chart).Panes() []PaneOptions`、`(*Chart).AddPane(PaneOptions) error`、`(*Chart).RemovePane(PaneID) error`、`(*Chart).SetPaneWeight(PaneID, float64) error`、`(*Chart).PaneCollapsed(PaneID) bool`、`(*Chart).SetPaneCollapsed(PaneID, bool) error`、`(*Chart).MaximizedPane() PaneID`、`(*Chart).SetMaximizedPane(PaneID) error`、`(*Chart).AddAxis(PaneID, AxisOptions) error`、`(*Chart).RemoveAxis(PaneID, AxisID) error`、`(*Chart).SetAxisMode(PaneID, AxisID, ScaleMode) error`、`(*Chart).SetAxisManualScale(PaneID, AxisID, *Bounds) error`
 - 跨标的对比：`SeriesID`、`AlignMode`（`AlignExact` / `AlignFloor`）、`(*Chart).AddCompareSeries(id SeriesID, pane PaneID, axis AxisID, align AlignMode, color core.Color, label string, bars []Bar) error`、`(*Chart).RemoveCompareSeries(id SeriesID) bool`
 
@@ -63,4 +63,4 @@
 1. **单线程引擎契约**：所有 `*Chart` 与 `*SyncGroup` 方法仅在 NSGo 引擎线程调用；后台行情与历史分页通过 `core.Scope.Post` 回投；`PreparePNG` 在引擎线程录制不可变 `gfx.Tape` 后返回的编码闭包可在任意后台 goroutine 并发执行且不持有 `*core.Scope`。
 2. **动态挂载隔离**：在 `core.Dynamic` 中创建/配置子 `*Chart` 时必须包裹 `core.Untracked`。
 3. **6+2 路信号隔离**：高频渲染修订由 6 路画布信号驱动；宿主工具栏与画线列表查询仅订阅低频 `toolRev` 与 `overlayMetaRev`，平移、悬停与十字线移动不触发宿主工具栏重建。
-4. **Version 2 原子恢复**：`RestoreOverlays` 仅接受 `Version == 2`，任一校验失败整批原子拒绝并保持现有画线不变。
+4. **Version 2 原子恢复与非空窗格保护**：`RestoreOverlays` 仅接受 `Version == 2` 且 `Overlays != nil`（显式空切片 `[]` 清空现有画线，缺失 `overlays` 字段返回 `ErrInvalidDocument`）；跨品种文档整批拒绝，同品种跨周期文档允许共享恢复；任一校验失败整批原子拒绝并保持现有画线不变。存在覆盖层的窗格或轴删除时返回 `ErrPane`/`ErrAxis`。

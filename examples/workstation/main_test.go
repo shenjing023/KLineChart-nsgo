@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -105,4 +107,60 @@ func TestIndicatorSelectorMatchesLaunchOptionsIncludingWilder(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestWorkstationAuditFixesSaveLimitLockedDeleteAndCompareStability(t *testing.T) {
+	// 1. buildCompareBars is timestamp-keyed so prepending bars never rebases values.
+	all := demoBars()
+	sub := buildCompareBars(all[48:])
+	full := buildCompareBars(all)
+	if sub[0].Timestamp != full[48].Timestamp || sub[0].Close != full[48].Close {
+		t.Fatalf("compare bars rebased across prepend: %v vs %v", sub[0].Close, full[48].Close)
+	}
+
+	// 2. writeDrawings rejects >512 KiB documents atomically without touching target.
+	target := filepath.Join(t.TempDir(), "oversize.json")
+	doc := chart.OverlayDocument{Version: chart.OverlayDocumentVersion}
+	big := json.RawMessage(`"` + strings.Repeat("x", 16000) + `"`)
+	for i := range 40 {
+		doc.Overlays = append(doc.Overlays, chart.Overlay{
+			ID:     fmt.Sprintf("ov-%d", i),
+			Kind:   chart.OverlayHorizontalLine,
+			Pane:   chart.PricePane,
+			Points: []chart.Anchor{{Timestamp: all[0].Timestamp, Value: 100}},
+			Props:  big,
+		})
+	}
+	if err := writeDrawings(target, doc); err == nil {
+		t.Fatal("writeDrawings accepted >512 KiB document")
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("oversized write left file behind: %v", err)
+	}
+
+	// 3. Toolbar delete button respects locked overlays.
+	var a *workstationApp
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		var n core.Node
+		a, n = newWorkstation(cx, all, demoDataID, "", hostOptions{})
+		return n
+	}, nsgotest.Size(1190, 760))
+	app.Settle()
+	app.Press("id:horizontal")
+	clickAt(app, "id:work-chart", core.Point{X: 350, Y: 175})
+	app.Post(func() {
+		ov := a.c.SnapshotOverlays().Overlays[0]
+		ov.Locked = true
+		if err := a.c.UpdateOverlay(ov); err != nil {
+			t.Fatal(err)
+		}
+	})
+	app.Settle()
+	app.Press("id:delete")
+	app.Post(func() {
+		if len(a.c.SnapshotOverlays().Overlays) != 1 {
+			t.Fatal("toolbar delete removed locked overlay")
+		}
+	})
+	app.Settle()
 }

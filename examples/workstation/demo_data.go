@@ -151,13 +151,12 @@ func drawingKindZH(k string) string {
 
 func buildCompareBars(primary []chart.Bar) []chart.Bar {
 	out := make([]chart.Bar, len(primary))
-	idx := 4100.0
 	for i, b := range primary {
-		f := float64(i)
-		delta := math.Sin(f*0.18)*18 + math.Cos(f*0.07)*12
-		open := idx
+		// Derive values purely from Timestamp so prepending or appending never rebases existing bars.
+		t := float64(b.Timestamp) / 3_600_000.0
+		open := 4100.0 + math.Sin(t*0.025)*140.0 + math.Cos(t*0.011)*65.0
+		delta := math.Sin(t*0.18)*18.0 + math.Cos(t*0.07)*12.0
 		closeV := open + delta
-		idx = closeV
 		out[i] = chart.Bar{
 			Timestamp: b.Timestamp,
 			Open:      open,

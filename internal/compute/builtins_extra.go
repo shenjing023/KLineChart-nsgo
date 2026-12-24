@@ -226,8 +226,15 @@ func (k *cciKernel) computeAt(src *data.Store, row int) float64 {
 	start := row - k.period + 1
 	pf := float64(k.period)
 	sum := 0.0
+	lo, hi := math.Inf(1), math.Inf(-1)
 	for i := start; i <= row; i++ {
-		sum += (src.High(i) + src.Low(i) + src.Close(i)) / 3
+		tp := (src.High(i) + src.Low(i) + src.Close(i)) / 3
+		sum += tp
+		lo = min(lo, tp)
+		hi = max(hi, tp)
+	}
+	if lo == hi {
+		return 0
 	}
 	avg := sum / pf
 	md := 0.0
@@ -236,7 +243,7 @@ func (k *cciKernel) computeAt(src *data.Store, row int) float64 {
 		md += math.Abs(tp - avg)
 	}
 	md /= pf
-	if md == 0 {
+	if md <= 1e-12*max(1.0, math.Abs(avg)) {
 		return 0
 	}
 	curTP := (src.High(row) + src.Low(row) + src.Close(row)) / 3
@@ -275,12 +282,15 @@ func (k *cciKernel) ComputeRange(_ Context, src *data.Store, _ []SeriesView, out
 			out.Set(i, 0, math.NaN())
 			continue
 		}
+		lo, hi := tps[0], tps[0]
 		md := 0.0
 		for _, v := range tps {
+			lo = min(lo, v)
+			hi = max(hi, v)
 			md += math.Abs(v - avg)
 		}
 		md /= pf
-		if md == 0 {
+		if lo == hi || md <= 1e-12*max(1.0, math.Abs(avg)) {
 			out.Set(i, 0, 0)
 		} else {
 			out.Set(i, 0, (tp-avg)/(0.015*md))

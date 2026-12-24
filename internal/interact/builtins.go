@@ -228,22 +228,52 @@ func (s trendLineSpec) MinPoints() int      { return 2 }
 func (s trendLineSpec) MaxPoints() int      { return 2 }
 func (s trendLineSpec) UnboundedTime() bool { return s.ray || s.extended }
 
-func (s trendLineSpec) endpoints(a, b gfx.Point, f OverlayFrame) (gfx.Point, gfx.Point) {
+func (s trendLineSpec) endpoints(a, b gfx.Point, f OverlayFrame) (gfx.Point, gfx.Point, bool) {
 	if !s.ray && !s.extended {
-		return a, b
+		return a, b, true
 	}
 	dx, dy := b.X-a.X, b.Y-a.Y
-	span := max(f.Layout.Width, f.Layout.Height) * 2
-	dist := math.Hypot(dx, dy)
-	if dist < 1e-6 {
-		return a, b
+	if math.Hypot(dx, dy) < 1e-9 {
+		return a, b, true
 	}
-	ux, uy := dx/dist, dy/dist
-	p0, p1 := a, gfx.Point{X: a.X + ux*span, Y: a.Y + uy*span}
-	if s.extended {
-		p0 = gfx.Point{X: a.X - ux*span, Y: a.Y - uy*span}
+	const pad = 16.0
+	minX := f.Layout.PlotLeft - f.OffsetX - pad
+	maxX := f.Layout.PlotRight() - f.OffsetX + pad
+	minY := f.Pane.Top - pad
+	maxY := f.Pane.Bottom + pad
+
+	tMin := math.Inf(-1)
+	if s.ray {
+		tMin = 0
 	}
-	return p0, p1
+	tMax := math.Inf(1)
+
+	clip := func(p, q float64) bool {
+		if p == 0 {
+			return q >= 0
+		}
+		r := q / p
+		if p < 0 {
+			if r > tMax {
+				return false
+			}
+			if r > tMin {
+				tMin = r
+			}
+		} else {
+			if r < tMin {
+				return false
+			}
+			if r < tMax {
+				tMax = r
+			}
+		}
+		return true
+	}
+	if !clip(-dx, a.X-minX) || !clip(dx, maxX-a.X) || !clip(-dy, a.Y-minY) || !clip(dy, maxY-a.Y) || tMin > tMax {
+		return gfx.Point{}, gfx.Point{}, false
+	}
+	return gfx.Point{X: a.X + dx*tMin, Y: a.Y + dy*tMin}, gfx.Point{X: a.X + dx*tMax, Y: a.Y + dy*tMax}, true
 }
 
 func (s trendLineSpec) Paint(p gfx.Painter, ov Overlay, f OverlayFrame, selected, hovered, draft bool) {
@@ -265,8 +295,9 @@ func (s trendLineSpec) Paint(p gfx.Painter, ov Overlay, f OverlayFrame, selected
 	if !ok1 {
 		return
 	}
-	e0, e1 := s.endpoints(p0, p1, f)
-	p.StrokeSegments(col, lw, dash, []gfx.Segment{{X1: e0.X, Y1: e0.Y, X2: e1.X, Y2: e1.Y}})
+	if e0, e1, ok := s.endpoints(p0, p1, f); ok {
+		p.StrokeSegments(col, lw, dash, []gfx.Segment{{X1: e0.X, Y1: e0.Y, X2: e1.X, Y2: e1.Y}})
+	}
 	if selected || draft {
 		paintHandles(p, []gfx.Point{p0, p1}, col, f.BGColor)
 	}
@@ -284,7 +315,10 @@ func (s trendLineSpec) HitTest(ov Overlay, f OverlayFrame, pt gfx.Point) (int, b
 	if h, ok := hitTestHandles([]gfx.Point{p0, p1}, pt); ok {
 		return h, true
 	}
-	e0, e1 := s.endpoints(p0, p1, f)
+	e0, e1, ok := s.endpoints(p0, p1, f)
+	if !ok {
+		return -1, false
+	}
 	if pointSegDist(pt, e0, e1) <= lineHitRadius {
 		return -1, true
 	}
@@ -410,14 +444,15 @@ func (parallelChannelSpec) UnboundedTime() bool { return false }
 
 func channelOffsets(p0, p1, p2 gfx.Point) (p3, p4 gfx.Point) {
 	dx, dy := p1.X-p0.X, p1.Y-p0.Y
-	// Project vertical offset of p2 relative to base line p0->p1.
-	t := 0.5
-	if math.Abs(dx) > 1e-6 {
-		t = (p2.X - p0.X) / dx
+	len2 := dx*dx + dy*dy
+	if len2 < 1e-9 {
+		return p2, p2
 	}
-	baseY := p0.Y + t*dy
-	offY := p2.Y - baseY
-	return gfx.Point{X: p0.X, Y: p0.Y + offY}, gfx.Point{X: p1.X, Y: p1.Y + offY}
+	// Perpendicular (normal) offset of p2 from base line p0->p1 (handles horizontal, diagonal, and vertical baselines).
+	t := ((p2.X-p0.X)*dx + (p2.Y-p0.Y)*dy) / len2
+	ox := p2.X - (p0.X + t*dx)
+	oy := p2.Y - (p0.Y + t*dy)
+	return gfx.Point{X: p0.X + ox, Y: p0.Y + oy}, gfx.Point{X: p1.X + ox, Y: p1.Y + oy}
 }
 
 func (parallelChannelSpec) Paint(p gfx.Painter, ov Overlay, f OverlayFrame, selected, hovered, draft bool) {

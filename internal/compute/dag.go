@@ -187,6 +187,9 @@ func validateSpec(spec NodeSpec, nodes map[NodeID]*dagNode, allowSelf NodeID) er
 		return ErrInvalidSpec
 	}
 	for _, in := range spec.Inputs {
+		if in.Kind > InputNodeOutput {
+			return ErrInvalidSpec
+		}
 		if in.Kind != InputNodeOutput {
 			continue
 		}
@@ -202,6 +205,28 @@ func validateSpec(spec NodeSpec, nodes map[NodeID]*dagNode, allowSelf NodeID) er
 		}
 	}
 	_ = allowSelf
+	return nil
+}
+
+// ValidateSpec validates standalone NodeSpec fields (output count, lookback, factory, input kinds).
+func ValidateSpec(spec NodeSpec) error {
+	if spec.ID == "" || len(spec.Outputs) == 0 || len(spec.Outputs) > 8 || spec.Factory == nil {
+		return ErrInvalidSpec
+	}
+	if spec.Lookback < 1 || spec.Lookback > 10_000 {
+		return ErrInvalidSpec
+	}
+	for _, in := range spec.Inputs {
+		if in.Kind > InputNodeOutput {
+			return ErrInvalidSpec
+		}
+		if in.Kind == InputNodeOutput && (in.Node == "" || in.Node == spec.ID || in.Output < 0) {
+			return ErrInvalidSpec
+		}
+	}
+	if spec.Factory() == nil {
+		return ErrInvalidSpec
+	}
 	return nil
 }
 
@@ -333,6 +358,7 @@ func (e *Engine) UpdateNode(spec NodeSpec) error {
 	}
 	e.order = order
 	e.recomputeActiveRefs()
+	e.materializeWokenNodes()
 	e.recomputeSubgraph(specCopy.ID)
 	return nil
 }
@@ -454,8 +480,9 @@ func (e *Engine) recomputeActiveRefs() {
 		}
 	}
 	for _, n := range e.nodes {
-		if n.activeRefs == 0 && n.ready {
+		if n.activeRefs == 0 && (n.ready || n.out.Len() > 0) {
 			n.out.Clear()
+			n.kernel = n.spec.Factory()
 			n.ready = false
 		}
 	}
@@ -482,7 +509,8 @@ func (e *Engine) resolveInputs(n *dagNode) []SeriesView {
 func (e *Engine) computeFullNode(n *dagNode) {
 	if e.store == nil || e.store.Len() == 0 {
 		n.out.Clear()
-		n.ready = true
+		n.kernel = n.spec.Factory()
+		n.ready = false
 		return
 	}
 	count := e.store.Len()

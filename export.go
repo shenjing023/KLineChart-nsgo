@@ -32,7 +32,16 @@ func (c *Chart) resolveExportParams(opts ExportOptions) (w, h int, ratio float64
 	}
 	fbW := int(math.Round(float64(c.bounds.Width)))
 	fbH := int(math.Round(float64(c.bounds.Height)))
-	return raster.ResolveParams(opts.Width, opts.Height, fbW, fbH, opts.PixelRatio)
+	w, h, ratio, err = raster.ResolveParams(opts.Width, opts.Height, fbW, fbH, opts.PixelRatio)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	vpCopy := c.vp
+	prelim := c.scene.Layout(float64(w), float64(h), vpCopy)
+	if prelim.PlotWidth <= 0 || len(prelim.Panes) == 0 {
+		return 0, 0, 0, ErrExport
+	}
+	return w, h, ratio, nil
 }
 
 // recordExportTape records an immutable gfx.Tape on the engine thread using value copies

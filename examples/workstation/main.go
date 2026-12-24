@@ -114,14 +114,15 @@ type workstationApp struct {
 	meta        chart.Series
 	drawingPath string
 
-	curBars    []chart.Bar
-	head, end  int
-	epoch      uint64
-	saved      chart.OverlayDocument
-	savedOK    bool
-	stopReplay func() bool
-	lastSize   core.Size
-	exportBusy bool
+	curBars     []chart.Bar
+	compareBars []chart.Bar
+	head, end   int
+	epoch       uint64
+	saved       chart.OverlayDocument
+	savedOK     bool
+	stopReplay  func() bool
+	lastSize    core.Size
+	exportBusy  bool
 
 	status         *core.Signal[string]
 	hoverHint      *core.Signal[string]
@@ -281,6 +282,7 @@ func newWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawing
 	mustSetup(c.RegisterIndicator("MA-EXT", maExtDef))
 
 	a.curBars = bars
+	a.compareBars = buildCompareBars(a.curBars)
 	a.head, a.end = len(a.curBars)/4, max(1, len(a.curBars)*4/5)
 	a.end = min(a.end, len(a.curBars))
 	if o.indicator != "" {
@@ -311,7 +313,16 @@ func newWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawing
 			if !previous.valid || b.Timestamp > previous.bar.Timestamp {
 				barCount++
 			}
+			if n := len(a.curBars); n > 0 && a.curBars[n-1].Timestamp == b.Timestamp {
+				a.curBars[n-1] = b
+			} else {
+				a.curBars = append(a.curBars, b)
+			}
+			a.end = len(a.curBars)
 			a.pushQuote(b)
+			if a.compareOn.Get() {
+				a.refreshCompareSeries()
+			}
 			return nil
 		}, func(n int, last int64, err error) {
 			if err != nil {

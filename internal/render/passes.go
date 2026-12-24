@@ -479,7 +479,7 @@ func (pl *Pipeline) passSeries(p gfx.Painter, req *FrameRequest) {
 	if req.Tail.Active {
 		barR = req.Tail.BarRange
 		connR = req.Tail.ConnectRange
-	} else if req.Tail.BaseTailClipX > 0 {
+	} else if req.Tail.BaseTailClipActive || req.Tail.BaseTailClipX > 0 {
 		barR = scene.Range{From: vis.From, To: max(vis.From, vis.To-1)}
 		connR = barR
 	}
@@ -690,11 +690,15 @@ func (pl *Pipeline) drawPrimaryOHLC(p gfx.Painter, req *FrameRequest, top, botto
 
 	case PriceLine, PriceArea:
 		r := connR
-		clipBase := !req.Tail.Active && req.Tail.BaseTailClipX > 0 && req.PriceStyle == PriceArea
+		clipBase := !req.Tail.Active && (req.Tail.BaseTailClipActive || req.Tail.BaseTailClipX > 0) && req.PriceStyle == PriceArea
 		if clipBase {
 			r = g.Time.Visible()
+			clipW := req.Tail.BaseTailClipX
+			if r.To-r.From >= 2 {
+				clipW = max(clipW, g.Time.Center(r.To-2))
+			}
 			p.Save()
-			p.ClipRect(gfx.Rect{X: g.PlotLeft, Y: top, W: req.Tail.BaseTailClipX, H: bottom - top})
+			p.ClipRect(gfx.Rect{X: g.PlotLeft, Y: top, W: clipW, H: bottom - top})
 		}
 		if r.To-r.From >= 2 {
 			pl.pts = pl.pts[:0]
@@ -731,16 +735,34 @@ func (pl *Pipeline) drawPrimaryOHLCLOD(p gfx.Painter, req *FrameRequest, top, bo
 	colors := [3]gfx.Color{t.Rising, t.Falling, t.Unchanged}
 
 	if req.PriceStyle == PriceLine || req.PriceStyle == PriceArea {
+		store := req.Primary
 		pl.pts = pl.pts[:0]
 		for _, bk := range pl.lodBuf {
+			if bk.From >= bk.To {
+				continue
+			}
+			minC := store.Close(bk.From)
+			maxC := minC
+			minIdx, maxIdx := bk.From, bk.From
+			for i := bk.From + 1; i < bk.To; i++ {
+				cv := store.Close(i)
+				if cv < minC {
+					minC = cv
+					minIdx = i
+				}
+				if cv > maxC {
+					maxC = cv
+					maxIdx = i
+				}
+			}
 			xm := originX + g.Time.X(float64(bk.From+bk.To)*0.5)
-			yMin := scale.Y(bk.Low, top, bottom)
-			yMax := scale.Y(bk.High, top, bottom)
+			yMin := scale.Y(minC, top, bottom)
+			yMax := scale.Y(maxC, top, bottom)
 			if math.Abs(yMin-yMax) < 1.0 {
 				pl.appendMergedPt(gfx.Point{X: xm, Y: (yMin + yMax) * 0.5})
 				continue
 			}
-			if bk.MinIndex <= bk.MaxIndex {
+			if minIdx <= maxIdx {
 				pl.appendMergedPt(gfx.Point{X: xm, Y: yMin})
 				pl.appendMergedPt(gfx.Point{X: xm, Y: yMax})
 			} else {
@@ -1123,7 +1145,7 @@ func (pl *Pipeline) drawCompareLOD(p gfx.Painter, req *FrameRequest, spec scene.
 	if lineW <= 0 {
 		lineW = 1.3
 	}
-	pl.cmpLodBuf = scene.AlignLODInto(spec.Source.Store, pl.lodBuf, spec.Align, pl.cmpLodBuf)
+	pl.cmpLodBuf = scene.AlignLODForPrimaryInto(req.Primary, spec.Source.Store, pl.lodBuf, spec.Align, pl.cmpLodBuf)
 	pl.pts = pl.pts[:0]
 	flush := func() {
 		if len(pl.pts) >= 2 {
@@ -1181,6 +1203,8 @@ func (pl *Pipeline) passMarkers(p gfx.Painter, req *FrameRequest) {
 	lastTS := store.Timestamp(vis.To - 1)
 
 	// Group markers per pane so each pane issues only one ClipRect.
+	stackCount := make(map[uint64]int, 32)
+	var colorOrder []gfx.Color
 	for _, pane := range g.Panes {
 		if pane.Bottom <= pane.Top {
 			continue
@@ -1188,9 +1212,11 @@ func (pl *Pipeline) passMarkers(p gfx.Painter, req *FrameRequest) {
 		p.Save()
 		p.ClipRect(gfx.Rect{X: g.PlotLeft, Y: pane.Top, W: g.PlotWidth, H: pane.Bottom - pane.Top})
 
+		clear(stackCount)
 		for col, s := range pl.markerRects {
 			pl.markerRects[col] = s[:0]
 		}
+		colorOrder = colorOrder[:0]
 		for _, m := range req.Markers {
 			if m.Pane != pane.ID || m.Timestamp < firstTS || m.Timestamp > lastTS {
 				continue
@@ -1234,24 +1260,42 @@ func (pl *Pipeline) passMarkers(p gfx.Painter, req *FrameRequest) {
 				continue
 			}
 			b := store.Bar(idx)
+			stackKey := uint64(idx) << 1
+			if m.Above {
+				stackKey |= 1
+			}
+			slot := stackCount[stackKey]
+			stackCount[stackKey] = slot + 1
+			stackOff := float64(slot) * 14.0
+
 			var y float64
 			if m.Above {
-				y = max(aTop+8, scale.Y(b.High, aTop, aBot)-10)
+				y = max(aTop+8, scale.Y(b.High, aTop, aBot)-10-stackOff)
 			} else {
-				y = min(aBot-8, scale.Y(b.Low, aTop, aBot)+10)
+				y = min(aBot-8, scale.Y(b.Low, aTop, aBot)+10+stackOff)
 			}
 
-			if lodActive || m.Glyph == gfx.MarkerSquare || m.Glyph == gfx.MarkerCircle {
+			if lodActive {
+				if len(pl.markerRects[col]) == 0 {
+					colorOrder = append(colorOrder, col)
+				}
 				pl.markerRects[col] = append(pl.markerRects[col], gfx.Rect{X: x - 2.5, Y: y - 2.5, W: 5, H: 5})
 				continue
 			}
 
 			switch m.Glyph {
+			case gfx.MarkerSquare:
+				if len(pl.markerRects[col]) == 0 {
+					colorOrder = append(colorOrder, col)
+				}
+				pl.markerRects[col] = append(pl.markerRects[col], gfx.Rect{X: x - 2.5, Y: y - 2.5, W: 5, H: 5})
+			case gfx.MarkerCircle:
+				p.RoundRectPanel(gfx.Rect{X: x - 3, Y: y - 3, W: 6, H: 6}, 3, col, 0, 0)
 			case gfx.MarkerArrowUp:
 				p.FillPolygon(col, []gfx.Point{{X: x, Y: y - 4}, {X: x - 4, Y: y + 3}, {X: x + 4, Y: y + 3}})
 			case gfx.MarkerArrowDown:
 				p.FillPolygon(col, []gfx.Point{{X: x, Y: y + 4}, {X: x - 4, Y: y - 3}, {X: x + 4, Y: y - 3}})
-			case gfx.MarkerCircle, gfx.MarkerSquare, gfx.MarkerText:
+			case gfx.MarkerText:
 			}
 			if m.Text != "" {
 				ty := y - 9
@@ -1261,8 +1305,9 @@ func (pl *Pipeline) passMarkers(p gfx.Painter, req *FrameRequest) {
 				p.DrawText(m.Text, gfx.Point{X: x, Y: ty}, FontSmall, col, gfx.AlignCenter, gfx.BaselineMiddle)
 			}
 		}
-		for col, rects := range pl.markerRects {
-			if len(rects) > 0 {
+		sort.Slice(colorOrder, func(i, j int) bool { return colorOrder[i] < colorOrder[j] })
+		for _, col := range colorOrder {
+			if rects := pl.markerRects[col]; len(rects) > 0 {
 				p.FillRects(col, rects)
 			}
 		}

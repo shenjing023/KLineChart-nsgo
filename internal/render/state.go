@@ -129,11 +129,12 @@ type TailRegion struct {
 
 // TailContext controls narrow tail rendering and base-layer tail clipping.
 type TailContext struct {
-	Active        bool
-	BarRange      scene.Range // Discrete bars/candles/volume/histogram/dots: [last, last+1)
-	ConnectRange  scene.Range // Continuous lines/area: [last-1, last+1)
-	OffsetX       float64     // Plot-local X of the tail canvas origin (tile.Left)
-	BaseTailClipX float64     // When > 0 on base pass, clips continuous area/line at this plot-local X
+	Active             bool
+	BarRange           scene.Range // Discrete bars/candles/volume/histogram/dots: [last, last+1)
+	ConnectRange       scene.Range // Continuous lines/area: [last-1, last+1)
+	OffsetX            float64     // Plot-local X of the tail canvas origin (tile.Left)
+	BaseTailClipX      float64     // When BaseTailClipActive on base pass, clips continuous area/line at this plot-local X
+	BaseTailClipActive bool        // Explicitly enables tail clipping even when BaseTailClipX == 0
 }
 
 // CandleWidth returns logical candle body width for bar spacing.
@@ -171,7 +172,8 @@ type PanSlab struct {
 }
 
 func containsScale(old, cur scene.PriceScale) bool {
-	return old.Mode == cur.Mode && old.Base == cur.Base && cur.Low >= old.Low && cur.High <= old.High
+	// Linear and Log axes do not depend on Base; Percent locks the slab's Base during continuous drag.
+	return old.Mode == cur.Mode && cur.Low >= old.Low && cur.High <= old.High
 }
 
 func unionScale(cur, old scene.PriceScale) scene.PriceScale {
@@ -181,6 +183,9 @@ func unionScale(cur, old scene.PriceScale) scene.PriceScale {
 	out := cur
 	out.Low = min(cur.Low, old.Low)
 	out.High = max(cur.High, old.High)
+	if out.Mode == scene.ScalePercent && old.Base > 0 {
+		out.Base = old.Base
+	}
 	if out.Mode == scene.ScaleLog && out.Low <= 0 {
 		if cur.Low > 0 {
 			return cur

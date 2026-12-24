@@ -9,7 +9,7 @@
    - **数据与状态**：非法 OHLCV/乱序/重叠拒绝且保留旧快照；修改调用方源切片不影响图表；过期 `generation` / `RequestID` 拒绝。
    - **视窗与坐标**：前插锚点 X 偏差 `≤ 1 pt`；历史视窗收实时更新不跳位；线性/对数/百分比正反变换误差 `≤ 1e-9`。
    - **分层渲染**：使用 NSGo 无窗口测试驱动断言——移动光标时 `klinechart-plot` 重绘计数不增加；稳态末根更新只重绘 `klinechart-tail`；跨图联动不触发目标图底图重绘。
-   - **指标与画线**：全量/前插/末根更新三路径一致；`DrawingDocument` JSON `v1` 往返无损；撤销/重做与快照一致。
+   - **指标与画线**：全量/前插/末根更新三路径一致；`OverlayDocument` JSON `v2` 往返无损；撤销/重做与快照一致。
 3. **CI 必过项（`.github/workflows/ci.yml`）**：
    - `gofmt -l .` 输出为空
    - `go test ./...`、`go test -race ./...`、`go vet ./...`
@@ -20,7 +20,7 @@
 
 1. **`core.Untracked` 陷阱**：在 `core.Dynamic(func(sc *core.Scope) core.Node)` 中动态创建并配置子 `*Chart`（如分屏副图）时，必须包裹在 `core.Untracked(sc, func() { ... })` 中，否则 `Dynamic` 会订阅子图内部信号并在每次交互时销毁重建子图。
 2. **异步行情背压**：参考 `examples/workstation/live.go`，后台 goroutine 读到新行情后通过 `Scope.Post` 投递，最多保留有限待处理更新，避免生产者快于 UI 时无限堆积回调；窗口关闭/切换品种时必须停止旧订阅。
-3. **仅用公开 API**：`examples/*` 与 `cmd/winbench` 严禁引用 `internal/chartcore`，保持与外部生产宿主一致的集成边界。
+3. **仅用公开 API**：`examples/*` 与 `cmd/winbench` 严禁引用 `internal/*`，保持与外部生产宿主一致的集成边界。
 
 ## 3. Windows 11 实机与性能验收口径
 

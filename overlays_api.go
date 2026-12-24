@@ -399,6 +399,9 @@ func (c *Chart) SnapshotOverlays() OverlayDocument {
 // RestoreOverlays atomically validates a Version 2 OverlayDocument and replaces overlays.
 // Encountering Version 1, unknown versions, cross-symbol, missing pane/axis, or malformed props rejects atomically.
 func (c *Chart) RestoreOverlays(doc OverlayDocument) error {
+	if doc.Overlays == nil {
+		return ErrInvalidDocument
+	}
 	intOvs := make([]interact.Overlay, len(doc.Overlays))
 	for i, ov := range doc.Overlays {
 		intOvs[i] = toInternalOverlay(ov)
@@ -412,9 +415,9 @@ func (c *Chart) RestoreOverlays(doc OverlayDocument) error {
 	if err := c.interact.Store().Restore(intDoc, c.series.Symbol, c.interact.Registry(), c.hasPaneAxis); err != nil {
 		return err
 	}
-	c.interact.SelectOverlay("")
+	res := c.interact.OnRestoreOverlays()
 	bump(c.overlayMetaRev)
-	c.commit(gfx.DirtyDrawings)
+	c.commit(gfx.DirtyDrawings | res.Dirty)
 	return nil
 }
 
@@ -423,6 +426,7 @@ func (c *Chart) Undo() bool {
 	if !c.interact.Store().Undo() {
 		return false
 	}
+	c.interact.SyncSelection()
 	bump(c.overlayMetaRev)
 	c.commit(gfx.DirtyDrawings)
 	return true
@@ -433,6 +437,7 @@ func (c *Chart) Redo() bool {
 	if !c.interact.Store().Redo() {
 		return false
 	}
+	c.interact.SyncSelection()
 	bump(c.overlayMetaRev)
 	c.commit(gfx.DirtyDrawings)
 	return true

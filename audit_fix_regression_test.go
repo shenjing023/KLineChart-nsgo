@@ -1,0 +1,207 @@
+package klinechart
+
+import (
+	"bytes"
+	"errors"
+	"math"
+	"testing"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+)
+
+func TestAuditFixesExportNarrowAndTailClipZero(t *testing.T) {
+	bars := makeTestBars(300)
+	var c *Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = New(cx, Options{TestID: "af", Height: 600})
+		if err := c.SetData(bars); err != nil {
+			t.Fatal(err)
+		}
+		return c.View()
+	}, nsgotest.Size(1280, 600))
+	app.Settle()
+
+	// 1. Narrow dual-axis export with zero plot width returns ErrExport.
+	app.Post(func() {
+		if err := c.AddAxis(PricePane, AxisOptions{ID: "left", Side: AxisLeft, Mode: ScaleLinear}); err != nil {
+			t.Fatal(err)
+		}
+		var buf bytes.Buffer
+		if err := c.ExportPNG(&buf, ExportOptions{Width: 136, Height: 140, PixelRatio: 1}); !errors.Is(err, ErrExport) {
+			t.Fatalf("narrow dual-axis export err = %v, want ErrExport", err)
+		}
+		if err := c.RemoveAxis(PricePane, "left"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	app.Settle()
+
+	// 2. When right offset pushes the latest bar onto tile.Left == 0, base stays clipped
+	// (no bar-299 candle rects in -plot) and tail update does not re-record base plot.
+	app.Post(func() {
+		c.SetDefaultAveragesVisible(false)
+		c.SetRightOffsetBars(200)
+	})
+	app.Settle()
+	baseBefore := app.Find("id:af-plot").Drawing
+	for _, op := range baseBefore.Ops {
+		if op.X > 0 && op.X < 10 && op.W > 0 && op.W < 10 {
+			t.Fatalf("latest candle unexpectedly drawn into base plot at tile.Left==0: %+v", op)
+		}
+	}
+	tailBefore := app.Find("id:af-tail").Drawing
+	app.Post(func() {
+		b := bars[len(bars)-1]
+		b.Open = b.Close + 0.1
+		if err := c.UpdateBar(b); err != nil {
+			t.Fatal(err)
+		}
+	})
+	app.Settle()
+	if app.Find("id:af-plot").Drawing != baseBefore {
+		t.Fatal("tail update unexpectedly re-recorded base plot")
+	}
+	if app.Find("id:af-tail").Drawing == tailBefore {
+		t.Fatal("tail update did not re-record tail canvas")
+	}
+}
+
+func TestAuditFixesFocusDeletePinchScreenToDataAndPaneGuard(t *testing.T) {
+	bars := makeTestBars(300)
+	var c *Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = New(cx, Options{TestID: "af2", Height: 600})
+		if err := c.SetData(bars); err != nil {
+			t.Fatal(err)
+		}
+		return c.View()
+	}, nsgotest.Size(1000, 600), nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}))
+	app.Settle()
+
+	// Click draws overlay AND transfers focus so Delete removes it without explicit Focus().
+	app.Post(func() { c.SetTool(ToolDrawing, OverlayHorizontalLine) })
+	app.Settle()
+	app.MouseDownAt("id:af2", core.Point{X: 400, Y: 160}, core.MouseButtonLeft)
+	app.MouseUpAt("id:af2", core.Point{X: 400, Y: 160}, core.MouseButtonLeft)
+	app.Settle()
+	app.Key("Delete")
+	app.Settle()
+	app.Post(func() {
+		if len(c.SnapshotOverlays().Overlays) != 0 {
+			t.Fatalf("Delete after click did not remove overlay: %+v", c.SnapshotOverlays().Overlays)
+		}
+	})
+	app.Settle()
+
+	// ScreenToData rejects off-plot X and ScreenToDataOnAxis resolves secondary axis.
+	app.Post(func() {
+		if _, ok := c.ScreenToData(PlotPoint{X: -10, Y: 150}); ok {
+			t.Fatal("ScreenToData accepted negative X")
+		}
+		if err := c.AddAxis(PricePane, AxisOptions{ID: "left", Side: AxisLeft, Mode: ScaleLinear}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.SetAxisManualScale(PricePane, "left", &Bounds{Low: 2000, High: 4000}); err != nil {
+			t.Fatal(err)
+		}
+		pt, ok := c.DataToScreen(DataPoint{Pane: PricePane, Axis: "left", Timestamp: bars[260].Timestamp, Value: 3000})
+		if !ok {
+			t.Fatal("DataToScreen left axis failed")
+		}
+		back, ok := c.ScreenToDataOnAxis(pt, "left")
+		if !ok || back.Axis != "left" || math.Abs(back.Value-3000) > 5 {
+			t.Fatalf("ScreenToDataOnAxis = %+v, %v; want ~3000 on left", back, ok)
+		}
+		// Pane/axis removal is blocked while an overlay resides on it.
+		if err := c.AddOverlay(Overlay{
+			ID:     "left-ov",
+			Kind:   OverlayHorizontalLine,
+			Pane:   PricePane,
+			Axis:   "left",
+			Points: []Anchor{{Timestamp: bars[260].Timestamp, Value: 3000}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.RemoveAxis(PricePane, "left"); !errors.Is(err, ErrAxis) {
+			t.Fatalf("RemoveAxis with overlay err = %v, want ErrAxis", err)
+		}
+		// Built-in series prefix reserved.
+		if err := c.AddCompareSeries("__builtin_vwap", PricePane, DefaultAxis, AlignExact, core.RGBA(0x3366ff, 1), "bad", bars); !errors.Is(err, ErrSeries) {
+			t.Fatalf("reserved compare ID err = %v, want ErrSeries", err)
+		}
+		c.SetTool(ToolMeasure, "")
+	})
+	app.Settle()
+}
+
+func TestAuditFixesSyncDuplicateDetachAndSameBarSignal(t *testing.T) {
+	fine := makeTestBars(120)
+	coarse := make([]Bar, 20)
+	for i := range coarse {
+		start := i * 6
+		coarse[i] = Bar{
+			Timestamp: fine[start].Timestamp,
+			Open:      fine[start].Open,
+			High:      fine[start].High + 5,
+			Low:       fine[start].Low - 5,
+			Close:     fine[start+5].Close,
+			Volume:    1000,
+		}
+	}
+	var c1, c2 *Chart
+	var sg *SyncGroup
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c1 = New(cx, Options{TestID: "s1", Height: 300})
+		c2 = New(cx, Options{TestID: "s2", Height: 300})
+		_ = c1.SetData(fine)
+		_ = c2.SetData(coarse)
+		sg = NewSyncGroup(SyncOptions{Crosshair: true})
+		if err := sg.Add(c1); err != nil {
+			t.Fatal(err)
+		}
+		if err := sg.Add(c2); err != nil {
+			t.Fatal(err)
+		}
+		if err := sg.Add(c1); !errors.Is(err, ErrSync) {
+			t.Fatalf("duplicate SyncGroup.Add err = %v, want ErrSync", err)
+		}
+		return core.View{Children: []core.Node{c1.View(), c2.View()}}
+	}, nsgotest.Size(1000, 600))
+	app.Settle()
+
+	// Hover two distinct fine bars inside the same coarse interval: c2 cursorRev must bump without re-recording plot.
+	var p1, p2 PlotPoint
+	app.Post(func() {
+		p1, _ = c1.DataToScreen(DataPoint{Pane: PricePane, Timestamp: fine[60].Timestamp, Value: fine[60].Close})
+		p2, _ = c1.DataToScreen(DataPoint{Pane: PricePane, Timestamp: fine[62].Timestamp, Value: fine[62].Close})
+	})
+	app.Settle()
+	app.HoverAt("id:s1", core.Point{X: core.Points(p1.X), Y: core.Points(p1.Y)})
+	app.Settle()
+	baseBefore := app.Find("id:s2-plot").Drawing
+	var revBefore uint64
+	app.Post(func() { revBefore = c2.cursorRev.Get() })
+	app.Settle()
+
+	app.HoverAt("id:s1", core.Point{X: core.Points(p2.X), Y: core.Points(p2.Y)})
+	app.Settle()
+	app.Post(func() {
+		if c2.cursorRev.Get() == revBefore {
+			t.Fatal("same-bar remote timestamp change did not bump peer cursorRev")
+		}
+	})
+	app.Settle()
+	if app.Find("id:s2-plot").Drawing != baseBefore {
+		t.Fatal("synced crosshair movement re-recorded peer base plot")
+	}
+
+	// Removing source chart clears remote cursor on peer.
+	app.Post(func() {
+		sg.Remove(c1)
+		if _, ok := c2.SyncedTimestamp(); ok {
+			t.Fatal("SyncGroup.Remove left stale remote cursor on peer")
+		}
+	})
+	app.Settle()
+}

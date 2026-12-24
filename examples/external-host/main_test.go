@@ -146,7 +146,12 @@ func TestExternalHostPublicAPIRegression(t *testing.T) {
 	}
 
 	// 7. Dual-chart SyncGroup crosshair broadcast + dynamic unmount auto-detach.
-	app.HoverAt("id:ext-primary", core.Point{X: 350, Y: 200})
+	overlapTS := time.Date(2025, time.October, 20, 0, 0, 0, 0, loc).UnixMilli()
+	hoverPt, ok := h.primary.DataToScreen(chart.DataPoint{Pane: chart.PricePane, Timestamp: overlapTS, Value: 105})
+	if !ok {
+		t.Fatal("expected 2025-10-20 daily bar to map onto primary plot")
+	}
+	app.HoverAt("id:ext-primary", core.Point{X: core.Points(hoverPt.X), Y: core.Points(hoverPt.Y)})
 	secCharts := h.syncGroup.Charts()
 	if len(secCharts) != 2 {
 		t.Fatalf("expected 2 charts in SyncGroup, got %d", len(secCharts))

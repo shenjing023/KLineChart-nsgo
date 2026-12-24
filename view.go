@@ -139,8 +139,12 @@ func (c *Chart) buildMeasurePaint(layout scene.LayoutSnapshot, scales map[scene.
 		if stats.PriceDelta < 0 {
 			sign = ""
 		}
+		pctText := "—"
+		if stats.HasPercent {
+			pctText = fmt.Sprintf("%s%.2f%%", sign, stats.PercentChange)
+		}
 		lines = []string{
-			fmt.Sprintf("%s%s (%s%.2f%%)", sign, render.FormatPrice(stats.PriceDelta, c.precision), sign, stats.PercentChange),
+			fmt.Sprintf("%s%s (%s)", sign, render.FormatPrice(stats.PriceDelta, c.precision), pctText),
 			fmt.Sprintf("%d bars · Vol %s", stats.BarCount, render.FormatVolume(stats.SumVolume)),
 		}
 	}
@@ -202,8 +206,21 @@ func (c *Chart) applyInteractResult(res interact.EventResult) {
 	if res.PanDeltaBars != 0 {
 		c.pointerPan(res.PanDeltaBars)
 	}
+	if res.WheelPanDeltaBars != 0 {
+		if c.vp.Pan(res.WheelPanDeltaBars) {
+			c.clearPanSlab()
+			res.Dirty |= gfx.DirtyViewport | gfx.DirtyScale
+			c.broadcastTimeRange(true)
+			if !res.RequestHistory {
+				c.maybeRequestHistory()
+			}
+		}
+	}
 	if res.PanFinished {
 		c.finishPan()
+	}
+	if res.ScrollToLatest {
+		c.ScrollToLatest()
 	}
 	if res.ZoomSpace > 0 {
 		if c.vp.Zoom(res.ZoomSpace, res.ZoomX) {
@@ -222,12 +239,12 @@ func (c *Chart) applyInteractResult(res interact.EventResult) {
 	if res.SetManualScale != nil {
 		b := res.SetManualScale.Bounds
 		if err := c.scene.SetAxisManualScale(res.SetManualScale.Key.Pane, res.SetManualScale.Key.Axis, &b); err == nil {
-			res.Dirty |= gfx.DirtyScale
+			res.Dirty |= gfx.DirtyLayout | gfx.DirtyScale
 		}
 	}
 	if res.ResetManualScale != nil {
 		if err := c.scene.SetAxisManualScale(res.ResetManualScale.Pane, res.ResetManualScale.Axis, nil); err == nil {
-			res.Dirty |= gfx.DirtyScale
+			res.Dirty |= gfx.DirtyLayout | gfx.DirtyScale
 		}
 	}
 	if res.ResizePanes != nil {
@@ -235,7 +252,7 @@ func (c *Chart) applyInteractResult(res interact.EventResult) {
 		res.Dirty |= gfx.DirtyLayout
 	}
 	if res.RequestHistory {
-		c.RequestHistory()
+		c.maybeRequestHistory()
 	}
 	if res.CursorHidden {
 		if c.cursor.Shown {
@@ -304,7 +321,9 @@ func (c *Chart) View() core.Node {
 	measurer := render.ScopeTextMeasurer{Scope: c.scope, Untracked: false}
 
 	return core.View{
-		TestID: id,
+		TestID:    id,
+		Ref:       &c.viewRef,
+		Focusable: func() bool { return true },
 		StyleFunc: func() core.Style {
 			c.baseRev.Get()
 			return core.Style{Width: core.Pct(100), Height: core.Pt(c.options.Height)}
@@ -324,6 +343,7 @@ func (c *Chart) View() core.Node {
 			if e.Button != core.MouseButtonLeft {
 				return
 			}
+			c.viewRef.Focus()
 			res := c.interact.OnMouseDown(c.interactContext(true), gfx.Point{X: float64(e.Position.X), Y: float64(e.Position.Y)}, interact.Modifiers{
 				Shift: e.Modifiers.Shift,
 				Ctrl:  e.Modifiers.Control,
@@ -364,6 +384,25 @@ func (c *Chart) View() core.Node {
 			)
 			c.applyInteractResult(res)
 		},
+		OnPinch: func(e core.GestureEvent) {
+			switch e.Phase {
+			case core.GestureBegan:
+				c.pinchLastScale = 1.0
+			case core.GestureChanged:
+				if c.pinchLastScale <= 0 {
+					c.pinchLastScale = 1.0
+				}
+				val := float64(e.Value)
+				if val > 0 {
+					delta := val / c.pinchLastScale
+					c.pinchLastScale = val
+					res := c.interact.OnPinch(c.interactContext(true), gfx.Point{X: float64(e.Position.X), Y: float64(e.Position.Y)}, delta)
+					c.applyInteractResult(res)
+				}
+			case core.GestureEnded, core.GestureCancelled:
+				c.pinchLastScale = 0
+			}
+		},
 		OnKeyDown: func(e core.KeyEvent) bool {
 			res := c.interact.OnKeyDown(e.Key, interact.Modifiers{
 				Shift: e.Modifiers.Shift,
@@ -371,7 +410,7 @@ func (c *Chart) View() core.Node {
 				Meta:  e.Modifiers.Platform,
 			})
 			c.applyInteractResult(res)
-			return res.Dirty != 0 || res.ToolChanged || res.MetaChanged
+			return res.Dirty != 0 || res.ToolChanged || res.MetaChanged || res.ScrollToLatest || res.WheelPanDeltaBars != 0
 		},
 		OnBlur: func() {
 			c.handleBlur()
@@ -394,6 +433,7 @@ func (c *Chart) View() core.Node {
 					if c.panSlab != nil {
 						scope = render.ScopeBasePlotPanning
 					} else if tile := render.ComputeTailRegion(*snap.Layout, c.store.Len()); tile.Valid {
+						req.Tail.BaseTailClipActive = true
 						req.Tail.BaseTailClipX = tile.Left
 					}
 					c.pipeline.Execute(render.NewNSGoPainter(d), scope, &req)
@@ -607,8 +647,13 @@ func (c *Chart) View() core.Node {
 							return
 						}
 						px := gfx.NewPixelAlign(c.pixelRatio(), 0)
-						req := c.makeFrameRequest(*snap.Layout, c.activeScales(snap), px, measurer, false)
-						c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopeHover, &req)
+						scales := c.activeScales(snap)
+						np := render.NewNSGoPainter(d)
+						req := c.makeFrameRequest(*snap.Layout, scales, px, measurer, false)
+						c.pipeline.Execute(np, render.ScopeHover, &req)
+						if hv := c.interact.Hover(); hv.Kind == interact.HitOverlayBody || hv.Kind == interact.HitOverlayHandle {
+							c.interact.PaintHoveredOverlay(np, c.interactContext(false))
+						}
 					}},
 				}}
 			}),

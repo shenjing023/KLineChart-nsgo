@@ -90,3 +90,19 @@ func TestRasterizeConcurrentReplay(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestRasterizeClippedNegativeXTextAndExtremeDash(t *testing.T) {
+	fonts := NewFontEngine(gomono.TTF)
+	var tape gfx.Tape
+	tape.FillRects(gfx.RGB(0x10, 0x17, 0x22), []gfx.Rect{{X: 0, Y: 0, W: 160, H: 140}})
+	// Negative X text must clip cleanly without panicking and still paint visible suffix.
+	tape.DrawText("LONG_CLIPPED_LABEL", gfx.Point{X: -40, Y: 40}, gfx.FontSpec{Size: 12}, gfx.RGB(0xff, 0xff, 0xff), gfx.AlignLeft, gfx.BaselineMiddle)
+	// Extreme off-screen dashed segment must clip in O(1) without stalling.
+	tape.StrokeSegments(gfx.RGB(0xf4, 0x75, 0x78), 1.5, []float64{4, 3}, []gfx.Segment{
+		{X1: 20, Y1: 70, X2: 140, Y2: -2e13},
+	})
+	img := Rasterize(&tape, 160, 140, 1.0, fonts)
+	if img.Bounds() != image.Rect(0, 0, 160, 140) {
+		t.Fatalf("unexpected bounds: %v", img.Bounds())
+	}
+}

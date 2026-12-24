@@ -68,7 +68,7 @@ func buildExternalHost(cx *core.Scope) (*hostHandle, core.Node) {
 	allDaily := generateBars(time.Date(2025, time.June, 2, 0, 0, 0, 0, loc), 160, 0, 100.0)
 	olderPage := allDaily[:40]
 	initialDaily := allDaily[40:120]
-	hourlyBars := generateBars(time.Date(2025, time.August, 1, 9, 30, 0, 0, loc), 240, time.Hour, 102.0)
+	hourlyBars := generateBars(time.Date(2025, time.October, 15, 9, 30, 0, 0, loc), 360, time.Hour, 102.0)
 
 	primary := chart.New(cx, chart.Options{
 		Height: 680,

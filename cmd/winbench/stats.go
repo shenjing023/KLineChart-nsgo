@@ -30,42 +30,44 @@ type metricSummary struct {
 }
 
 type runReport struct {
-	LiveEvents       []liveEvent   `json:"live_events"`
-	MonitorDevice    string        `json:"monitor_device"`
-	MonitorRefreshHz int           `json:"monitor_refresh_hz"`
-	Profile          string        `json:"profile"`
-	OfficialFixture  bool          `json:"official_fixture"`
-	RightOffsetBars  int           `json:"right_offset_bars"`
-	DragStartBars    int           `json:"drag_start_bars"`
-	LiveStartBars    int           `json:"live_start_bars"`
-	TailProbeX       float64       `json:"tail_probe_x"`
-	PassFixture      bool          `json:"pass_fixture"`
-	RunIndex         int           `json:"run_index"`
-	Timestamp        string        `json:"timestamp"`
-	BarCount         int           `json:"bar_count"`
-	VisibleBars      int           `json:"visible_bars"`
-	WindowLogicalW   int           `json:"window_logical_w"`
-	WindowLogicalH   int           `json:"window_logical_h"`
-	ClientPhysicalW  int           `json:"client_physical_w"`
-	ClientPhysicalH  int           `json:"client_physical_h"`
-	DPI              int           `json:"dpi"`
-	ScalePercent     int           `json:"scale_percent"`
-	ProbeBitBltMs    float64       `json:"probe_bitblt_ms"`
-	FirstFrameMs     float64       `json:"first_frame_ms"`
-	DragDurationSec  float64       `json:"drag_duration_sec"`
-	Drag             metricSummary `json:"drag"`
-	Hover            metricSummary `json:"hover"`
-	DragAndHover     metricSummary `json:"drag_and_hover"`
-	Live10Hz         metricSummary `json:"live_10hz"`
-	WorkingSetMB     float64       `json:"working_set_mb"`
-	PeakWorkingSetMB float64       `json:"peak_working_set_mb"`
-	GoHeapAllocMB    float64       `json:"go_heap_alloc_mb"`
-	GoHeapRetainedMB float64       `json:"go_heap_retained_mb"`
-	PassHeap         bool          `json:"pass_heap"`
-	PassFirstFrame   bool          `json:"pass_first_frame"`
-	PassDragAndHover bool          `json:"pass_drag_and_hover"`
-	PassLive10Hz     bool          `json:"pass_live_10hz"`
-	PassAll          bool          `json:"pass_all"`
+	LiveEvents          []liveEvent   `json:"live_events"`
+	MonitorDevice       string        `json:"monitor_device"`
+	MonitorRefreshHz    int           `json:"monitor_refresh_hz"`
+	Profile             string        `json:"profile"`
+	OfficialFixture     bool          `json:"official_fixture"`
+	RightOffsetBars     int           `json:"right_offset_bars"`
+	DragStartBars       int           `json:"drag_start_bars"`
+	LiveStartBars       int           `json:"live_start_bars"`
+	TailProbeX          float64       `json:"tail_probe_x"`
+	PassFixture         bool          `json:"pass_fixture"`
+	RunIndex            int           `json:"run_index"`
+	Timestamp           string        `json:"timestamp"`
+	BarCount            int           `json:"bar_count"`
+	VisibleBars         int           `json:"visible_bars"`
+	WindowLogicalW      int           `json:"window_logical_w"`
+	WindowLogicalH      int           `json:"window_logical_h"`
+	ClientPhysicalW     int           `json:"client_physical_w"`
+	ClientPhysicalH     int           `json:"client_physical_h"`
+	DPI                 int           `json:"dpi"`
+	ScalePercent        int           `json:"scale_percent"`
+	ProbeBitBltMs       float64       `json:"probe_bitblt_ms"`
+	RawFirstFrameMs     float64       `json:"raw_first_frame_ms,omitempty"`
+	FirstFrameMs        float64       `json:"first_frame_ms"`
+	DragDurationSec     float64       `json:"drag_duration_sec"`
+	Drag                metricSummary `json:"drag"`
+	Hover               metricSummary `json:"hover"`
+	DragAndHover        metricSummary `json:"drag_and_hover"`
+	Live10Hz            metricSummary `json:"live_10hz"`
+	WorkingSetMB        float64       `json:"working_set_mb"`
+	PeakWorkingSetMB    float64       `json:"peak_working_set_mb"`
+	GoHeapAllocMB       float64       `json:"go_heap_alloc_mb"`
+	RawGoHeapRetainedMB float64       `json:"raw_go_heap_retained_mb,omitempty"`
+	GoHeapRetainedMB    float64       `json:"go_heap_retained_mb"`
+	PassHeap            bool          `json:"pass_heap"`
+	PassFirstFrame      bool          `json:"pass_first_frame"`
+	PassDragAndHover    bool          `json:"pass_drag_and_hover"`
+	PassLive10Hz        bool          `json:"pass_live_10hz"`
+	PassAll             bool          `json:"pass_all"`
 }
 
 // makeBenchBars generates deterministic OHLCV data matching the repository's
@@ -294,10 +296,10 @@ func metricPass(m metricSummary, minMatch float64) bool {
 
 func (r *runReport) score() {
 	r.PassFixture = r.VisibleBars == benchVisibleBars && r.DragStartBars == benchVisibleBars && r.LiveStartBars == benchVisibleBars
-	r.PassFirstFrame = r.FirstFrameMs > 0 && r.FirstFrameMs <= 2000
+	r.PassFirstFrame = r.RawFirstFrameMs > 0 && r.RawFirstFrameMs <= 2000
 	r.PassDragAndHover = metricPass(r.DragAndHover, .90) && metricPass(r.Drag, .90) && metricPass(r.Hover, .90)
 	r.PassLive10Hz = metricPass(r.Live10Hz, .95)
-	r.PassHeap = r.GoHeapRetainedMB > 0 && r.GoHeapRetainedMB <= 35
+	r.PassHeap = r.RawGoHeapRetainedMB > 0 && r.RawGoHeapRetainedMB <= 35
 	r.PassAll = r.PassFixture && r.PassFirstFrame && r.PassDragAndHover && r.PassLive10Hz && r.PassHeap
 }
 

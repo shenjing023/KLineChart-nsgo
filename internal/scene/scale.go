@@ -34,7 +34,7 @@ type PriceScale struct {
 
 // IsLog reports whether logarithmic projection is active for this scale.
 func (p PriceScale) IsLog() bool {
-	return p.Mode == ScaleLog && p.Low > 0 && p.High > p.Low && data.Finite(p.Low) && data.Finite(p.High)
+	return p.Mode == ScaleLog && p.Low > 0 && p.High > p.Low && data.Finite(p.Low) && data.Finite(p.High) && math.Log10(p.High) > math.Log10(p.Low)
 }
 
 // IsPercent reports whether percentage tick formatting is active for this scale.

@@ -2,6 +2,7 @@ package klinechart
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/shenjing023/KLineChart-nsgo/internal/compute"
 	"github.com/shenjing023/KLineChart-nsgo/internal/gfx"
@@ -238,7 +239,11 @@ func (c *Chart) RegisterIndicator(name string, spec ComputeNodeSpec) error {
 	}
 	testSpec := spec
 	testSpec.ID = "__validate_" + name
-	if _, err := toInternalNodeSpec(testSpec); err != nil {
+	intSpec, err := toInternalNodeSpec(testSpec)
+	if err != nil {
+		return mapComputeError(err)
+	}
+	if err := compute.ValidateSpec(intSpec); err != nil {
 		return mapComputeError(err)
 	}
 	c.indicatorRegistry[name] = indicatorRegistration{spec: spec}
@@ -309,7 +314,7 @@ func (c *Chart) AddIndicatorOnAxis(instanceID, name string, pane PaneID, axis Ax
 				delete(c.seriesStyles, prev)
 			}
 			_ = c.compute.RemoveNode(nodeID)
-			return err
+			return mapSceneError(err)
 		}
 		col := gfx.Color(out.DefaultColor)
 		if col == 0 {
@@ -350,16 +355,19 @@ func (c *Chart) AddIndicatorOnAxis(instanceID, name string, pane PaneID, axis Ax
 }
 
 // RemoveIndicator removes an instantiated indicator and frees its compute node.
+// Returns false without mutating state if another compute node still depends on it.
 func (c *Chart) RemoveIndicator(instanceID string) bool {
 	att, ok := c.indicators[instanceID]
 	if !ok {
+		return false
+	}
+	if err := c.compute.RemoveNode(att.nodeID); err != nil {
 		return false
 	}
 	for _, sid := range att.series {
 		c.scene.RemoveSeries(sid)
 		delete(c.seriesStyles, sid)
 	}
-	_ = c.compute.RemoveNode(att.nodeID)
 	delete(c.indicators, instanceID)
 	c.clearPanSlab()
 	c.commit(gfx.DirtyData | gfx.DirtyScale)
@@ -381,6 +389,9 @@ func (c *Chart) IndicatorValue(instanceID string, timestamp int64, plot int) (fl
 
 // AddComputeNode registers a custom or composite compute DAG node directly on Chart.
 func (c *Chart) AddComputeNode(spec ComputeNodeSpec) error {
+	if strings.HasPrefix(spec.ID, "__builtin_") {
+		return ErrIndicator
+	}
 	s, err := toInternalNodeSpec(spec)
 	if err != nil {
 		return mapComputeError(err)

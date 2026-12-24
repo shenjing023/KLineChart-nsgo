@@ -129,7 +129,7 @@ func TestFocusLossAndEscapeGestureConsumed(t *testing.T) {
 	}
 
 	// Test Alt+Tab / OnBlur clears stuck Shift/Ctrl and rolls back pan.
-	ctrl.OnMouseDown(ctx, gfx.Point{X: 300, Y: 200}, Modifiers{Shift: true, Ctrl: true})
+	ctrl.OnMouseDown(ctx, gfx.Point{X: 300, Y: 200}, Modifiers{Ctrl: true})
 	ctrl.OnMouseMove(ctx, gfx.Point{X: 330, Y: 200}, true, Modifiers{Shift: true, Ctrl: true})
 	rBlur := ctrl.OnBlur()
 	if !rBlur.PanFinished || ctrl.ShiftHeld() || ctrl.CtrlHeld() || ctrl.Gesture() != GestureNone {

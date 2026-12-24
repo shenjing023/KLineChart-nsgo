@@ -1,7 +1,9 @@
 package klinechart
 
 import (
+	"errors"
 	"math"
+	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/shenjing023/KLineChart-nsgo/internal/data"
@@ -9,6 +11,16 @@ import (
 	"github.com/shenjing023/KLineChart-nsgo/internal/render"
 	"github.com/shenjing023/KLineChart-nsgo/internal/scene"
 )
+
+func mapSceneError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if errors.Is(err, scene.ErrSeries) {
+		return errors.Join(ErrSeries, err)
+	}
+	return err
+}
 
 // Panes returns a defensive copy of all configured panes.
 func (c *Chart) Panes() []PaneOptions {
@@ -39,21 +51,37 @@ func (c *Chart) AddPane(opts PaneOptions) error {
 	}); err != nil {
 		return err
 	}
+	c.syncViewportWidth()
 	c.clearPanSlab()
 	c.commit(gfx.DirtyLayout | gfx.DirtyScale)
 	return nil
 }
 
-// RemovePane removes an empty custom pane and prunes any undo history referencing it.
+// RemovePane removes an empty custom pane (rejecting panes still holding series or overlays)
+// and prunes undo history and markers referencing it.
 func (c *Chart) RemovePane(id PaneID) error {
+	if c.interact.Store().HasPane(scene.PaneID(id)) {
+		return ErrPane
+	}
 	if err := c.scene.RemovePane(scene.PaneID(id)); err != nil {
 		return err
 	}
 	if c.interact.Store().PrunePane(scene.PaneID(id)) {
+		c.interact.SyncSelection()
 		bump(c.overlayMetaRev)
 	}
+	if len(c.markers) > 0 {
+		kept := c.markers[:0]
+		for _, m := range c.markers {
+			if m.Pane != scene.PaneID(id) {
+				kept = append(kept, m)
+			}
+		}
+		c.markers = kept
+	}
+	c.syncViewportWidth()
 	c.clearPanSlab()
-	c.commit(gfx.DirtyLayout | gfx.DirtyScale | gfx.DirtyDrawings)
+	c.commit(gfx.DirtyLayout | gfx.DirtyScale | gfx.DirtyDrawings | gfx.DirtyMarkers)
 	return nil
 }
 
@@ -72,6 +100,7 @@ func (c *Chart) SetPaneCollapsed(id PaneID, collapsed bool) error {
 	if err := c.scene.SetPaneCollapsed(scene.PaneID(id), collapsed); err != nil {
 		return err
 	}
+	c.syncViewportWidth()
 	c.clearPanSlab()
 	c.commit(gfx.DirtyLayout | gfx.DirtyScale)
 	return nil
@@ -82,6 +111,7 @@ func (c *Chart) SetMaximizedPane(id PaneID) error {
 	if err := c.scene.SetMaximizedPane(scene.PaneID(id)); err != nil {
 		return err
 	}
+	c.syncViewportWidth()
 	c.clearPanSlab()
 	c.commit(gfx.DirtyLayout | gfx.DirtyScale)
 	return nil
@@ -106,21 +136,28 @@ func (c *Chart) AddAxis(pane PaneID, opts AxisOptions) error {
 	}); err != nil {
 		return err
 	}
+	c.syncViewportWidth()
 	c.clearPanSlab()
-	c.commit(gfx.DirtyLayout | gfx.DirtyScale)
+	c.commit(gfx.DirtyLayout | gfx.DirtyViewport | gfx.DirtyScale)
 	return nil
 }
 
-// RemoveAxis removes an unused non-default axis and prunes undo entries referencing it.
+// RemoveAxis removes an unused non-default axis (rejecting axes still holding series or overlays)
+// and prunes undo entries referencing it.
 func (c *Chart) RemoveAxis(pane PaneID, axis AxisID) error {
+	if c.interact.Store().HasAxis(scene.PaneID(pane), scene.AxisID(axis)) {
+		return ErrAxis
+	}
 	if err := c.scene.RemoveAxis(scene.PaneID(pane), scene.AxisID(axis)); err != nil {
 		return err
 	}
 	if c.interact.Store().PruneAxis(scene.PaneID(pane), scene.AxisID(axis)) {
+		c.interact.SyncSelection()
 		bump(c.overlayMetaRev)
 	}
+	c.syncViewportWidth()
 	c.clearPanSlab()
-	c.commit(gfx.DirtyLayout | gfx.DirtyScale | gfx.DirtyDrawings)
+	c.commit(gfx.DirtyLayout | gfx.DirtyViewport | gfx.DirtyScale | gfx.DirtyDrawings)
 	return nil
 }
 
@@ -130,7 +167,7 @@ func (c *Chart) SetAxisMode(pane PaneID, axis AxisID, mode ScaleMode) error {
 		return err
 	}
 	c.clearPanSlab()
-	c.commit(gfx.DirtyScale)
+	c.commit(gfx.DirtyLayout | gfx.DirtyScale)
 	return nil
 }
 
@@ -145,7 +182,7 @@ func (c *Chart) SetAxisManualScale(pane PaneID, axis AxisID, bounds *Bounds) err
 		return err
 	}
 	c.clearPanSlab()
-	c.commit(gfx.DirtyScale)
+	c.commit(gfx.DirtyLayout | gfx.DirtyScale)
 	return nil
 }
 
@@ -161,7 +198,10 @@ func (c *Chart) clearAllManualScales() {
 
 // AddCompareSeries attaches a comparison symbol line series on (pane, axis) with alignment mode.
 func (c *Chart) AddCompareSeries(id SeriesID, pane PaneID, axis AxisID, align AlignMode, color core.Color, label string, bars []Bar) error {
-	if id == "" {
+	if id == "" || strings.HasPrefix(string(id), "__builtin_") {
+		return ErrSeries
+	}
+	if align != AlignExact && align != AlignFloor {
 		return ErrSeries
 	}
 	if _, dup := c.compareStores[id]; dup {
@@ -183,7 +223,7 @@ func (c *Chart) AddCompareSeries(id SeriesID, pane PaneID, axis AxisID, align Al
 		Align:  scene.AlignMode(align),
 		ZIndex: 2,
 	}); err != nil {
-		return err
+		return mapSceneError(err)
 	}
 	c.compareStores[id] = &st
 	c.seriesStyles[scene.SeriesID(id)] = render.SeriesStyle{
@@ -255,8 +295,15 @@ func (c *Chart) DataToScreen(dp DataPoint) (PlotPoint, bool) {
 	return PlotPoint{X: x, Y: y}, true
 }
 
-// ScreenToData maps chart-local logical coordinates back to a DataPoint (supporting future whitespace).
+// ScreenToData maps chart-local logical coordinates inside the plot area back to a
+// DataPoint on the pane's default axis (supporting future whitespace).
 func (c *Chart) ScreenToData(pt PlotPoint) (DataPoint, bool) {
+	return c.ScreenToDataOnAxis(pt, DefaultAxis)
+}
+
+// ScreenToDataOnAxis maps chart-local logical coordinates inside the plot area back to a
+// DataPoint on the requested axis (falling back to DefaultAxis when axis == "").
+func (c *Chart) ScreenToDataOnAxis(pt PlotPoint, axis AxisID) (DataPoint, bool) {
 	snap := c.frame.Snapshot()
 	if snap.Layout == nil {
 		snap = c.frame.Commit(gfx.DirtyAll, c.commitInput())
@@ -264,11 +311,29 @@ func (c *Chart) ScreenToData(pt PlotPoint) (DataPoint, bool) {
 	if snap.Layout == nil || snap.Scales == nil || c.store.Len() == 0 {
 		return DataPoint{}, false
 	}
+	if pt.X < snap.Layout.PlotLeft || pt.X > snap.Layout.PlotRight() {
+		return DataPoint{}, false
+	}
 	pane, ok := snap.Layout.PaneAt(pt.Y)
 	if !ok || len(pane.Axes) == 0 {
 		return DataPoint{}, false
 	}
-	ax := pane.Axes[0]
+	targetAxis := scene.AxisID(axis)
+	if targetAxis == "" {
+		targetAxis = scene.DefaultAxis
+	}
+	var ax scene.AxisLayout
+	found := false
+	for _, a := range pane.Axes {
+		if a.Spec.ID == targetAxis {
+			ax = a
+			found = true
+			break
+		}
+	}
+	if !found {
+		return DataPoint{}, false
+	}
 	scale, ok := c.activeScales(snap)[scene.AxisKey{Pane: pane.ID, Axis: ax.Spec.ID}]
 	if !ok {
 		return DataPoint{}, false

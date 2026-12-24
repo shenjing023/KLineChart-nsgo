@@ -46,10 +46,25 @@ func TestSummarizePercentiles(t *testing.T) {
 func TestRunScoresFixtureAndInteractionIndividually(t *testing.T) {
 	pass := summarize([]float64{18, 19}, 2)
 	r := runReport{VisibleBars: 250, DragStartBars: 250, LiveStartBars: 250,
-		FirstFrameMs: 35, GoHeapRetainedMB: 25, DragAndHover: pass, Drag: pass, Hover: pass, Live10Hz: pass}
+		RawFirstFrameMs: 35, FirstFrameMs: 35, RawGoHeapRetainedMB: 25, GoHeapRetainedMB: 25, DragAndHover: pass, Drag: pass, Hover: pass, Live10Hz: pass}
 	r.score()
 	if !r.PassAll || visibleSpan(true, 8) != 258 || visibleSpan(false, 8) != 250 {
 		t.Fatal("valid fixture did not pass", r)
+	}
+	// Rounded display fields must not mask raw values exceeding limits.
+	over := r
+	over.RawFirstFrameMs = 2000.004
+	over.FirstFrameMs = round2(over.RawFirstFrameMs)
+	over.score()
+	if over.PassFirstFrame || over.PassAll {
+		t.Fatal("rounded first frame masked raw limit overflow")
+	}
+	overHeap := r
+	overHeap.RawGoHeapRetainedMB = 35.004
+	overHeap.GoHeapRetainedMB = round2(overHeap.RawGoHeapRetainedMB)
+	overHeap.score()
+	if overHeap.PassHeap || overHeap.PassAll {
+		t.Fatal("rounded heap masked raw limit overflow")
 	}
 	r.LiveStartBars = 242
 	r.score()

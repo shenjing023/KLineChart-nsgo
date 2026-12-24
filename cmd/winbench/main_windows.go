@@ -326,10 +326,11 @@ func positionWindowVisible(hwnd uintptr, title string) (winPoint, winRect, error
 	return origin, cr, nil
 }
 
-func readProcessMemoryMB() (workingSetMB, peakWorkingSetMB, heapAllocMB float64) {
+func readProcessMemoryMB() (workingSetMB, peakWorkingSetMB, heapAllocMB, rawHeapAllocMB float64) {
 	var ms runtime.MemStats
 	runtime.ReadMemStats(&ms)
-	heapAllocMB = round2(float64(ms.HeapAlloc) / (1024 * 1024))
+	rawHeapAllocMB = float64(ms.HeapAlloc) / (1024 * 1024)
+	heapAllocMB = round2(rawHeapAllocMB)
 	if procK32GetProcessMemoryInfo.Find() == nil {
 		h, _, _ := procGetCurrentProcess.Call()
 		var pmc processMemoryCounters
@@ -611,7 +612,8 @@ func executeBenchmark(
 	if firstFrameDur == 0 {
 		return rep, errors.New("first frame pixel change was not detected (is the window occluded?)")
 	}
-	rep.FirstFrameMs = round2(float64(firstFrameDur.Microseconds()) / 1000.0)
+	rep.RawFirstFrameMs = float64(firstFrameDur.Nanoseconds()) / 1e6
+	rep.FirstFrameMs = round2(rep.RawFirstFrameMs)
 
 	time.Sleep(350 * time.Millisecond)
 
@@ -901,11 +903,11 @@ func executeBenchmark(
 	// Account for schedule slip separately from submitted-to-observed diagnostics.
 	rep.Live10Hz.OnTimeSamples = scoreLiveDeadline(events)
 
-	rep.WorkingSetMB, rep.PeakWorkingSetMB, rep.GoHeapAllocMB = readProcessMemoryMB()
+	rep.WorkingSetMB, rep.PeakWorkingSetMB, rep.GoHeapAllocMB, _ = readProcessMemoryMB()
 	// Record true retained chart heap separately from transient allocations.
 	// Collection is after the final event, not inside any latency sample.
 	runtime.GC()
-	_, _, rep.GoHeapRetainedMB = readProcessMemoryMB()
+	_, _, rep.GoHeapRetainedMB, rep.RawGoHeapRetainedMB = readProcessMemoryMB()
 	runtime.KeepAlive(c)
 	rep.score()
 	return rep, nil

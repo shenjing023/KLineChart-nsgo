@@ -86,7 +86,7 @@ func (c *Chart) RequestHistory() bool {
 }
 
 func (c *Chart) maybeRequestHistory() {
-	if c.history.handler == nil || c.history.pendingID != 0 || c.history.exhausted || c.store.Len() == 0 {
+	if c.history.handler == nil || c.history.threshold <= 0 || c.history.pendingID != 0 || c.history.exhausted || c.store.Len() == 0 {
 		return
 	}
 	vis := c.vp.Projection(c.vp.Width()).Visible()

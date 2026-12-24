@@ -110,6 +110,9 @@ func (a *workstationApp) update() {
 	a.pushQuote(nextBar)
 	a.end++
 	a.loadedCount.Set(a.end - a.head)
+	if a.compareOn.Get() {
+		a.refreshCompareSeries()
+	}
 	a.status.Set("已接收新 K 线")
 }
 
@@ -168,6 +171,7 @@ func (a *workstationApp) switchTimeframe(tf string) {
 	}
 	a.cx.Batch(func() {
 		a.curBars = nextBars
+		a.compareBars = buildCompareBars(nextBars)
 		a.head, a.end = nextHead, nextEnd
 		a.epoch = newEpoch
 		a.meta = nextMeta
@@ -287,6 +291,9 @@ func (a *workstationApp) refreshCompareSeries() {
 		Precision: 0,
 	})
 	col := lookupSkin(a.skinSig.Get()).accent
+	if len(a.compareBars) != len(a.curBars) {
+		a.compareBars = buildCompareBars(a.curBars)
+	}
 	_ = a.c.AddCompareSeries(
 		"ws-hs300",
 		chart.PricePane,
@@ -294,7 +301,7 @@ func (a *workstationApp) refreshCompareSeries() {
 		chart.AlignExact,
 		col,
 		"沪深300",
-		buildCompareBars(a.curBars[a.head:a.end]),
+		a.compareBars[a.head:a.end],
 	)
 }
 
@@ -471,7 +478,17 @@ func (a *workstationApp) armDrawing(kind string, msg string) {
 }
 
 func (a *workstationApp) deleteDrawing() {
-	if id := a.c.SelectedOverlay(); id != "" && a.c.RemoveOverlay(id) {
+	id := a.c.SelectedOverlay()
+	if id == "" {
+		return
+	}
+	for _, ov := range a.c.SnapshotOverlays().Overlays {
+		if ov.ID == id && ov.Locked {
+			a.status.Set("画线已锁定，无法删除")
+			return
+		}
+	}
+	if a.c.RemoveOverlay(id) {
 		a.status.Set("已删除画线")
 	}
 }
