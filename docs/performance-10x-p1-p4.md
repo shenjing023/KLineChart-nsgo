@@ -1,6 +1,6 @@
 # KLineChart-nsgo 性能优化方案与分批实施计划（终稿）
 
-> **文档状态**：交叉审核定稿（融合自审与 [Codex 审核报告](archive/PERFORMANCE-10X-P1-P4-REVIEW-2026-12-24.md) 全部有效反例与实测数据）
+> **文档状态**：交叉审核定稿（融合自审与 2026-12-24 Codex 审核报告全部有效反例与实测数据）
 > **代码基线**：`38709f9a3bbbfab6360aa8369731e520e4fcf3f1`（Go `1.27.5` windows/amd64、NSGo `v0.7.0`）
 > **硬件与观测环境**：Windows 11 x64（Build 26300）、AMD Ryzen 7 7735H（16 线程）、150% DPI、60 Hz。
 
@@ -184,15 +184,17 @@
 
 ## 4. 综合目标假设汇总表（待配对实测验证）
 
+标有 P0 的新增基线取本机无窗口微基准 6 次运行的中位数。全景完整刷新计入量程重算和录制，数据替换区分新建 Store 与在同一 Store 上交替写入两个序列。后续批次需在同一环境重跑对照。
+
 | 指标 | 基线（`38709f9`） | 待验证目标 | 对应批次 |
 | --- | ---: | ---: | --- |
 | `RecordPlot250/reuse` | 114.9–124.7 µs / 28 allocs | 30–45 µs / 0–4 allocs（2.5x–3.8x） | P4a |
 | `Overlays512/hittest_512`（稳态） | 117.1–123.3 µs | 1.0–2.0 µs（60x–100x） | P2a |
 | `Overlays512/paint_512` | 211.7–301.7 µs / 385 allocs | 15–25 µs / 0 allocs（10x–14x） | P2a |
 | `DiagnosticPanoramic100K`（纯录制） | 2.33–2.91 ms | 0.35–0.55 ms（4.5x–6.5x） | P4a + P3a |
-| `DiagnosticPanoramicFullRefresh100K`（含 `ComputeScales`） | 待 P0 建基线 | 相对 P0 基线提速 6x–10x | P0 + P3a |
+| `DiagnosticPanoramicFullRefresh100K`（含 `ComputeScales`） | P0 实测 4.330 ms | 相对 P0 基线提速 6x–10x | P0 + P3a |
 | `StoreQueryLOD100K`（精确逻辑分桶） | 102.1–107.7 µs | 15–30 µs（3.5x–7x） | P3a |
-| `Store.Replace(100k)`（冷 / 复用） | 待 P0 建基线 | 相对 P0 基线提速 4x–8x+ | P0 + P3a |
+| `Store.Replace(100k)`（首次 / 切换序列） | P0 实测 2.858 ms / 3.102 ms | 相对 P0 基线提速 4x–8x+ | P0 + P3a |
 | `HeavyDAG100K/reset_100k` | 25.82–26.06 ms / 15.92 MB | 1.5–2.5 ms / ~0 MB 复用（10x–17x） | P3b |
 | `HeavyDAG100K/prepend_200` | 19.04–21.29 ms / 11.33 MB | 0.8–1.5 ms / ~0 MB 复用（13x–19x） | P3b |
 | `TailUpdate/MACD/same_range` | 30.5–40.3 µs / 17.3 KB | 12–18 µs / ~2–4 KB（2x–3x） | P3a + P3b + P4a |

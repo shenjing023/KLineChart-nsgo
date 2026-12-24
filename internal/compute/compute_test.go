@@ -855,33 +855,101 @@ func TestRSIWilder8Period100KMemoryBudget(t *testing.T) {
 	}
 }
 
+type benchmarkSpread struct{}
+
+func (benchmarkSpread) ComputeRange(_ Context, _ *data.Store, inputs []SeriesView, out *OutputStore, from, to int, _ bool) {
+	for i := from; i < to; i++ {
+		out.Set(i, 0, inputs[0].At(i)-inputs[1].At(i))
+	}
+}
+
+func (s benchmarkSpread) UpdateTail(ctx Context, src *data.Store, inputs []SeriesView, out *OutputStore, _ bool) {
+	s.ComputeRange(ctx, src, inputs, out, out.Len()-1, out.Len(), false)
+}
+
+func benchmarkDAGSpecs(b *testing.B) (wide, chain []NodeSpec) {
+	must := func(s NodeSpec, err error) NodeSpec {
+		if err != nil {
+			b.Fatal(err)
+		}
+		return s
+	}
+	closePrice := InputRef{Kind: InputClose}
+	wide = []NodeSpec{
+		must(NewMA("ma", closePrice, 5, 10, 20)),
+		must(NewEMA("ema", closePrice, 6, 12, 20)),
+		must(NewBOLL("boll", closePrice, 20, 2)),
+		must(NewMACD("macd", closePrice, 12, 26, 9)),
+		must(NewRSIWilder("rsi", closePrice, 6, 12, 24)),
+		must(NewKDJ("kdj", 9, 3, 3)),
+		NewVWAP("vwap"),
+	}
+	ma := InputRef{Kind: InputNodeOutput, Node: "chain_ma"}
+	ema := InputRef{Kind: InputNodeOutput, Node: "chain_ema"}
+	chain = []NodeSpec{
+		must(NewMA(ma.Node, closePrice, 20)),
+		must(NewEMA(ema.Node, ma, 9)),
+		{
+			ID: "spread", Inputs: []InputRef{ma, ema}, Outputs: lineOutputs("spread"),
+			Lookback: 1, IncrementalPrepend: true, Factory: func() Kernel { return benchmarkSpread{} },
+		},
+		must(NewMA("smooth", InputRef{Kind: InputNodeOutput, Node: "spread"}, 5)),
+	}
+	return wide, chain
+}
+
 func BenchmarkHeavyDAG100K(b *testing.B) {
+	wide, _ := benchmarkDAGSpecs(b)
+	benchmarkDAG100K(b, wide, false)
+	b.Run("single_core", func(b *testing.B) { benchmarkDAG100K(b, wide, true) })
+}
+
+func BenchmarkDAGTopology100K(b *testing.B) {
+	wide, chain := benchmarkDAGSpecs(b)
+	for _, tc := range []struct {
+		name  string
+		specs []NodeSpec
+	}{
+		{"chain", chain},
+		{"mixed", append(wide, chain...)},
+	} {
+		b.Run(tc.name+"/default", func(b *testing.B) { benchmarkDAG100K(b, tc.specs, false) })
+		b.Run(tc.name+"/single_core", func(b *testing.B) { benchmarkDAG100K(b, tc.specs, true) })
+	}
+}
+
+func benchmarkDAG100K(b *testing.B, specs []NodeSpec, singleCore bool) {
 	const stepMs = int64(60_000)
 	base := testBars(1_700_000_000_000, 100_000, stepMs, 2026)
 	page := testBars(base[0].Timestamp-200*stepMs, 200, stepMs, 2027)
 
-	build := func() *Engine {
-		eng := NewEngine(time.UTC)
-		must := func(s NodeSpec, err error) NodeSpec {
-			if err != nil {
-				b.Fatal(err)
-			}
-			return s
+	build := func(b *testing.B) *Engine {
+		if singleCore {
+			previous := runtime.GOMAXPROCS(1)
+			b.Cleanup(func() { runtime.GOMAXPROCS(previous) })
 		}
-		for _, s := range []NodeSpec{
-			must(NewMA("ma", InputRef{Kind: InputClose}, 5, 10, 20)),
-			must(NewEMA("ema", InputRef{Kind: InputClose}, 6, 12, 20)),
-			must(NewBOLL("boll", InputRef{Kind: InputClose}, 20, 2)),
-			must(NewMACD("macd", InputRef{Kind: InputClose}, 12, 26, 9)),
-			must(NewRSIWilder("rsi", InputRef{Kind: InputClose}, 6, 12, 24)),
-			must(NewKDJ("kdj", 9, 3, 3)),
-			NewVWAP("vwap"),
-		} {
+		eng := NewEngine(time.UTC)
+		for _, s := range specs {
 			if err := eng.AddNode(s); err != nil {
 				b.Fatal(err)
 			}
 		}
 		return eng
+	}
+	check := func(b *testing.B, eng *Engine, n int) {
+		b.ReportMetric(float64(runtime.GOMAXPROCS(0)), "gomaxprocs")
+		for _, spec := range specs {
+			if _, ok := eng.Value(spec.ID, n-1, 0); !ok || eng.Output(spec.ID).Len() != n {
+				b.Fatalf("%s missing output at row %d", spec.ID, n-1)
+			}
+		}
+		if spread := eng.Output("spread"); spread != nil {
+			ma, _ := eng.Value("chain_ma", n-1, 0)
+			ema, _ := eng.Value("chain_ema", n-1, 0)
+			if got := spread.Value(n-1, 0); got != ma-ema {
+				b.Fatalf("spread at row %d = %v, want %v", n-1, got, ma-ema)
+			}
+		}
 	}
 
 	b.Run("reset_100k", func(b *testing.B) {
@@ -889,11 +957,12 @@ func BenchmarkHeavyDAG100K(b *testing.B) {
 		if err := store.Replace(base); err != nil {
 			b.Fatal(err)
 		}
-		eng := build()
+		eng := build(b)
 		b.ReportAllocs()
 		for b.Loop() {
 			eng.Reset(&store)
 		}
+		check(b, eng, len(base))
 	})
 
 	b.Run("update_tail_replace", func(b *testing.B) {
@@ -901,7 +970,7 @@ func BenchmarkHeavyDAG100K(b *testing.B) {
 		if err := store.Replace(base); err != nil {
 			b.Fatal(err)
 		}
-		eng := build()
+		eng := build(b)
 		eng.Reset(&store)
 		tail := base[len(base)-1]
 		b.ReportAllocs()
@@ -916,11 +985,12 @@ func BenchmarkHeavyDAG100K(b *testing.B) {
 				eng.UpdateTail(&store, app)
 			}
 		}
+		check(b, eng, len(base))
 	})
 
 	b.Run("prepend_200", func(b *testing.B) {
 		var store data.Store
-		eng := build()
+		eng := build(b)
 		b.ReportAllocs()
 		for b.Loop() {
 			b.StopTimer()
@@ -934,6 +1004,7 @@ func BenchmarkHeavyDAG100K(b *testing.B) {
 			}
 			eng.Prepend(&store, len(page))
 		}
+		check(b, eng, len(base)+len(page))
 	})
 }
 

@@ -169,6 +169,39 @@ func TestQueryLODDifferentialAndReuse(t *testing.T) {
 	}
 }
 
+func BenchmarkStoreReplace100K(b *testing.B) {
+	const step = int64(60_000)
+	first := makeBars(1_700_000_000_000, 100_000, step)
+	second := makeBars(first[0].Timestamp+step, len(first), step)
+
+	b.Run("cold", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			var s Store
+			if err := s.Replace(first); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("switch_series", func(b *testing.B) {
+		var s Store
+		if err := s.Replace(first); err != nil {
+			b.Fatal(err)
+		}
+		pages := [2][]Bar{second, first}
+		b.ReportAllocs()
+		for i := 0; b.Loop(); i++ {
+			if err := s.Replace(pages[i%2]); err != nil {
+				b.Fatal(err)
+			}
+		}
+		want := pages[(b.N-1)%2]
+		if s.Len() != len(want) || s.Bar(0) != want[0] || s.Bar(s.Len()-1) != want[len(want)-1] {
+			b.Fatal("replacement left stale bars")
+		}
+	})
+}
+
 func BenchmarkStorePrepend100K(b *testing.B) {
 	const step = int64(60_000)
 	base := makeBars(1_700_000_000_000, 100_000, step)

@@ -5,6 +5,8 @@ import (
 	"image/png"
 	"io"
 	"math"
+	"runtime"
+	"sync"
 	"testing"
 	"time"
 
@@ -268,9 +270,7 @@ func BenchmarkPanSlabReuse(b *testing.B) {
 	}
 }
 
-// BenchmarkExport1080p measures offscreen 1920x1080 PNG export breakdown
-// (record, raster, png_encode, total) with fixed gomono.TTF font bytes.
-func BenchmarkExport1080p(b *testing.B) {
+func exportFixture1080p(b *testing.B) (*nsgotest.App, *Chart, ExportOptions) {
 	app, c, _ := benchmarkChart(b, func(b *testing.B, c *Chart) {
 		c.SetPaneLegendsVisible(true)
 		c.SetLastPriceLineVisible(true)
@@ -287,6 +287,14 @@ func BenchmarkExport1080p(b *testing.B) {
 		PixelRatio: 1.0,
 		FontData:   gomono.TTF,
 	}
+	return app, c, opts
+}
+
+// BenchmarkExport1080p measures offscreen 1920x1080 PNG export breakdown
+// (record, raster, png_encode, total) with fixed gomono.TTF font bytes.
+func BenchmarkExport1080p(b *testing.B) {
+	app, c, opts := exportFixture1080p(b)
+
 	var fonts *raster.FontEngine
 	var sample *gfx.Tape
 	app.Post(func() {
@@ -322,20 +330,179 @@ func BenchmarkExport1080p(b *testing.B) {
 				b.Fatal(err)
 			}
 		}
+		var size pngByteCount
+		if err := png.Encode(&size, img); err != nil {
+			b.Fatal(err)
+		}
+		b.ReportMetric(float64(size), "png-B/op")
 	})
-
 	b.Run("total", func(b *testing.B) {
 		app.Post(func() {
 			b.ReportAllocs()
-			b.ResetTimer()
 			for b.Loop() {
 				if err := c.ExportPNG(io.Discard, opts); err != nil {
 					b.Fatal(err)
 				}
 			}
+			var actual pngByteCount
+			if err := c.ExportPNG(&actual, opts); err != nil {
+				b.Fatal(err)
+			}
+			b.ReportMetric(float64(actual), "png-B/op")
 		})
 		app.Settle()
 	})
 }
 
-var _ = time.UTC
+type pngByteCount int
+
+func (n *pngByteCount) Write(p []byte) (int, error) {
+	*n += pngByteCount(len(p))
+	return len(p), nil
+}
+
+// Total includes one engine-thread recording per batch. Prepared reuses a snapshot.
+// first-ns measures the first invocation of each subbenchmark, not process startup.
+func BenchmarkPreparePNG1080p(b *testing.B) {
+	app, c, opts := exportFixture1080p(b)
+	b.Run("record", func(b *testing.B) {
+		app.Post(func() {
+			benchmarkExportStep(b, func() (int, error) {
+				_, err := c.PreparePNG(opts)
+				return 0, err
+			})
+		})
+		app.Settle()
+	})
+	for _, copies := range []int{1, 2} {
+		b.Run(fmt.Sprintf("copies=%d", copies), func(b *testing.B) {
+			b.Run("total", func(b *testing.B) {
+				app.Post(func() {
+					benchmarkExportStep(b, func() (int, error) {
+						encode, err := c.PreparePNG(opts)
+						if err != nil {
+							return 0, err
+						}
+						return exportCopies(copies, encode)
+					})
+				})
+				app.Settle()
+			})
+			b.Run("prepared", func(b *testing.B) {
+				var encode func(io.Writer) error
+				app.Post(func() {
+					var err error
+					encode, err = c.PreparePNG(opts)
+					if err != nil {
+						b.Fatal(err)
+					}
+				})
+				app.Settle()
+				benchmarkExportStep(b, func() (int, error) { return exportCopies(copies, encode) })
+			})
+			fonts := raster.NewFontEngine(opts.FontData)
+			var tape *gfx.Tape
+			app.Post(func() { tape = c.recordExportTape(opts.Width, opts.Height, opts.PixelRatio, fonts, opts) })
+			app.Settle()
+			b.Run("raster", func(b *testing.B) {
+				benchmarkExportStep(b, func() (int, error) {
+					return exportCopies(copies, func(io.Writer) error {
+						raster.Rasterize(tape, opts.Width, opts.Height, opts.PixelRatio, fonts)
+						return nil
+					})
+				})
+			})
+			b.Run("png_encode", func(b *testing.B) {
+				img := raster.Rasterize(tape, opts.Width, opts.Height, opts.PixelRatio, fonts)
+				benchmarkExportStep(b, func() (int, error) {
+					return exportCopies(copies, func(dst io.Writer) error { return png.Encode(dst, img) })
+				})
+			})
+		})
+	}
+}
+
+func exportCopies(copies int, encode func(io.Writer) error) (int, error) {
+	var size pngByteCount
+	if copies == 1 {
+		err := encode(&size)
+		return int(size), err
+	}
+	var other pngByteCount
+	var otherErr error
+	var wg sync.WaitGroup
+	wg.Go(func() { otherErr = encode(&other) })
+	err := encode(&size)
+	wg.Wait()
+	if err != nil {
+		return 0, err
+	}
+	if otherErr != nil {
+		return 0, otherErr
+	}
+	if size != other {
+		return 0, fmt.Errorf("concurrent output sizes differ: %d and %d", size, other)
+	}
+	return int(size + other), nil
+}
+
+func benchmarkExportStep(b *testing.B, run func() (int, error)) {
+	b.Helper()
+	// B.Elapsed uses the Windows performance counter even for sub-millisecond recordings.
+	b.ResetTimer()
+	size, err := run()
+	first := b.Elapsed()
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := run(); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportMetric(float64(first.Nanoseconds()), "first-ns")
+	if size > 0 {
+		b.ReportMetric(float64(size), "png-B/op")
+	}
+	reportExportHeap(b, run)
+}
+
+// Sample a separate replay so GC and ReadMemStats never enter the latency samples.
+func reportExportHeap(b *testing.B, run func() (int, error)) {
+	heap := func() uint64 {
+		var m runtime.MemStats
+		runtime.ReadMemStats(&m)
+		return m.HeapAlloc
+	}
+	runtime.GC()
+	before := heap()
+	peak := before
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		ticker := time.NewTicker(time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				peak = max(peak, heap())
+			case <-stop:
+				return
+			}
+		}
+	})
+	_, err := run()
+	close(stop)
+	wg.Wait()
+	if err != nil {
+		b.Fatal(err)
+	}
+	peak = max(peak, heap())
+	runtime.GC()
+	after := heap()
+	runtime.KeepAlive(run)
+	b.ReportMetric(float64(before), "heap-before-B")
+	b.ReportMetric(float64(peak), "heap-peak-sampled-B")
+	b.ReportMetric(float64(after), "heap-after-GC-B")
+}
