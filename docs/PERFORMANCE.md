@@ -339,3 +339,29 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1
 | features #3 | 35.92 | 17.75 / 18.78 | 271/271 | 17.14 / 23.71 | 300/300 | 17.3 | **PASS** |
 
 - 相比 `dd09c7a`：`features` 首帧从 `50.55–53.93 ms` 降至 `35.92–36.13 ms`（降幅约 31%），回收后 Go 堆从 `21.98 MB` 降至 `17.3 MB`（降幅约 21%），`baseline` 回收后 Go 堆从 `15.66–16.12 MB` 降至 `14.8 MB`；全部 6 轮拖动+悬停与 10 Hz 实时更新零漏样（100% 命中）。
+
+## M4 最终候选正式六轮压测与独立诊断 Profile（2026-12-24，Commit `8aaf538`）
+
+在 Windows 11 x64（AMD Ryzen 7 7735H、150% DPI（144 DPI）、60 Hz、1280×720 逻辑点 / 1920×1080 物理像素、Go 1.27.5、NSGo v0.7.0）对 `refactor/m0-m4` 最终候选提交 `8aaf538adcdedc26e18e6eb8f2129d42b26721db`（tree `47be51a658bd0ad58b340e85130c19deb5a5afef`、clean=`True`、发行构建 SHA-256 `5AA6DB9AA044D43DFDBCE9D6B808F0BC706CE6CA1C4377D09980D9EB884218CC`）执行第二次正式六轮 `scripts/run_winbench.ps1 -RequireOfficial`。本候选已包含 `efa0183` 指标行/列索引修复（MA5/10/20 与 MACD 完整绘制、250 根常规模态 `1,679` 命令）、`a8e75b0` 默认 `JoinMiter` 折线渲染与 `panTransformRev` 隔离、以及 `8aaf538` 按需挂载可选画布层与 `-last-price`/`-tooltip-fixed`/同 K 线图例信号隔离。
+
+### 第二次正式六轮压测（`-RequireOfficial`，6/6 PASS）
+
+| 模式 / 轮次 | 首帧 (ms, ≤2000) | 拖动+悬停 P50 / P95 (ms, ≤33.3) | 拖动 / 悬停 P95 (ms) | 拖动+悬停按时 | 10 Hz P50 / P95 (ms, ≤33.3) | 10 Hz 按时 | 回收后 Go 堆 (MB, ≤35) | 结论 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| baseline #1 | 35.72 | 17.64 / 18.39 | 18.40 / 18.16 | 272/272 | 12.98 / 20.87 | 300/300 | 16.21 | **PASS** |
+| baseline #2 | 36.94 | 17.60 / 18.66 | 18.80 / 18.13 | 271/272 | 12.51 / 20.87 | 300/300 | 16.21 | **PASS** |
+| baseline #3 | 35.29 | 17.64 / 18.30 | 18.36 / 18.07 | 272/273 | 12.98 / 20.74 | 300/300 | 16.21 | **PASS** |
+| features #1 | 35.33 | 17.60 / 18.49 | 18.66 / 18.06 | 272/273 | 16.47 / 23.47 | 300/300 | 19.93 | **PASS** |
+| features #2 | 35.97 | 17.57 / 18.47 | 18.51 / 17.98 | 273/273 | 16.56 / 23.64 | 300/300 | 19.93 | **PASS** |
+| features #3 | 35.11 | 17.66 / 18.39 | 18.44 / 18.09 | 273/273 | 16.54 / 23.55 | 300/300 | 19.93 | **PASS** |
+
+- 相比 `v1.0.0` 基线 `dd09c7a`：`features` 首帧从 `50.55–53.93 ms` 降至 `35.11–35.97 ms`（降幅约 32%），拖动+悬停 P95 从 `18.67–18.96 ms` 降至 `18.39–18.49 ms`，10 Hz 刷新 P95 从 `24.09–24.66 ms` 降至 `23.47–23.64 ms`（全部 `300/300` 按时零漏样），回收后 Go 堆从 `21.98 MB` 降至 `19.93 MB`（降幅约 9.3%）。
+- 12 张四皮肤（`obsidian`/`paper`/`studio`/`terminal`）× 三档 DPI（100%/125%/150%）工作台实机截图已基于候选提交 `8aaf538` 重新采集并归档于检出目录外。
+
+### 独立诊断 Profile（与 `-RequireOfficial` 隔离）
+
+在同机通过 `diagnostics_benchmark_test.go` 运行三项独立诊断基准（不修改 `scripts/run_winbench.ps1` 与 `scripts/winbench_official.ps1` 官方判定口径）：
+
+- `panoramic_100k`（`BenchmarkDiagnosticPanoramic100K`：1280×720 开启双 Y 轴 + 100k 真全览 `FitAll` + MA + BOLL + MACD + 2,000 标记）：`gfx.Tape` `78` 批（预算 ≤ 120）、`core.Drawing.Ops` `6,874` 条（预算 ≤ 8,000）、稳态录制 `1.12–1.50 ms/op`（`3.6 KB / 44 allocs`）。
+- `heavy_dag_100k`（`BenchmarkDiagnosticHeavyDAG100K`：100k 行历史、20 活跃计算节点单行末根更新）：`15.3–24.7 µs/op`、`0 B/op`、`0 allocs/op`。
+- `overlays_512`（`BenchmarkDiagnosticOverlays512`：512 条跨混合坐标覆盖层）：`paint_512` `0.32 ms/op`、`hittest_512` `0.18 ms/op`（`0 B/op`、`0 allocs/op`）。
