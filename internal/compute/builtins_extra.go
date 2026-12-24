@@ -16,14 +16,7 @@ type sarCheckpoint struct {
 	seeded bool
 }
 
-type sarKernel struct {
-	step    float64
-	maxStep float64
-	prev    sarCheckpoint
-	cur     sarCheckpoint
-}
-
-func (k *sarKernel) stepRow(st *sarCheckpoint, src *data.Store, row int, out *OutputStore) {
+func sarStep(st *sarCheckpoint, src *data.Store, row int, step, maxStep float64, out *OutputStore) {
 	if row < 1 {
 		return
 	}
@@ -40,7 +33,7 @@ func (k *sarKernel) stepRow(st *sarCheckpoint, src *data.Store, row int, out *Ou
 			sar = max(prev1.High, cur.High)
 			ep = min(prev1.Low, cur.Low)
 		}
-		*st = sarCheckpoint{sar: sar, ep: ep, af: k.step, dir: dir, seeded: true}
+		*st = sarCheckpoint{sar: sar, ep: ep, af: step, dir: dir, seeded: true}
 		out.Set(row, 0, sar)
 		return
 	}
@@ -56,10 +49,10 @@ func (k *sarKernel) stepRow(st *sarCheckpoint, src *data.Store, row int, out *Ou
 			dir = -1
 			nextSar = max(ep, max(prev1.High, prev2.High))
 			ep = cur.Low
-			af = k.step
+			af = step
 		} else if cur.High > ep {
 			ep = cur.High
-			af = min(k.maxStep, af+k.step)
+			af = min(maxStep, af+step)
 		}
 	} else {
 		nextSar = max(nextSar, max(prev1.High, prev2.High))
@@ -67,42 +60,14 @@ func (k *sarKernel) stepRow(st *sarCheckpoint, src *data.Store, row int, out *Ou
 			dir = 1
 			nextSar = min(ep, min(prev1.Low, prev2.Low))
 			ep = cur.High
-			af = k.step
+			af = step
 		} else if cur.Low < ep {
 			ep = cur.Low
-			af = min(k.maxStep, af+k.step)
+			af = min(maxStep, af+step)
 		}
 	}
 	*st = sarCheckpoint{sar: nextSar, ep: ep, af: af, dir: dir, seeded: true}
 	out.Set(row, 0, nextSar)
-}
-
-func (k *sarKernel) ComputeRange(_ Context, src *data.Store, _ []SeriesView, out *OutputStore, from, to int, _ bool) {
-	n := src.Len()
-	if n == 0 || from >= to {
-		return
-	}
-	k.prev = sarCheckpoint{}
-	k.cur = sarCheckpoint{}
-	for i := range n {
-		if i == n-1 {
-			k.prev = k.cur
-		}
-		k.stepRow(&k.cur, src, i, out)
-	}
-}
-
-func (k *sarKernel) UpdateTail(_ Context, src *data.Store, _ []SeriesView, out *OutputStore, appended bool) {
-	n := src.Len()
-	if n < 2 {
-		return
-	}
-	if appended {
-		k.prev = k.cur
-	} else {
-		k.cur = k.prev
-	}
-	k.stepRow(&k.cur, src, n-1, out)
 }
 
 // NewSAR constructs a Parabolic SAR dot node.
@@ -119,7 +84,13 @@ func NewSAR(id NodeID, step, maxStep float64) (NodeSpec, error) {
 			{Name: "SAR", Kind: PlotDot, DefaultColor: 0xf4bb67ff, LineWidth: 1},
 		},
 		Factory: func() Kernel {
-			return &sarKernel{step: step, maxStep: maxStep}
+			return &statefulKernel[sarCheckpoint]{
+				minLen: 2,
+				useSrc: true,
+				step: func(st *sarCheckpoint, _ Context, src *data.Store, _ []SeriesView, out *OutputStore, row int) {
+					sarStep(st, src, row, step, maxStep, out)
+				},
+			}
 		},
 	}, nil
 }
@@ -128,67 +99,6 @@ type obvCheckpoint struct {
 	obv   float64
 	ema   float64
 	count int
-}
-
-type obvKernel struct {
-	emaPeriod int
-	alpha     float64
-	prev      obvCheckpoint
-	cur       obvCheckpoint
-}
-
-func (k *obvKernel) stepRow(st *obvCheckpoint, src *data.Store, row int, out *OutputStore) {
-	if row == 0 {
-		*st = obvCheckpoint{obv: 0, ema: 0, count: 1}
-		out.Set(0, 0, 0)
-		if k.emaPeriod == 1 {
-			out.Set(0, 1, 0)
-		}
-		return
-	}
-	curClose := src.Close(row)
-	prevClose := src.Close(row - 1)
-	if curClose > prevClose {
-		st.obv += src.Volume(row)
-	} else if curClose < prevClose {
-		st.obv -= src.Volume(row)
-	}
-	st.count++
-	out.Set(row, 0, st.obv)
-	if k.emaPeriod > 0 {
-		st.ema += (st.obv - st.ema) * k.alpha
-		if st.count >= k.emaPeriod {
-			out.Set(row, 1, st.ema)
-		}
-	}
-}
-
-func (k *obvKernel) ComputeRange(_ Context, src *data.Store, _ []SeriesView, out *OutputStore, from, to int, _ bool) {
-	n := src.Len()
-	if n == 0 || from >= to {
-		return
-	}
-	k.prev = obvCheckpoint{}
-	k.cur = obvCheckpoint{}
-	for i := range n {
-		if i == n-1 {
-			k.prev = k.cur
-		}
-		k.stepRow(&k.cur, src, i, out)
-	}
-}
-
-func (k *obvKernel) UpdateTail(_ Context, src *data.Store, _ []SeriesView, out *OutputStore, appended bool) {
-	n := src.Len()
-	if n == 0 {
-		return
-	}
-	if appended {
-		k.prev = k.cur
-	} else {
-		k.cur = k.prev
-	}
-	k.stepRow(&k.cur, src, n-1, out)
 }
 
 // NewOBV constructs an On-Balance Volume node with optional EMA smoothing.
@@ -210,13 +120,44 @@ func NewOBV(id NodeID, emaPeriod int) (NodeSpec, error) {
 		Lookback: 2,
 		Stateful: true,
 		Factory: func() Kernel {
-			return &obvKernel{emaPeriod: emaPeriod, alpha: alpha}
+			return &statefulKernel[obvCheckpoint]{
+				useSrc: true,
+				step: func(st *obvCheckpoint, _ Context, src *data.Store, _ []SeriesView, out *OutputStore, row int) {
+					if row == 0 {
+						*st = obvCheckpoint{obv: 0, ema: 0, count: 1}
+						out.Set(0, 0, 0)
+						if emaPeriod == 1 {
+							out.Set(0, 1, 0)
+						}
+						return
+					}
+					curClose := src.Close(row)
+					prevClose := src.Close(row - 1)
+					if curClose > prevClose {
+						st.obv += src.Volume(row)
+					} else if curClose < prevClose {
+						st.obv -= src.Volume(row)
+					}
+					st.count++
+					out.Set(row, 0, st.obv)
+					if emaPeriod > 0 {
+						st.ema += (st.obv - st.ema) * alpha
+						if st.count >= emaPeriod {
+							out.Set(row, 1, st.ema)
+						}
+					}
+				},
+			}
 		},
 	}, nil
 }
 
 type cciKernel struct {
 	period int
+}
+
+func cciIsFlat(lo, hi, md, avg float64) bool {
+	return lo == hi || md <= 1e-12*max(1.0, math.Abs(avg))
 }
 
 func (k *cciKernel) computeAt(src *data.Store, row int) float64 {
@@ -229,6 +170,9 @@ func (k *cciKernel) computeAt(src *data.Store, row int) float64 {
 	lo, hi := math.Inf(1), math.Inf(-1)
 	for i := start; i <= row; i++ {
 		tp := (src.High(i) + src.Low(i) + src.Close(i)) / 3
+		if !data.Finite(tp) {
+			return math.NaN()
+		}
 		sum += tp
 		lo = min(lo, tp)
 		hi = max(hi, tp)
@@ -243,7 +187,7 @@ func (k *cciKernel) computeAt(src *data.Store, row int) float64 {
 		md += math.Abs(tp - avg)
 	}
 	md /= pf
-	if md <= 1e-12*max(1.0, math.Abs(avg)) {
+	if cciIsFlat(lo, hi, md, avg) {
 		return 0
 	}
 	curTP := (src.High(row) + src.Low(row) + src.Close(row)) / 3
@@ -264,7 +208,6 @@ func (k *cciKernel) ComputeRange(_ Context, src *data.Store, _ []SeriesView, out
 	pf := float64(k.period)
 	ring := newRingSMA(k.period)
 	scanStart := max(0, from-k.period+1)
-	// Maintain a contiguous circular slice of typical prices for cache-friendly MD scan.
 	tps := make([]float64, k.period)
 	pos := 0
 	for i := scanStart; i < to; i++ {
@@ -290,7 +233,7 @@ func (k *cciKernel) ComputeRange(_ Context, src *data.Store, _ []SeriesView, out
 			md += math.Abs(v - avg)
 		}
 		md /= pf
-		if lo == hi || md <= 1e-12*max(1.0, math.Abs(avg)) {
+		if cciIsFlat(lo, hi, md, avg) {
 			out.Set(i, 0, 0)
 		} else {
 			out.Set(i, 0, (tp-avg)/(0.015*md))
@@ -423,66 +366,6 @@ type atrCheckpoint struct {
 	count int
 }
 
-type atrKernel struct {
-	period int
-	prev   atrCheckpoint
-	cur    atrCheckpoint
-}
-
-func (k *atrKernel) stepRow(st *atrCheckpoint, src *data.Store, row int, out *OutputStore) {
-	h, l := src.High(row), src.Low(row)
-	if row == 0 {
-		tr := h - l
-		*st = atrCheckpoint{val: tr, count: 1}
-		if k.period == 1 {
-			out.Set(0, 0, tr)
-		}
-		return
-	}
-	prevClose := src.Close(row - 1)
-	tr := max(h-l, max(math.Abs(h-prevClose), math.Abs(l-prevClose)))
-	st.count++
-	pf := float64(k.period)
-	if st.count <= k.period {
-		st.val += tr
-		if st.count == k.period {
-			st.val /= pf
-			out.Set(row, 0, st.val)
-		}
-		return
-	}
-	st.val += (tr - st.val) / pf
-	out.Set(row, 0, st.val)
-}
-
-func (k *atrKernel) ComputeRange(_ Context, src *data.Store, _ []SeriesView, out *OutputStore, from, to int, _ bool) {
-	n := src.Len()
-	if n == 0 || from >= to {
-		return
-	}
-	k.prev = atrCheckpoint{}
-	k.cur = atrCheckpoint{}
-	for i := range n {
-		if i == n-1 {
-			k.prev = k.cur
-		}
-		k.stepRow(&k.cur, src, i, out)
-	}
-}
-
-func (k *atrKernel) UpdateTail(_ Context, src *data.Store, _ []SeriesView, out *OutputStore, appended bool) {
-	n := src.Len()
-	if n == 0 {
-		return
-	}
-	if appended {
-		k.prev = k.cur
-	} else {
-		k.cur = k.prev
-	}
-	k.stepRow(&k.cur, src, n-1, out)
-}
-
 // NewATR constructs a Wilder-smoothed Average True Range node.
 func NewATR(id NodeID, period int) (NodeSpec, error) {
 	if period < 1 || period > 2000 {
@@ -495,7 +378,26 @@ func NewATR(id NodeID, period int) (NodeSpec, error) {
 		Lookback: 2,
 		Stateful: true,
 		Factory: func() Kernel {
-			return &atrKernel{period: period}
+			return &statefulKernel[atrCheckpoint]{
+				useSrc: true,
+				step: func(st *atrCheckpoint, _ Context, src *data.Store, _ []SeriesView, out *OutputStore, row int) {
+					h, l := src.High(row), src.Low(row)
+					tr := h - l
+					if row > 0 {
+						pc := src.Close(row - 1)
+						tr = max(tr, max(math.Abs(h-pc), math.Abs(l-pc)))
+					}
+					if row == 0 {
+						*st = atrCheckpoint{val: tr, count: 1}
+					} else {
+						st.count++
+						st.val = wilderSmooth(st.val, tr, st.count, period)
+					}
+					if st.count >= period {
+						out.Set(row, 0, st.val)
+					}
+				},
+			}
 		},
 	}, nil
 }
@@ -506,103 +408,6 @@ type dmiCheckpoint struct {
 	mdmS  float64
 	adxS  float64
 	count int
-}
-
-type dmiKernel struct {
-	period    int
-	adxPeriod int
-	prev      dmiCheckpoint
-	cur       dmiCheckpoint
-}
-
-func (k *dmiKernel) stepRow(st *dmiCheckpoint, src *data.Store, row int, out *OutputStore) {
-	if row == 0 {
-		*st = dmiCheckpoint{}
-		return
-	}
-	prev := src.Bar(row - 1)
-	cur := src.Bar(row)
-	upMove := cur.High - prev.High
-	downMove := prev.Low - cur.Low
-	pdm, mdm := 0.0, 0.0
-	if upMove > downMove && upMove > 0 {
-		pdm = upMove
-	}
-	if downMove > upMove && downMove > 0 {
-		mdm = downMove
-	}
-	tr := max(cur.High-cur.Low, max(math.Abs(cur.High-prev.Close), math.Abs(cur.Low-prev.Close)))
-
-	st.count++
-	pf := float64(k.period)
-	af := float64(k.adxPeriod)
-	if st.count <= k.period {
-		st.trS += tr
-		st.pdmS += pdm
-		st.mdmS += mdm
-		if st.count == k.period {
-			st.trS /= pf
-			st.pdmS /= pf
-			st.mdmS /= pf
-		}
-	} else {
-		st.trS += (tr - st.trS) / pf
-		st.pdmS += (pdm - st.pdmS) / pf
-		st.mdmS += (mdm - st.mdmS) / pf
-	}
-
-	if st.count >= k.period {
-		pdi, mdi := 0.0, 0.0
-		if st.trS > 0 {
-			pdi = 100 * (st.pdmS / st.trS)
-			mdi = 100 * (st.mdmS / st.trS)
-		}
-		out.Set(row, 0, pdi)
-		out.Set(row, 1, mdi)
-		dx := 0.0
-		if pdi+mdi > 0 {
-			dx = 100 * math.Abs(pdi-mdi) / (pdi + mdi)
-		}
-		dxCount := st.count - k.period + 1
-		if dxCount <= k.adxPeriod {
-			st.adxS += dx
-			if dxCount == k.adxPeriod {
-				st.adxS /= af
-				out.Set(row, 2, st.adxS)
-			}
-		} else {
-			st.adxS += (dx - st.adxS) / af
-			out.Set(row, 2, st.adxS)
-		}
-	}
-}
-
-func (k *dmiKernel) ComputeRange(_ Context, src *data.Store, _ []SeriesView, out *OutputStore, from, to int, _ bool) {
-	n := src.Len()
-	if n == 0 || from >= to {
-		return
-	}
-	k.prev = dmiCheckpoint{}
-	k.cur = dmiCheckpoint{}
-	for i := range n {
-		if i == n-1 {
-			k.prev = k.cur
-		}
-		k.stepRow(&k.cur, src, i, out)
-	}
-}
-
-func (k *dmiKernel) UpdateTail(_ Context, src *data.Store, _ []SeriesView, out *OutputStore, appended bool) {
-	n := src.Len()
-	if n == 0 {
-		return
-	}
-	if appended {
-		k.prev = k.cur
-	} else {
-		k.cur = k.prev
-	}
-	k.stepRow(&k.cur, src, n-1, out)
 }
 
 // NewDMI constructs a Wilder Directional Movement Index node (PDI, MDI, ADX).
@@ -617,7 +422,50 @@ func NewDMI(id NodeID, period, adxPeriod int) (NodeSpec, error) {
 		Lookback: 2,
 		Stateful: true,
 		Factory: func() Kernel {
-			return &dmiKernel{period: period, adxPeriod: adxPeriod}
+			return &statefulKernel[dmiCheckpoint]{
+				useSrc: true,
+				step: func(st *dmiCheckpoint, _ Context, src *data.Store, _ []SeriesView, out *OutputStore, row int) {
+					if row == 0 {
+						*st = dmiCheckpoint{}
+						return
+					}
+					prev := src.Bar(row - 1)
+					cur := src.Bar(row)
+					upMove := cur.High - prev.High
+					downMove := prev.Low - cur.Low
+					pdm, mdm := 0.0, 0.0
+					if upMove > downMove && upMove > 0 {
+						pdm = upMove
+					}
+					if downMove > upMove && downMove > 0 {
+						mdm = downMove
+					}
+					tr := max(cur.High-cur.Low, max(math.Abs(cur.High-prev.Close), math.Abs(cur.Low-prev.Close)))
+
+					st.count++
+					st.trS = wilderSmooth(st.trS, tr, st.count, period)
+					st.pdmS = wilderSmooth(st.pdmS, pdm, st.count, period)
+					st.mdmS = wilderSmooth(st.mdmS, mdm, st.count, period)
+					if st.count >= period {
+						pdi, mdi := 0.0, 0.0
+						if st.trS > 0 {
+							pdi = 100 * (st.pdmS / st.trS)
+							mdi = 100 * (st.mdmS / st.trS)
+						}
+						out.Set(row, 0, pdi)
+						out.Set(row, 1, mdi)
+						dx := 0.0
+						if pdi+mdi > 0 {
+							dx = 100 * math.Abs(pdi-mdi) / (pdi + mdi)
+						}
+						dxCount := st.count - period + 1
+						st.adxS = wilderSmooth(st.adxS, dx, dxCount, adxPeriod)
+						if dxCount >= adxPeriod {
+							out.Set(row, 2, st.adxS)
+						}
+					}
+				},
+			}
 		},
 	}, nil
 }
@@ -628,11 +476,6 @@ type vwapCheckpoint struct {
 	cumV     float64
 	cumClose float64
 	dayCount int
-}
-
-type vwapKernel struct {
-	prev vwapCheckpoint
-	cur  vwapCheckpoint
 }
 
 func vwapStep(st *vwapCheckpoint, b data.Bar, tz *time.Location) float64 {
@@ -652,42 +495,6 @@ func vwapStep(st *vwapCheckpoint, b data.Bar, tz *time.Location) float64 {
 	return st.cumClose / float64(st.dayCount)
 }
 
-func (k *vwapKernel) ComputeRange(ctx Context, src *data.Store, _ []SeriesView, out *OutputStore, from, to int, _ bool) {
-	n := src.Len()
-	if n == 0 || from >= to {
-		return
-	}
-	tz := ctx.Timezone
-	if tz == nil {
-		tz = time.UTC
-	}
-	k.prev = vwapCheckpoint{}
-	k.cur = vwapCheckpoint{}
-	for i := range n {
-		if i == n-1 {
-			k.prev = k.cur
-		}
-		out.Set(i, 0, vwapStep(&k.cur, src.Bar(i), tz))
-	}
-}
-
-func (k *vwapKernel) UpdateTail(ctx Context, src *data.Store, _ []SeriesView, out *OutputStore, appended bool) {
-	n := src.Len()
-	if n == 0 {
-		return
-	}
-	tz := ctx.Timezone
-	if tz == nil {
-		tz = time.UTC
-	}
-	if appended {
-		k.prev = k.cur
-	} else {
-		k.cur = k.prev
-	}
-	out.Set(n-1, 0, vwapStep(&k.cur, src.Bar(n-1), tz))
-}
-
 // NewVWAP constructs a timezone-aware intraday VWAP node.
 func NewVWAP(id NodeID) NodeSpec {
 	return NodeSpec{
@@ -698,7 +505,16 @@ func NewVWAP(id NodeID) NodeSpec {
 		Stateful:          true,
 		TimezoneSensitive: true,
 		Factory: func() Kernel {
-			return &vwapKernel{}
+			return &statefulKernel[vwapCheckpoint]{
+				useSrc: true,
+				step: func(st *vwapCheckpoint, ctx Context, src *data.Store, _ []SeriesView, out *OutputStore, row int) {
+					tz := ctx.Timezone
+					if tz == nil {
+						tz = time.UTC
+					}
+					out.Set(row, 0, vwapStep(st, src.Bar(row), tz))
+				},
+			}
 		},
 	}
 }

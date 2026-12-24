@@ -93,6 +93,62 @@ func sortedSlots(periods []int) []periodSlot {
 	return slots
 }
 
+func wilderSmooth(acc, val float64, count, period int) float64 {
+	if count <= period {
+		acc += val
+		if count == period {
+			acc /= float64(period)
+		}
+		return acc
+	}
+	return acc + (val-acc)/float64(period)
+}
+
+// statefulKernel hosts 2-row checkpoint rollback/advance for pure-value-struct stateful indicators.
+type statefulKernel[S any] struct {
+	minLen int
+	useSrc bool
+	step   func(st *S, ctx Context, src *data.Store, inputs []SeriesView, out *OutputStore, row int)
+	prev   S
+	cur    S
+}
+
+func (k *statefulKernel[S]) seriesLen(src *data.Store, inputs []SeriesView) int {
+	if k.useSrc {
+		return src.Len()
+	}
+	return inputs[0].Len()
+}
+
+func (k *statefulKernel[S]) ComputeRange(ctx Context, src *data.Store, inputs []SeriesView, out *OutputStore, from, to int, _ bool) {
+	n := k.seriesLen(src, inputs)
+	if n == 0 || from >= to {
+		return
+	}
+	var zero S
+	k.prev = zero
+	k.cur = zero
+	for i := range n {
+		if i == n-1 {
+			k.prev = k.cur
+		}
+		k.step(&k.cur, ctx, src, inputs, out, i)
+	}
+}
+
+func (k *statefulKernel[S]) UpdateTail(ctx Context, src *data.Store, inputs []SeriesView, out *OutputStore, appended bool) {
+	n := k.seriesLen(src, inputs)
+	if n < max(1, k.minLen) {
+		return
+	}
+	if appended {
+		k.prev = k.cur
+	} else {
+		k.cur = k.prev
+	}
+	k.step(&k.cur, ctx, src, inputs, out, n-1)
+}
+
 type maKernel struct {
 	periods []int
 	slots   []periodSlot
@@ -301,73 +357,16 @@ type macdCheckpoint struct {
 	count int
 }
 
-type macdKernel struct {
-	fastAlpha float64
-	slowAlpha float64
-	sigAlpha  float64
-	diffWarm  int
-	sigWarm   int
-	prev      macdCheckpoint
-	cur       macdCheckpoint
-}
-
-func (k *macdKernel) step(st *macdCheckpoint, price float64, out *OutputStore, row int) {
-	if !data.Finite(price) {
-		return
-	}
-	f, sl, sig, count := st.fast, st.slow, st.sig, st.count
-	if count == 0 {
-		f, sl, sig = price, price, 0
-	}
-	f += (price - f) * k.fastAlpha
-	sl += (price - sl) * k.slowAlpha
-	diff := f - sl
-	sig += (diff - sig) * k.sigAlpha
-	st.fast, st.slow, st.sig, st.count = f, sl, sig, count+1
-	if count >= k.diffWarm {
-		out.Set(row, 0, diff)
-	}
-	if count >= k.sigWarm {
-		out.Set(row, 1, sig)
-		out.Set(row, 2, 2*(diff-sig))
-	}
-}
-
-func (k *macdKernel) ComputeRange(_ Context, _ *data.Store, inputs []SeriesView, out *OutputStore, from, to int, _ bool) {
-	in := inputs[0]
-	n := in.Len()
-	if n == 0 || from >= to {
-		return
-	}
-	k.prev = macdCheckpoint{}
-	k.cur = macdCheckpoint{}
-	for i := range n {
-		if i == n-1 {
-			k.prev = k.cur
-		}
-		k.step(&k.cur, in.At(i), out, i)
-	}
-}
-
-func (k *macdKernel) UpdateTail(_ Context, _ *data.Store, inputs []SeriesView, out *OutputStore, appended bool) {
-	in := inputs[0]
-	n := in.Len()
-	if n == 0 {
-		return
-	}
-	if appended {
-		k.prev = k.cur
-	} else {
-		k.cur = k.prev
-	}
-	k.step(&k.cur, in.At(n-1), out, n-1)
-}
-
 // NewMACD constructs a parameterized MACD node on input.
 func NewMACD(id NodeID, input InputRef, fast, slow, signal int) (NodeSpec, error) {
 	if fast < 1 || slow <= fast || slow > 500 || signal < 1 || signal > 500 {
 		return NodeSpec{}, ErrInvalidSpec
 	}
+	fastAlpha := 2.0 / float64(fast+1)
+	slowAlpha := 2.0 / float64(slow+1)
+	sigAlpha := 2.0 / float64(signal+1)
+	diffWarm := slow - 1
+	sigWarm := slow + signal - 2
 	return NodeSpec{
 		ID:       id,
 		Label:    formatLabel("MACD", fast, slow, signal),
@@ -380,12 +379,29 @@ func NewMACD(id NodeID, input InputRef, fast, slow, signal int) (NodeSpec, error
 			{Name: "MACD", Kind: PlotHistogram, DefaultColor: 0xf47578cc, NegativeColor: 0x38bc95cc, LineWidth: 1},
 		},
 		Factory: func() Kernel {
-			return &macdKernel{
-				fastAlpha: 2.0 / float64(fast+1),
-				slowAlpha: 2.0 / float64(slow+1),
-				sigAlpha:  2.0 / float64(signal+1),
-				diffWarm:  slow - 1,
-				sigWarm:   slow + signal - 2,
+			return &statefulKernel[macdCheckpoint]{
+				step: func(st *macdCheckpoint, _ Context, _ *data.Store, inputs []SeriesView, out *OutputStore, row int) {
+					price := inputs[0].At(row)
+					if !data.Finite(price) {
+						return
+					}
+					f, sl, sig, count := st.fast, st.slow, st.sig, st.count
+					if count == 0 {
+						f, sl, sig = price, price, 0
+					}
+					f += (price - f) * fastAlpha
+					sl += (price - sl) * slowAlpha
+					diff := f - sl
+					sig += (diff - sig) * sigAlpha
+					st.fast, st.slow, st.sig, st.count = f, sl, sig, count+1
+					if count >= diffWarm {
+						out.Set(row, 0, diff)
+					}
+					if count >= sigWarm {
+						out.Set(row, 1, sig)
+						out.Set(row, 2, 2*(diff-sig))
+					}
+				},
 			}
 		},
 	}, nil
@@ -477,6 +493,7 @@ func NewBOLL(id NodeID, input InputRef, period int, multiplier float64) (NodeSpe
 
 type rsiKernel struct {
 	periods []int
+	slots   []periodSlot
 	maxP    int
 }
 
@@ -565,34 +582,32 @@ func (k *rsiKernel) ComputeRange(_ Context, _ *data.Store, inputs []SeriesView, 
 func (k *rsiKernel) UpdateTail(_ Context, _ *data.Store, inputs []SeriesView, out *OutputStore, _ bool) {
 	in := inputs[0]
 	n := in.Len()
-	for slot, p := range k.periods {
-		if n <= p {
-			continue
-		}
-		prev := in.At(n - p - 1)
+	if n < 2 {
+		return
+	}
+	cur := in.At(n - 1)
+	if !data.Finite(cur) {
+		return
+	}
+	limit := min(n-1, k.maxP)
+	gain, total := 0.0, 0.0
+	j := 0
+	for step := 1; step <= limit && j < len(k.slots); step++ {
+		prev := in.At(n - 1 - step)
 		if !data.Finite(prev) {
-			continue
+			return
 		}
-		gain, total := 0.0, 0.0
-		ok := true
-		for i := n - p; i < n; i++ {
-			cur := in.At(i)
-			if !data.Finite(cur) {
-				ok = false
-				break
+		m := cur - prev
+		gain += max(0.0, m)
+		total += math.Abs(m)
+		cur = prev
+		if k.slots[j].period == step {
+			if total > 0 {
+				out.Set(n-1, k.slots[j].slot, 100*(gain/total))
+			} else {
+				out.Set(n-1, k.slots[j].slot, 50)
 			}
-			m := cur - prev
-			gain += max(0.0, m)
-			total += math.Abs(m)
-			prev = cur
-		}
-		if !ok {
-			continue
-		}
-		if total > 0 {
-			out.Set(n-1, slot, 100*(gain/total))
-		} else {
-			out.Set(n-1, slot, 50)
+			j++
 		}
 	}
 }
@@ -603,6 +618,7 @@ func NewRSI(id NodeID, input InputRef, periods ...int) (NodeSpec, error) {
 	if err != nil {
 		return NodeSpec{}, err
 	}
+	slots := sortedSlots(ps)
 	return NodeSpec{
 		ID:                 id,
 		Label:              formatLabel("RSI", ps...),
@@ -612,7 +628,7 @@ func NewRSI(id NodeID, input InputRef, periods ...int) (NodeSpec, error) {
 		Stateful:           false,
 		IncrementalPrepend: true,
 		Factory: func() Kernel {
-			return &rsiKernel{periods: ps, maxP: maxP}
+			return &rsiKernel{periods: ps, slots: slots, maxP: maxP}
 		},
 	}, nil
 }
@@ -653,19 +669,8 @@ func (k *wilderRSIKernel) step(st *wilderRSICheckpoint, price float64, out *Outp
 	st.count++
 	gain, loss := max(0.0, delta), max(0.0, -delta)
 	for i, period := range k.periods {
-		n := float64(period)
-		up, down := st.up[i], st.down[i]
-		if st.count <= period {
-			up += gain
-			down += loss
-			if st.count == period {
-				up /= n
-				down /= n
-			}
-		} else {
-			up += (gain - up) / n
-			down += (loss - down) / n
-		}
+		up := wilderSmooth(st.up[i], gain, st.count, period)
+		down := wilderSmooth(st.down[i], loss, st.count, period)
 		st.up[i], st.down[i] = up, down
 		if st.count >= period {
 			if down > 0 {

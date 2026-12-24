@@ -10,7 +10,6 @@ type RangeSummary struct {
 	LastClose float64
 	MinIndex  int
 	MaxIndex  int
-	Count     int
 	Valid     bool
 }
 
@@ -70,12 +69,9 @@ func mergeSummaryNode(dst *RangeSummary, node AggNode, chunkLogicalBase int) {
 	dst.LastClose = node.LastClose
 }
 
-func (c *chunk) rebuildL0(g int) {
-	lo := max(c.start, g<<AggL0Shift)
-	hi := min(c.end, (g+1)<<AggL0Shift)
+func scanChunkAgg(c *chunk, lo, hi int) AggNode {
 	if lo >= hi {
-		c.l0[g] = AggNode{}
-		return
+		return AggNode{}
 	}
 	minLow := c.lows[lo]
 	maxHigh := c.highs[lo]
@@ -98,7 +94,7 @@ func (c *chunk) rebuildL0(g int) {
 		}
 		sumVol += v
 	}
-	c.l0[g] = AggNode{
+	return AggNode{
 		MinLow:    minLow,
 		MaxHigh:   maxHigh,
 		MaxVolume: maxVol,
@@ -109,6 +105,12 @@ func (c *chunk) rebuildL0(g int) {
 		MaxPos:    maxPos,
 		Valid:     true,
 	}
+}
+
+func (c *chunk) rebuildL0(g int) {
+	lo := max(c.start, g<<AggL0Shift)
+	hi := min(c.end, (g+1)<<AggL0Shift)
+	c.l0[g] = scanChunkAgg(c, lo, hi)
 }
 
 func (c *chunk) rebuildL1(b int) {
@@ -164,41 +166,7 @@ func (c *chunk) rebuildAllAgg() {
 }
 
 func mergeChunkRaw(dst *RangeSummary, c *chunk, lo, hi, chunkLogicalBase int) {
-	if lo >= hi {
-		return
-	}
-	minLow := c.lows[lo]
-	maxHigh := c.highs[lo]
-	maxVol := c.volumes[lo]
-	sumVol := c.volumes[lo]
-	minPos := uint16(lo)
-	maxPos := uint16(lo)
-	for p := lo + 1; p < hi; p++ {
-		if l := c.lows[p]; l < minLow {
-			minLow = l
-			minPos = uint16(p)
-		}
-		if h := c.highs[p]; h > maxHigh {
-			maxHigh = h
-			maxPos = uint16(p)
-		}
-		v := c.volumes[p]
-		if v > maxVol {
-			maxVol = v
-		}
-		sumVol += v
-	}
-	mergeSummaryNode(dst, AggNode{
-		MinLow:    minLow,
-		MaxHigh:   maxHigh,
-		MaxVolume: maxVol,
-		SumVolume: sumVol,
-		FirstOpen: c.opens[lo],
-		LastClose: c.closes[hi-1],
-		MinPos:    minPos,
-		MaxPos:    maxPos,
-		Valid:     true,
-	}, chunkLogicalBase)
+	mergeSummaryNode(dst, scanChunkAgg(c, lo, hi), chunkLogicalBase)
 }
 
 func mergeChunkRange(dst *RangeSummary, c *chunk, lo, hi, chunkLogicalBase int) {
@@ -258,7 +226,6 @@ func (s *Store) RangeAgg(from, to int) RangeSummary {
 	cLast := (pTo - 1) >> ChunkShift
 
 	var out RangeSummary
-	out.Count = to - from
 	for ci := cFirst; ci <= cLast; ci++ {
 		ch := s.chunks[ci]
 		lo := ch.start

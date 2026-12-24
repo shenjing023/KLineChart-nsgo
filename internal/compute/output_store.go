@@ -18,12 +18,10 @@ const (
 	outAggL0Count = outChunkSize / outAggL0Size // 16 nodes/chunk
 )
 
-// OutputAggNode summarizes a contiguous slice of one output column inside a chunk.
+// OutputAggNode summarizes a contiguous slice of one output column inside a chunk (24 B).
 type OutputAggNode struct {
 	Min    float64
 	Max    float64
-	First  float64
-	Last   float64
 	MinPos uint16
 	MaxPos uint16
 	HasNaN bool
@@ -34,22 +32,18 @@ type OutputAggNode struct {
 type OutputSummary struct {
 	Min      float64
 	Max      float64
-	First    float64
-	Last     float64
 	MinIndex int
 	MaxIndex int
 	HasNaN   bool
 	Valid    bool
 }
 
-// OutputBucket holds M4-compatible decimation stats for one panoramic bucket.
+// OutputBucket holds extreme-value decimation stats for one panoramic bucket.
 type OutputBucket struct {
 	From     int
 	To       int
-	First    float64
 	Min      float64
 	Max      float64
-	Last     float64
 	MinIndex int
 	MaxIndex int
 	HasNaN   bool
@@ -129,7 +123,6 @@ func mergeOutNode(a, b OutputAggNode) OutputAggNode {
 		a.Max = b.Max
 		a.MaxPos = b.MaxPos
 	}
-	a.Last = b.Last
 	a.HasNaN = hasNaN
 	return a
 }
@@ -144,8 +137,6 @@ func mergeOutSummary(dst *OutputSummary, node OutputAggNode, chunkLogicalBase in
 	if !dst.Valid {
 		dst.Min = node.Min
 		dst.Max = node.Max
-		dst.First = node.First
-		dst.Last = node.Last
 		dst.MinIndex = minIdx
 		dst.MaxIndex = maxIdx
 		dst.Valid = true
@@ -159,18 +150,9 @@ func mergeOutSummary(dst *OutputSummary, node OutputAggNode, chunkLogicalBase in
 		dst.Max = node.Max
 		dst.MaxIndex = maxIdx
 	}
-	dst.Last = node.Last
 }
 
-func (c *outputChunk) rebuildL0(plot, g int) {
-	lo := max(c.start, g<<outAggL0Shift)
-	hi := min(c.end, (g+1)<<outAggL0Shift)
-	col := &c.cols[plot]
-	if lo >= hi {
-		col.l0[g] = OutputAggNode{}
-		return
-	}
-	vals := col.vals
+func scanOutAgg(vals []float64, lo, hi int) OutputAggNode {
 	var node OutputAggNode
 	for p := lo; p < hi; p++ {
 		v := vals[p]
@@ -181,8 +163,6 @@ func (c *outputChunk) rebuildL0(plot, g int) {
 		if !node.Valid {
 			node.Min = v
 			node.Max = v
-			node.First = v
-			node.Last = v
 			node.MinPos = uint16(p)
 			node.MaxPos = uint16(p)
 			node.Valid = true
@@ -196,9 +176,19 @@ func (c *outputChunk) rebuildL0(plot, g int) {
 			node.Max = v
 			node.MaxPos = uint16(p)
 		}
-		node.Last = v
 	}
-	col.l0[g] = node
+	return node
+}
+
+func (c *outputChunk) rebuildL0(plot, g int) {
+	lo := max(c.start, g<<outAggL0Shift)
+	hi := min(c.end, (g+1)<<outAggL0Shift)
+	col := &c.cols[plot]
+	if lo >= hi {
+		col.l0[g] = OutputAggNode{}
+		return
+	}
+	col.l0[g] = scanOutAgg(col.vals, lo, hi)
 }
 
 func (c *outputChunk) rebuildL1(plot int) {
@@ -504,35 +494,7 @@ func mergeOutRaw(dst *OutputSummary, col *outputColumn, lo, hi, chunkLogicalBase
 	if lo >= hi {
 		return
 	}
-	vals := col.vals
-	var node OutputAggNode
-	for p := lo; p < hi; p++ {
-		v := vals[p]
-		if !data.Finite(v) {
-			node.HasNaN = true
-			continue
-		}
-		if !node.Valid {
-			node.Min = v
-			node.Max = v
-			node.First = v
-			node.Last = v
-			node.MinPos = uint16(p)
-			node.MaxPos = uint16(p)
-			node.Valid = true
-			continue
-		}
-		if v < node.Min {
-			node.Min = v
-			node.MinPos = uint16(p)
-		}
-		if v > node.Max {
-			node.Max = v
-			node.MaxPos = uint16(p)
-		}
-		node.Last = v
-	}
-	mergeOutSummary(dst, node, chunkLogicalBase)
+	mergeOutSummary(dst, scanOutAgg(col.vals, lo, hi), chunkLogicalBase)
 }
 
 func mergeOutChunkRange(dst *OutputSummary, ch *outputChunk, plot, lo, hi, chunkLogicalBase int) {
@@ -642,10 +604,8 @@ func (s *OutputStore) QueryM4Into(plot, from, to, maxBuckets int, dst []OutputBu
 		dst = append(dst, OutputBucket{
 			From:     bFrom,
 			To:       bTo,
-			First:    sum.First,
 			Min:      sum.Min,
 			Max:      sum.Max,
-			Last:     sum.Last,
 			MinIndex: sum.MinIndex,
 			MaxIndex: sum.MaxIndex,
 			HasNaN:   sum.HasNaN,

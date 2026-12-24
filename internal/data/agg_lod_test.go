@@ -25,7 +25,6 @@ func naiveRangeAgg(bars []Bar, from, to int) RangeSummary {
 		LastClose: bars[to-1].Close,
 		MinIndex:  from,
 		MaxIndex:  from,
-		Count:     to - from,
 		Valid:     true,
 	}
 	for i := from + 1; i < to; i++ {
@@ -47,7 +46,7 @@ func naiveRangeAgg(bars []Bar, from, to int) RangeSummary {
 
 func assertRangeSummaryEqual(t *testing.T, got, want RangeSummary) {
 	t.Helper()
-	if got.Valid != want.Valid || got.Count != want.Count ||
+	if got.Valid != want.Valid ||
 		got.MinIndex != want.MinIndex || got.MaxIndex != want.MaxIndex ||
 		got.MinLow != want.MinLow || got.MaxHigh != want.MaxHigh ||
 		got.MaxVolume != want.MaxVolume || got.FirstOpen != want.FirstOpen ||
@@ -154,7 +153,7 @@ func TestQueryLODDifferentialAndReuse(t *testing.T) {
 		want := naiveRangeAgg(bars, bk.From, bk.To)
 		if bk.Open != want.FirstOpen || bk.Close != want.LastClose ||
 			bk.High != want.MaxHigh || bk.Low != want.MinLow ||
-			bk.MaxVolume != want.MaxVolume || bk.MinIndex != want.MinIndex || bk.MaxIndex != want.MaxIndex ||
+			bk.MaxVolume != want.MaxVolume ||
 			bk.StartTime != bars[bk.From].Timestamp || bk.EndTime != bars[bk.To-1].Timestamp {
 			t.Fatalf("bucket[%d] mismatch: got %+v want %+v", i, bk, want)
 		}

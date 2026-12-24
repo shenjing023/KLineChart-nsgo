@@ -119,7 +119,7 @@ func TestOutputStorePyramidDifferential(t *testing.T) {
 				continue
 			}
 			if !want.Valid {
-				want.Min, want.Max, want.First, want.Last = v, v, v, v
+				want.Min, want.Max = v, v
 				want.MinIndex, want.MaxIndex = i, i
 				want.Valid = true
 				continue
@@ -132,13 +132,12 @@ func TestOutputStorePyramidDifferential(t *testing.T) {
 				want.Max = v
 				want.MaxIndex = i
 			}
-			want.Last = v
 		}
 		if got.Valid != want.Valid || got.HasNaN != want.HasNaN {
 			t.Fatalf("plot %d [%d,%d) flags got=(%v,%v) want=(%v,%v)", plot, from, to, got.Valid, got.HasNaN, want.Valid, want.HasNaN)
 		}
 		if want.Valid {
-			if got.Min != want.Min || got.Max != want.Max || got.First != want.First || got.Last != want.Last ||
+			if got.Min != want.Min || got.Max != want.Max ||
 				got.MinIndex != want.MinIndex || got.MaxIndex != want.MaxIndex {
 				t.Fatalf("plot %d [%d,%d) mismatch:\ngot  %+v\nwant %+v", plot, from, to, got, want)
 			}

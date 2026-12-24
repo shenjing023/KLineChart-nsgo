@@ -12,8 +12,6 @@ type OHLCVBucket struct {
 	Close     float64
 	MaxVolume float64
 	SumVolume float64
-	MinIndex  int
-	MaxIndex  int
 }
 
 // QueryLOD compresses [from, to) into at most maxBuckets contiguous OHLCV buckets.
@@ -59,8 +57,6 @@ func (s *Store) QueryLODInto(from, to, maxBuckets int, dst []OHLCVBucket) []OHLC
 			Close:     sum.LastClose,
 			MaxVolume: sum.MaxVolume,
 			SumVolume: sum.SumVolume,
-			MinIndex:  sum.MinIndex,
-			MaxIndex:  sum.MaxIndex,
 		})
 	}
 	return dst

@@ -93,13 +93,9 @@ func assertStoreInvariants(t *testing.T, s *Store, want []Bar) {
 	if got := s.Bar(last); got != want[last] {
 		t.Fatalf("Bar(last=%d) = %+v, want %+v", last, got, want[last])
 	}
-	copied := s.CopyBars(0, s.Len(), nil)
-	if len(copied) != len(want) {
-		t.Fatalf("CopyBars len = %d, want %d", len(copied), len(want))
-	}
 	for i := range want {
-		if copied[i] != want[i] {
-			t.Fatalf("CopyBars[%d] = %+v, want %+v", i, copied[i], want[i])
+		if got := s.Bar(i); got != want[i] {
+			t.Fatalf("Bar[%d] = %+v, want %+v", i, got, want[i])
 		}
 	}
 }

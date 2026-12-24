@@ -174,12 +174,9 @@ func NewEngine(tz *time.Location) *Engine {
 	}
 }
 
-// Timezone returns the active timezone used by timezone-sensitive nodes (e.g. VWAP).
-func (e *Engine) Timezone() *time.Location { return e.tz }
-
 func (e *Engine) ctx() Context { return Context{Timezone: e.tz} }
 
-func validateSpec(spec NodeSpec, nodes map[NodeID]*dagNode, allowSelf NodeID) error {
+func validateSpecBase(spec NodeSpec) error {
 	if spec.ID == "" || len(spec.Outputs) == 0 || len(spec.Outputs) > 8 || spec.Factory == nil {
 		return ErrInvalidSpec
 	}
@@ -190,6 +187,15 @@ func validateSpec(spec NodeSpec, nodes map[NodeID]*dagNode, allowSelf NodeID) er
 		if in.Kind > InputNodeOutput {
 			return ErrInvalidSpec
 		}
+	}
+	return nil
+}
+
+func validateSpec(spec NodeSpec, nodes map[NodeID]*dagNode) error {
+	if err := validateSpecBase(spec); err != nil {
+		return err
+	}
+	for _, in := range spec.Inputs {
 		if in.Kind != InputNodeOutput {
 			continue
 		}
@@ -204,22 +210,15 @@ func validateSpec(spec NodeSpec, nodes map[NodeID]*dagNode, allowSelf NodeID) er
 			return ErrInvalidSpec
 		}
 	}
-	_ = allowSelf
 	return nil
 }
 
 // ValidateSpec validates standalone NodeSpec fields (output count, lookback, factory, input kinds).
 func ValidateSpec(spec NodeSpec) error {
-	if spec.ID == "" || len(spec.Outputs) == 0 || len(spec.Outputs) > 8 || spec.Factory == nil {
-		return ErrInvalidSpec
-	}
-	if spec.Lookback < 1 || spec.Lookback > 10_000 {
-		return ErrInvalidSpec
+	if err := validateSpecBase(spec); err != nil {
+		return err
 	}
 	for _, in := range spec.Inputs {
-		if in.Kind > InputNodeOutput {
-			return ErrInvalidSpec
-		}
 		if in.Kind == InputNodeOutput && (in.Node == "" || in.Node == spec.ID || in.Output < 0) {
 			return ErrInvalidSpec
 		}
@@ -236,13 +235,14 @@ func topoSort(nodes map[NodeID]*dagNode) ([]NodeID, error) {
 	for id := range nodes {
 		inDeg[id] = 0
 	}
+	var seenBuf [8]NodeID
 	for id, n := range nodes {
-		seen := make(map[NodeID]bool, len(n.spec.Inputs))
+		seen := seenBuf[:0]
 		for _, in := range n.spec.Inputs {
-			if in.Kind != InputNodeOutput || seen[in.Node] {
+			if in.Kind != InputNodeOutput || slices.Contains(seen, in.Node) {
 				continue
 			}
-			seen[in.Node] = true
+			seen = append(seen, in.Node)
 			inDeg[id]++
 			children[in.Node] = append(children[in.Node], id)
 		}
@@ -278,19 +278,10 @@ func topoSort(nodes map[NodeID]*dagNode) ([]NodeID, error) {
 
 // AddNode validates and inserts a new node into the DAG with directRefs = 1 (active).
 func (e *Engine) AddNode(spec NodeSpec) error {
-	return e.addNodeWithRefs(spec, 1)
-}
-
-// AddDormantNode validates and inserts a node with directRefs = 0 (allocates nothing until acquired).
-func (e *Engine) AddDormantNode(spec NodeSpec) error {
-	return e.addNodeWithRefs(spec, 0)
-}
-
-func (e *Engine) addNodeWithRefs(spec NodeSpec, refs int) error {
 	if _, exists := e.nodes[spec.ID]; exists {
 		return ErrDuplicateNode
 	}
-	if err := validateSpec(spec, e.nodes, ""); err != nil {
+	if err := validateSpec(spec, e.nodes); err != nil {
 		return err
 	}
 	k := spec.Factory()
@@ -302,7 +293,7 @@ func (e *Engine) addNodeWithRefs(spec NodeSpec, refs int) error {
 		spec:       specCopy,
 		kernel:     k,
 		out:        NewOutputStore(len(specCopy.Outputs)),
-		directRefs: refs,
+		directRefs: 1,
 		inputsBuf:  make([]SeriesView, len(specCopy.Inputs)),
 	}
 	e.nodes[specCopy.ID] = node
@@ -324,7 +315,7 @@ func (e *Engine) UpdateNode(spec NodeSpec) error {
 	if !exists {
 		return ErrUnknownNode
 	}
-	if err := validateSpec(spec, e.nodes, spec.ID); err != nil {
+	if err := validateSpec(spec, e.nodes); err != nil {
 		return err
 	}
 	// Ensure existing downstream nodes remain within the new output column count.
@@ -465,17 +456,18 @@ func (e *Engine) recomputeActiveRefs() {
 		n.activeRefs = n.directRefs
 	}
 	// Walk reverse topological order so downstream activity propagates to parents.
+	var seenBuf [8]NodeID
 	for i := len(e.order) - 1; i >= 0; i-- {
 		n := e.nodes[e.order[i]]
 		if n.activeRefs == 0 {
 			continue
 		}
-		seen := make(map[NodeID]bool, len(n.spec.Inputs))
+		seen := seenBuf[:0]
 		for _, in := range n.spec.Inputs {
-			if in.Kind != InputNodeOutput || seen[in.Node] {
+			if in.Kind != InputNodeOutput || slices.Contains(seen, in.Node) {
 				continue
 			}
-			seen[in.Node] = true
+			seen = append(seen, in.Node)
 			e.nodes[in.Node].activeRefs++
 		}
 	}
