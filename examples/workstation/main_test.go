@@ -32,6 +32,20 @@ func TestWorkstationFourSkinsDualAxisPluginAndSplitSync(t *testing.T) {
 	}
 }
 
+func TestWorkstationChartFillsTallWindow(t *testing.T) {
+	var ws *workstationApp
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		ws = buildWorkstation(cx, "obsidian")
+		return ws.view()
+	}, nsgotest.Size(1600, 1000))
+	app.Settle()
+
+	plot := app.Find("id:workstation-chart-plot")
+	if got := plot.Bounds().Size.Height; got < 800 {
+		t.Fatalf("chart did not expand to fill tall window: height=%v, want >=800", got)
+	}
+}
+
 func TestWorkstationControlsSplitUntrackedAndLowFreqSignals(t *testing.T) {
 	var ws *workstationApp
 	var toolReads, metaReads int

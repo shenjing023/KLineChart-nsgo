@@ -24,6 +24,8 @@ const (
 	PaneMinVolume       = 24.0
 	PaneMinExtra        = 33.0
 	PaneGap             = 10.0
+	PaneHeaderReserve   = 22.0
+	PaneBottomInset     = 4.0
 	TopMargin           = 43.0
 	BottomMargin        = 27.0
 	MinChartWidth       = 136.0
@@ -575,9 +577,19 @@ func axisGutterWidth(a AxisSpec) float64 {
 
 func buildPaneAxes(spec PaneSpec, top, bottom float64) []AxisLayout {
 	h := max(0, bottom-top)
+	header := 0.0
+	if h >= 60 {
+		header = PaneHeaderReserve
+	} else if h > 36 {
+		header = min(PaneHeaderReserve, h-36)
+	}
+	botInset := 0.0
+	if h-header >= 24 {
+		botInset = PaneBottomInset
+	}
 	out := make([]AxisLayout, len(spec.Axes))
 	for i, a := range spec.Axes {
-		aTop, aBottom := top, bottom
+		aTop, aBottom := top+header, bottom-botInset
 		if a.Side == AxisOverlay {
 			aTop = top + h*a.TopMarginFrac
 			aBottom = bottom - h*a.BottomMarginFrac

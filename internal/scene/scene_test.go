@@ -146,6 +146,11 @@ func TestDualAxisGlobalAlignmentAndOverlayFraction(t *testing.T) {
 	if math.Abs(ovTop-wantTop) > 1e-9 || math.Abs(ovBot-priceLayout.Bottom) > 1e-9 {
 		t.Fatalf("AxisOverlay rect = [%v,%v], want [%v,%v]", ovTop, ovBot, wantTop, priceLayout.Bottom)
 	}
+	// Non-overlay axes reserve PaneHeaderReserve at the top of each pane so legends never overlap data.
+	defTop, defBot, ok := priceLayout.AxisRect(DefaultAxis)
+	if !ok || defTop != priceLayout.Top+PaneHeaderReserve || defBot != priceLayout.Bottom-PaneBottomInset {
+		t.Fatalf("default axis rect = [%v,%v], want [%v,%v]", defTop, defBot, priceLayout.Top+PaneHeaderReserve, priceLayout.Bottom-PaneBottomInset)
+	}
 
 	// Two-pane continuous weight transition: nudging PriceWeight by +0.01 moves PriceBottom < 1 pt.
 	m2 := DefaultStockPreset(2)

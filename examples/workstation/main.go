@@ -33,6 +33,8 @@ type workstationApp struct {
 	cx          *core.Scope
 	loc         *time.Location
 	chart       *klinechart.Chart
+	splitChart  *klinechart.Chart
+	chartH      float64
 	syncGroup   *klinechart.SyncGroup
 	skin        *core.Signal[workstationSkin]
 	symIdx      *core.Signal[int]
@@ -75,6 +77,7 @@ func buildWorkstation(cx *core.Scope, initialSkin string) *workstationApp {
 		cx:         cx,
 		loc:        loc,
 		chart:      c,
+		chartH:     610,
 		syncGroup:  sg,
 		skin:       core.NewSignal(cx, sk),
 		symIdx:     core.NewSignal(cx, 0),
@@ -181,6 +184,9 @@ func (a *workstationApp) setSkin(id string) {
 	sk := skinByID(id)
 	a.skin.Set(sk)
 	a.chart.SetTheme(sk.ChartTheme)
+	if a.splitChart != nil {
+		a.splitChart.SetTheme(sk.ChartTheme)
+	}
 	if a.compareOn.Get() {
 		a.syncCompare()
 	}
@@ -414,6 +420,16 @@ func (a *workstationApp) view() core.Node {
 					Direction: core.Row,
 					Gap:       6,
 				},
+				OnLayout: func(b core.Bounds) {
+					h := float64(b.Size.Height)
+					if h >= 140 {
+						a.chartH = h
+						a.chart.SetHeight(h)
+						if a.splitChart != nil {
+							a.splitChart.SetHeight(h)
+						}
+					}
+				},
 				Children: []core.Node{
 					core.View{
 						Style:    core.Style{FlexGrow: 1, Height: core.Pct(100)},
@@ -426,9 +442,15 @@ func (a *workstationApp) view() core.Node {
 						return core.Untracked(sc, func() core.Node {
 							sk := a.skin.Get()
 							sec := klinechart.New(sc, klinechart.Options{
-								Height: 610,
+								Height: core.Points(max(140.0, a.chartH)),
 								TestID: "workstation-split-chart",
 								Theme:  &sk.ChartTheme,
+							})
+							a.splitChart = sec
+							sc.Cleanup(func() {
+								if a.splitChart == sec {
+									a.splitChart = nil
+								}
 							})
 							sec.SetTimezone(a.loc)
 							sec.SetPaneLegendsVisible(true)

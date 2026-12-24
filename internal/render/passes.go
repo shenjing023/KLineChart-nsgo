@@ -334,9 +334,9 @@ func (pl *Pipeline) passAxes(p gfx.Painter, req *FrameRequest) {
 				align = gfx.AlignLeft
 			}
 			if pane.ID == scene.VolumePane && ax.Spec.ID == scene.DefaultAxis {
-				p.DrawText(FormatVolume(scale.High), gfx.Point{X: tx, Y: ax.Top + 8}, FontSmall, t.Muted, align, gfx.BaselineMiddle)
+				p.DrawText(FormatVolume(scale.High), gfx.Point{X: tx, Y: ax.Top + 4}, FontSmall, t.Muted, align, gfx.BaselineMiddle)
 				if scale.Low != 0 {
-					p.DrawText(FormatVolume(scale.Low), gfx.Point{X: tx, Y: ax.Bottom - 7}, FontSmall, t.Muted, align, gfx.BaselineMiddle)
+					p.DrawText(FormatVolume(scale.Low), gfx.Point{X: tx, Y: ax.Bottom - 5}, FontSmall, t.Muted, align, gfx.BaselineMiddle)
 				}
 				continue
 			}

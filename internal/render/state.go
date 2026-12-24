@@ -17,7 +17,7 @@ const (
 	badgeHeight     = 18.0
 	fixedTooltipY   = 2.0
 	fixedTooltipH   = 20.0
-	legendTopOffset = 4.0
+	legendTopOffset = 2.0
 )
 
 // ScaleSnapshot caches computed axis scales for the visible bar range.
