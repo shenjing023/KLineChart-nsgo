@@ -357,7 +357,7 @@ func (a *workstationApp) topBarNode() core.Node {
 				actions = append(actions, a.viewGroup(sc, s, btnGhost)...)
 				actions = append(actions, toolbarSep(26, s.border))
 				actions = append(actions, a.persistGroup(sc, s, btnGhost)...)
-				if f.narrow {
+				if f.narrow || w < 1340 {
 					children = append(children,
 						core.View{
 							Style:    core.Style{Position: core.Absolute, Left: core.Pt(10), Top: core.Pt(8)},

@@ -183,7 +183,7 @@ func computeLayout(id skinID, w, h float64, inspectorOpen bool) layoutRects {
 		}
 	default: // skinObsidian
 		topH, leftW, bottomH = 44, 46, 28
-		if narrow {
+		if w < 1340 {
 			topH = 78
 		}
 	}
