@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"github.com/shenjing023/KLineChart-nsgo/internal/data"
+	"github.com/shenjing023/KLineChart-nsgo/model"
 )
 
 const (
@@ -16,10 +17,7 @@ const (
 )
 
 // Range is a half-open bar index interval [From, To).
-type Range struct {
-	From int
-	To   int
-}
+type Range = model.Range
 
 // Viewport manages continuous ordinal X coordinates, regular zoom, and FitAll panoramic mode.
 type Viewport struct {

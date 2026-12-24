@@ -4,25 +4,23 @@ import (
 	"math"
 
 	"github.com/shenjing023/KLineChart-nsgo/internal/data"
+	"github.com/shenjing023/KLineChart-nsgo/model"
 )
 
 // ScaleMode selects vertical value projection.
-type ScaleMode uint8
+type ScaleMode = model.ScaleMode
 
 const (
 	// ScaleLinear maps values linearly.
-	ScaleLinear ScaleMode = iota
+	ScaleLinear = model.ScaleLinear
 	// ScaleLog maps positive values logarithmically, falling back to linear when Low <= 0.
-	ScaleLog
+	ScaleLog = model.ScaleLog
 	// ScalePercent displays percentage change relative to Base.
-	ScalePercent
+	ScalePercent = model.ScalePercent
 )
 
 // Bounds holds an explicit vertical interval [Low, High].
-type Bounds struct {
-	Low  float64
-	High float64
-}
+type Bounds = model.Bounds
 
 // PriceScale maps domain values to pane Y coordinates and back.
 type PriceScale struct {

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/shenjing023/KLineChart-nsgo/internal/data"
+	"github.com/shenjing023/KLineChart-nsgo/model"
 )
 
 var (
@@ -26,23 +27,23 @@ var (
 type NodeID string
 
 // InputKind identifies a scalar input stream for a compute node.
-type InputKind uint8
+type InputKind = model.InputKind
 
 const (
 	// InputClose reads Bar.Close from the primary store.
-	InputClose InputKind = iota
+	InputClose = model.InputClose
 	// InputOpen reads Bar.Open from the primary store.
-	InputOpen
+	InputOpen = model.InputOpen
 	// InputHigh reads Bar.High from the primary store.
-	InputHigh
+	InputHigh = model.InputHigh
 	// InputLow reads Bar.Low from the primary store.
-	InputLow
+	InputLow = model.InputLow
 	// InputVolume reads Bar.Volume from the primary store.
-	InputVolume
+	InputVolume = model.InputVolume
 	// InputTypicalPrice reads (High + Low + Close) / 3 from the primary store.
-	InputTypicalPrice
+	InputTypicalPrice = model.InputTypicalPrice
 	// InputNodeOutput reads an upstream compute node's output column.
-	InputNodeOutput
+	InputNodeOutput = model.InputNodeOutput
 )
 
 // InputRef binds one scalar input stream.

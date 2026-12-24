@@ -1,7 +1,6 @@
 package klinechart
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 
@@ -12,22 +11,12 @@ import (
 	"github.com/shenjing023/KLineChart-nsgo/internal/scene"
 )
 
-func mapSceneError(err error) error {
-	if err == nil {
-		return nil
-	}
-	if errors.Is(err, scene.ErrSeries) {
-		return errors.Join(ErrSeries, err)
-	}
-	return err
-}
-
 // Panes returns a defensive copy of all configured panes.
 func (c *Chart) Panes() []PaneOptions {
 	src := c.scene.Panes()
 	out := make([]PaneOptions, len(src))
 	for i, p := range src {
-		out[i] = PaneOptions{ID: PaneID(p.ID), Label: p.Label, Weight: p.Weight}
+		out[i] = PaneOptions{ID: p.ID, Label: p.Label, Weight: p.Weight}
 	}
 	return out
 }
@@ -35,7 +24,7 @@ func (c *Chart) Panes() []PaneOptions {
 // PaneCollapsed reports whether pane id is currently collapsed.
 func (c *Chart) PaneCollapsed(id PaneID) bool {
 	for _, p := range c.scene.Panes() {
-		if p.ID == scene.PaneID(id) {
+		if p.ID == id {
 			return p.Collapsed
 		}
 	}
@@ -45,7 +34,7 @@ func (c *Chart) PaneCollapsed(id PaneID) bool {
 // AddPane appends a custom sub-pane.
 func (c *Chart) AddPane(opts PaneOptions) error {
 	if err := c.scene.AddPane(scene.PaneSpec{
-		ID:     scene.PaneID(opts.ID),
+		ID:     opts.ID,
 		Label:  opts.Label,
 		Weight: opts.Weight,
 	}); err != nil {
@@ -58,17 +47,17 @@ func (c *Chart) AddPane(opts PaneOptions) error {
 // RemovePane removes a custom pane (rejecting panes still holding active data series)
 // and cascade-prunes overlays, undo entries, selection, and markers referencing it.
 func (c *Chart) RemovePane(id PaneID) error {
-	if err := c.scene.RemovePane(scene.PaneID(id)); err != nil {
+	if err := c.scene.RemovePane(id); err != nil {
 		return err
 	}
 	flags := reconcileViewportWidth | reconcileClearPanSlab
-	if c.interact.Store().PrunePane(scene.PaneID(id)) {
+	if c.interact.Store().PrunePane(id) {
 		flags |= reconcileSelection | reconcileOverlayMeta
 	}
 	if len(c.markers) > 0 {
 		kept := c.markers[:0]
 		for _, m := range c.markers {
-			if m.Pane != scene.PaneID(id) {
+			if m.Pane != id {
 				kept = append(kept, m)
 			}
 		}
@@ -80,7 +69,7 @@ func (c *Chart) RemovePane(id PaneID) error {
 
 // SetPaneWeight updates the relative vertical layout weight of pane id.
 func (c *Chart) SetPaneWeight(id PaneID, weight float64) error {
-	if err := c.scene.SetPaneWeight(scene.PaneID(id), weight); err != nil {
+	if err := c.scene.SetPaneWeight(id, weight); err != nil {
 		return err
 	}
 	c.reconcile(gfx.DirtyLayout, reconcileClearPanSlab)
@@ -89,7 +78,7 @@ func (c *Chart) SetPaneWeight(id PaneID, weight float64) error {
 
 // SetPaneCollapsed collapses or expands pane id (PricePane cannot be collapsed).
 func (c *Chart) SetPaneCollapsed(id PaneID, collapsed bool) error {
-	if err := c.scene.SetPaneCollapsed(scene.PaneID(id), collapsed); err != nil {
+	if err := c.scene.SetPaneCollapsed(id, collapsed); err != nil {
 		return err
 	}
 	c.reconcile(gfx.DirtyLayout|gfx.DirtyScale, reconcileViewportWidth|reconcileClearPanSlab)
@@ -98,7 +87,7 @@ func (c *Chart) SetPaneCollapsed(id PaneID, collapsed bool) error {
 
 // SetMaximizedPane maximizes pane id (or restores normal multi-pane layout when id == "").
 func (c *Chart) SetMaximizedPane(id PaneID) error {
-	if err := c.scene.SetMaximizedPane(scene.PaneID(id)); err != nil {
+	if err := c.scene.SetMaximizedPane(id); err != nil {
 		return err
 	}
 	c.reconcile(gfx.DirtyLayout|gfx.DirtyScale, reconcileViewportWidth|reconcileClearPanSlab)
@@ -107,15 +96,15 @@ func (c *Chart) SetMaximizedPane(id PaneID) error {
 
 // MaximizedPane returns the currently maximized pane ID, or "".
 func (c *Chart) MaximizedPane() PaneID {
-	return PaneID(c.scene.MaximizedPane())
+	return c.scene.MaximizedPane()
 }
 
 // AddAxis attaches an additional Y axis (AxisLeft or AxisOverlay) to an existing pane.
 func (c *Chart) AddAxis(pane PaneID, opts AxisOptions) error {
-	if err := c.scene.AddAxis(scene.PaneID(pane), scene.AxisSpec{
-		ID:               scene.AxisID(opts.ID),
-		Side:             scene.AxisSide(opts.Side),
-		Mode:             scene.ScaleMode(opts.Mode),
+	if err := c.scene.AddAxis(pane, scene.AxisSpec{
+		ID:               opts.ID,
+		Side:             opts.Side,
+		Mode:             opts.Mode,
 		PinZero:          opts.PinZero,
 		Precision:        opts.Precision,
 		UnitSuffix:       opts.UnitSuffix,
@@ -131,11 +120,11 @@ func (c *Chart) AddAxis(pane PaneID, opts AxisOptions) error {
 // RemoveAxis removes an unused non-default axis (rejecting axes still holding active data series)
 // and cascade-prunes overlays, undo entries, and selection referencing it.
 func (c *Chart) RemoveAxis(pane PaneID, axis AxisID) error {
-	if err := c.scene.RemoveAxis(scene.PaneID(pane), scene.AxisID(axis)); err != nil {
+	if err := c.scene.RemoveAxis(pane, axis); err != nil {
 		return err
 	}
 	flags := reconcileViewportWidth | reconcileClearPanSlab
-	if c.interact.Store().PruneAxis(scene.PaneID(pane), scene.AxisID(axis)) {
+	if c.interact.Store().PruneAxis(pane, axis) {
 		flags |= reconcileSelection | reconcileOverlayMeta
 	}
 	c.reconcile(gfx.DirtyLayout|gfx.DirtyViewport|gfx.DirtyScale|gfx.DirtyDrawings, flags)
@@ -144,7 +133,7 @@ func (c *Chart) RemoveAxis(pane PaneID, axis AxisID) error {
 
 // SetAxisMode changes the scale mode (Linear / Log / Percent) on (pane, axis).
 func (c *Chart) SetAxisMode(pane PaneID, axis AxisID, mode ScaleMode) error {
-	if err := c.scene.SetAxisMode(scene.PaneID(pane), scene.AxisID(axis), scene.ScaleMode(mode)); err != nil {
+	if err := c.scene.SetAxisMode(pane, axis, mode); err != nil {
 		return err
 	}
 	c.reconcile(gfx.DirtyLayout|gfx.DirtyScale, reconcileClearPanSlab)
@@ -155,10 +144,10 @@ func (c *Chart) SetAxisMode(pane PaneID, axis AxisID, mode ScaleMode) error {
 func (c *Chart) SetAxisManualScale(pane PaneID, axis AxisID, bounds *Bounds) error {
 	var b *scene.Bounds
 	if bounds != nil {
-		cp := scene.Bounds{Low: bounds.Low, High: bounds.High}
+		cp := *bounds
 		b = &cp
 	}
-	if err := c.scene.SetAxisManualScale(scene.PaneID(pane), scene.AxisID(axis), b); err != nil {
+	if err := c.scene.SetAxisManualScale(pane, axis, b); err != nil {
 		return err
 	}
 	c.reconcile(gfx.DirtyLayout|gfx.DirtyScale, reconcileClearPanSlab)
@@ -183,29 +172,28 @@ func (c *Chart) AddCompareSeries(id SeriesID, pane PaneID, axis AxisID, align Al
 	if align != AlignExact && align != AlignFloor {
 		return fmt.Errorf("%w: invalid align mode %d", ErrSeries, align)
 	}
-	if _, dup := c.compareStores[id]; dup {
+	if c.scene.HasCompareSeries(id) {
 		return fmt.Errorf("%w: duplicate compare series %q", ErrSeries, id)
 	}
 	var st data.Store
-	if err := st.Replace(toDataBars(bars)); err != nil {
+	if err := st.Replace(bars); err != nil {
 		return err
 	}
 	if axis == "" {
 		axis = DefaultAxis
 	}
 	if err := c.scene.AddSeries(scene.SeriesSpec{
-		ID:     scene.SeriesID(id),
-		Pane:   scene.PaneID(pane),
-		Axis:   scene.AxisID(axis),
+		ID:     id,
+		Pane:   pane,
+		Axis:   axis,
 		Kind:   scene.SeriesLine,
 		Source: scene.SeriesSource{Kind: scene.SourceCompareStore, Store: &st},
-		Align:  scene.AlignMode(align),
+		Align:  align,
 		ZIndex: 2,
 	}); err != nil {
-		return mapSceneError(err)
+		return err
 	}
-	c.compareStores[id] = &st
-	c.seriesStyles[scene.SeriesID(id)] = render.SeriesStyle{
+	c.seriesStyles[id] = render.SeriesStyle{
 		Color:     gfx.Color(color),
 		LineWidth: 1.4,
 		Label:     label,
@@ -216,12 +204,11 @@ func (c *Chart) AddCompareSeries(id SeriesID, pane PaneID, axis AxisID, align Al
 
 // RemoveCompareSeries detaches and removes a comparison series by ID.
 func (c *Chart) RemoveCompareSeries(id SeriesID) bool {
-	if _, ok := c.compareStores[id]; !ok {
+	if !c.scene.HasCompareSeries(id) {
 		return false
 	}
-	c.scene.RemoveSeries(scene.SeriesID(id))
-	delete(c.compareStores, id)
-	delete(c.seriesStyles, scene.SeriesID(id))
+	c.scene.RemoveSeries(id)
+	delete(c.seriesStyles, id)
 	c.reconcile(gfx.DirtyData|gfx.DirtyScale, reconcileClearPanSlab)
 	return true
 }
@@ -236,11 +223,11 @@ func (c *Chart) DataToScreen(dp DataPoint) (PlotPoint, bool) {
 	if snap.Layout == nil || snap.Scales == nil || c.store.Len() == 0 {
 		return PlotPoint{}, false
 	}
-	paneID := scene.PaneID(dp.Pane)
+	paneID := dp.Pane
 	if paneID == "" {
 		paneID = scene.PricePane
 	}
-	axisID := scene.AxisID(dp.Axis)
+	axisID := dp.Axis
 	if axisID == "" {
 		axisID = scene.DefaultAxis
 	}
@@ -295,7 +282,7 @@ func (c *Chart) ScreenToDataOnAxis(pt PlotPoint, axis AxisID) (DataPoint, bool) 
 	if !ok || len(pane.Axes) == 0 {
 		return DataPoint{}, false
 	}
-	targetAxis := scene.AxisID(axis)
+	targetAxis := axis
 	if targetAxis == "" {
 		targetAxis = scene.DefaultAxis
 	}
@@ -325,8 +312,8 @@ func (c *Chart) ScreenToDataOnAxis(pt PlotPoint, axis AxisID) (DataPoint, bool) 
 		return DataPoint{}, false
 	}
 	return DataPoint{
-		Pane:       PaneID(pane.ID),
-		Axis:       AxisID(ax.Spec.ID),
+		Pane:       pane.ID,
+		Axis:       ax.Spec.ID,
 		Timestamp:  a.Timestamp,
 		OffsetBars: a.OffsetBars,
 		Value:      a.Value,

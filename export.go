@@ -53,8 +53,25 @@ func (c *Chart) recordExportTape(w, h int, ratio float64, fonts *raster.FontEngi
 	layout := c.scene.Layout(float64(w), float64(h), vpCopy)
 	scales := c.scene.ComputeScales(&c.store, c.compute, layout, layout.Time.Visible())
 
+	scope := render.ScopeFullExport
+	if opts.HideDrawings {
+		scope &^= render.ScopeDrawings | render.ScopeMeasure
+	}
+	if opts.HideMarkers {
+		scope &^= render.ScopeMarkers
+	}
+	if opts.HideLegends {
+		scope &^= render.ScopeLegends
+	}
+	if opts.HideLastPrice {
+		scope &^= render.ScopeLastPrice
+	}
+	if !opts.IncludeCrosshair {
+		scope &^= render.ScopeCrosshair | render.ScopeBadges
+	}
+
 	px := gfx.NewPixelAlign(ratio, 0)
-	req := c.makeFrameRequest(layout, scales, px, fonts, true)
+	req := c.makeFrameRequest(scope, layout, scales, px, fonts, true)
 	req.ShowLastPrice = c.showLastPrice && !opts.HideLastPrice
 	req.ShowLegends = c.showLegends && !opts.HideLegends
 	if !opts.IncludeCrosshair {
@@ -83,23 +100,6 @@ func (c *Chart) recordExportTape(w, h int, ratio float64, fonts *raster.FontEngi
 				}
 			}
 		}
-	}
-
-	scope := render.ScopeFullExport
-	if opts.HideDrawings {
-		scope &^= render.ScopeDrawings | render.ScopeMeasure
-	}
-	if opts.HideMarkers {
-		scope &^= render.ScopeMarkers
-	}
-	if opts.HideLegends {
-		scope &^= render.ScopeLegends
-	}
-	if opts.HideLastPrice {
-		scope &^= render.ScopeLastPrice
-	}
-	if !opts.IncludeCrosshair {
-		scope &^= render.ScopeCrosshair | render.ScopeBadges
 	}
 
 	tape := &gfx.Tape{}

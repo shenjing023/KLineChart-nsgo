@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"errors"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+	"github.com/shenjing023/KLineChart-nsgo/model"
 )
 
 func TestAuditFixesExportNarrowAndTailClipZero(t *testing.T) {
@@ -231,6 +233,100 @@ func TestAuditFixesSyncIdempotentDetachIntervalCapAndSameBarSignal(t *testing.T)
 		sg.Remove(c1)
 		if _, ok := c2.SyncedTimestamp(); ok {
 			t.Fatal("SyncGroup.Remove left stale remote cursor on peer")
+		}
+	})
+	app.Settle()
+}
+
+func TestR3ModelAliasSignalsAndIndicatorContracts(t *testing.T) {
+	if reflect.TypeOf(Bar{}) != reflect.TypeOf(model.Bar{}) {
+		t.Fatalf("Bar type %v != model.Bar %v", reflect.TypeOf(Bar{}), reflect.TypeOf(model.Bar{}))
+	}
+
+	// wrapInternalSpec preserves Inputs and Outputs on built-in factories.
+	ma, err := NewMA(5, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ma.Inputs) != 1 || len(ma.Outputs) != 2 {
+		t.Fatalf("NewMA(5,10) Inputs=%d Outputs=%d, want 1 and 2", len(ma.Inputs), len(ma.Outputs))
+	}
+	vwap := NewVWAP()
+	if len(vwap.Outputs) != 1 {
+		t.Fatalf("NewVWAP() Outputs=%d, want 1", len(vwap.Outputs))
+	}
+
+	bars := makeTestBars(120)
+	var c *Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = New(cx, Options{TestID: "r3", Height: 500})
+		if err := c.SetData(bars); err != nil {
+			t.Fatal(err)
+		}
+		return c.View()
+	}, nsgotest.Size(1000, 500))
+	app.Settle()
+
+	// 1. SetLastPriceLineVisible isolates lastPriceRev without bumping tailRev or baseRev.
+	var baseBefore, tailBefore, lpBefore uint64
+	app.Post(func() {
+		baseBefore = c.baseRev.Get()
+		tailBefore = c.tailRev.Get()
+		lpBefore = c.lastPriceRev.Get()
+		c.SetLastPriceLineVisible(true)
+	})
+	app.Settle()
+	app.Post(func() {
+		if c.baseRev.Get() != baseBefore {
+			t.Fatal("SetLastPriceLineVisible bumped baseRev")
+		}
+		if c.tailRev.Get() != tailBefore {
+			t.Fatal("SetLastPriceLineVisible bumped tailRev")
+		}
+		if c.lastPriceRev.Get() == lpBefore {
+			t.Fatal("SetLastPriceLineVisible did not bump lastPriceRev")
+		}
+	})
+	app.Settle()
+
+	// 2. SetAveragePriceLineVisible(false) removes __builtin_vwap series style (B8).
+	app.Post(func() {
+		c.SetAveragePriceLineVisible(true)
+		if _, ok := c.seriesStyles["__builtin_vwap"]; !ok {
+			t.Fatal("expected __builtin_vwap style when VWAP enabled")
+		}
+		c.SetAveragePriceLineVisible(false)
+		if _, ok := c.seriesStyles["__builtin_vwap"]; ok {
+			t.Fatal("stale __builtin_vwap style remained after disabling VWAP")
+		}
+	})
+	app.Settle()
+
+	// 3. Fixed-input spec rejects WithInput on RegisterIndicator.
+	app.Post(func() {
+		kdj, err := NewKDJ(9, 3, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.RegisterIndicator("bad_kdj", kdj.WithInput(NodeOutput("ma", 0))); !errors.Is(err, ErrIndicator) {
+			t.Fatalf("RegisterIndicator(KDJ.WithInput) err = %v, want ErrIndicator", err)
+		}
+	})
+	app.Settle()
+
+	// 4. Hovering the right Y axis does not mount -interact canvas (B9).
+	var rightAxisX, midY float64
+	app.Post(func() {
+		snap := c.frame.Snapshot()
+		rightAxisX = snap.Layout.PlotRight() + 10
+		midY = (snap.Layout.Panes[0].Top + snap.Layout.Panes[0].Bottom) / 2
+	})
+	app.Settle()
+	app.HoverAt("id:r3", core.Point{X: core.Points(rightAxisX), Y: core.Points(midY)})
+	app.Settle()
+	app.Post(func() {
+		if c.interactMount.Get() {
+			t.Fatal("hovering Y axis unexpectedly mounted -interact canvas")
 		}
 	})
 	app.Settle()

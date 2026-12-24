@@ -1,6 +1,8 @@
 // Package gfx provides stdlib-only drawing value types, pixel alignment, and dirty masks.
 package gfx
 
+import "github.com/shenjing023/KLineChart-nsgo/model"
+
 // Color packs 8-bit RGBA channels in 0xRRGGBBAA order.
 type Color uint32
 
@@ -52,52 +54,13 @@ const (
 )
 
 // Point is a logical-point 2D coordinate.
-type Point struct {
-	X float64
-	Y float64
-}
+type Point = model.Point
 
 // Rect is an axis-aligned rectangle in logical points.
-type Rect struct {
-	X float64
-	Y float64
-	W float64
-	H float64
-}
-
-// Right returns the right edge X coordinate.
-func (r Rect) Right() float64 { return r.X + r.W }
-
-// Bottom returns the bottom edge Y coordinate.
-func (r Rect) Bottom() float64 { return r.Y + r.H }
-
-// Empty reports whether r has zero or negative area.
-func (r Rect) Empty() bool { return r.W <= 0 || r.H <= 0 }
-
-// Contains reports whether p lies inside r (half-open on right/bottom).
-func (r Rect) Contains(p Point) bool {
-	return !r.Empty() && p.X >= r.X && p.X < r.X+r.W && p.Y >= r.Y && p.Y < r.Y+r.H
-}
-
-// Intersect returns the overlapping rectangle of r and o.
-func (r Rect) Intersect(o Rect) Rect {
-	x0 := max(r.X, o.X)
-	y0 := max(r.Y, o.Y)
-	x1 := min(r.Right(), o.Right())
-	y1 := min(r.Bottom(), o.Bottom())
-	if x1 <= x0 || y1 <= y0 {
-		return Rect{}
-	}
-	return Rect{X: x0, Y: y0, W: x1 - x0, H: y1 - y0}
-}
+type Rect = model.Rect
 
 // Segment is a line segment in logical points.
-type Segment struct {
-	X1 float64
-	Y1 float64
-	X2 float64
-	Y2 float64
-}
+type Segment = model.Segment
 
 // FontWeight describes typography weight in CSS 100..900 scale.
 type FontWeight uint16
@@ -160,19 +123,19 @@ type TextMeasurer interface {
 }
 
 // MarkerGlyph identifies a bar marker shape.
-type MarkerGlyph uint8
+type MarkerGlyph = model.MarkerGlyph
 
 const (
 	// MarkerArrowUp draws an upward triangle marker.
-	MarkerArrowUp MarkerGlyph = iota
+	MarkerArrowUp = model.MarkerArrowUp
 	// MarkerArrowDown draws a downward triangle marker.
-	MarkerArrowDown
+	MarkerArrowDown = model.MarkerArrowDown
 	// MarkerCircle draws a circular marker.
-	MarkerCircle
+	MarkerCircle = model.MarkerCircle
 	// MarkerSquare draws a square marker.
-	MarkerSquare
+	MarkerSquare = model.MarkerSquare
 	// MarkerText draws a text-only marker.
-	MarkerText
+	MarkerText = model.MarkerText
 )
 
 // DirtyMask marks which logical chart layers need re-evaluation.
@@ -183,6 +146,8 @@ const (
 	DirtyData DirtyMask = 1 << iota
 	// DirtyTail indicates an in-place update of the latest bar.
 	DirtyTail
+	// DirtyLastPrice indicates toggling or updating the last-price readout without dirtying -tail.
+	DirtyLastPrice
 	// DirtyViewport indicates horizontal pan, zoom, or FitAll change.
 	DirtyViewport
 	// DirtyScale indicates vertical axis range or scale mode change.
@@ -205,7 +170,7 @@ const (
 	DirtyCursor
 
 	// DirtyAll invalidates every tracked layer.
-	DirtyAll DirtyMask = DirtyData | DirtyTail | DirtyViewport | DirtyScale | DirtyLayout |
+	DirtyAll DirtyMask = DirtyData | DirtyTail | DirtyLastPrice | DirtyViewport | DirtyScale | DirtyLayout |
 		DirtyTheme | DirtyDrawings | DirtyMarkers | DirtyHover | DirtyMeasure | DirtyOverlayUI | DirtyCursor
 )
 

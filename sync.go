@@ -328,10 +328,10 @@ func (c *Chart) maybeBroadcastPan() {
 	}
 	c.sync.lastPanX = curX
 	c.sync.lastPanSentAt = now
-	c.broadcastTimeRange(false)
+	c.broadcastTimeRange()
 }
 
-func (c *Chart) broadcastTimeRange(force bool) {
+func (c *Chart) broadcastTimeRange() {
 	g := c.sync.group
 	if g == nil || !g.opts.TimeRange || g.broadcast || c.store.Len() == 0 {
 		return
@@ -348,7 +348,6 @@ func (c *Chart) broadcastTimeRange(force bool) {
 	midTS := c.store.Timestamp((vis.From + vis.To - 1) / 2)
 	srcFitAll := c.vp.FitAll()
 	srcInterval := c.series.Interval
-	_ = force
 
 	for _, peer := range g.charts {
 		if peer == c || peer.sync.disposed || peer.store.Len() == 0 {

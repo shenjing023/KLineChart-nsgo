@@ -5,78 +5,117 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/shenjing023/KLineChart-nsgo/internal/gfx"
-	"github.com/shenjing023/KLineChart-nsgo/internal/interact"
 	"github.com/shenjing023/KLineChart-nsgo/internal/render"
-	"github.com/shenjing023/KLineChart-nsgo/internal/scene"
+	"github.com/shenjing023/KLineChart-nsgo/model"
 )
 
-// Bar is one OHLCV row. Timestamp is the opening time in Unix milliseconds.
-type Bar struct {
-	Timestamp                      int64
-	Open, High, Low, Close, Volume float64
-}
-
-// Range is a zero-based half-open index interval [From, To).
-type Range struct {
-	From int
-	To   int
-}
-
-// PaneID identifies a chart pane.
-type PaneID string
-
-// AxisID identifies a Y axis within a pane.
-type AxisID string
-
-// SeriesID identifies a rendered series attached to a pane and axis.
-type SeriesID string
+// Pure value types re-exported as zero-copy aliases from the zero-dependency model leaf package.
+type (
+	// Bar is one OHLCV row. Timestamp is the opening time in Unix milliseconds.
+	Bar = model.Bar
+	// Range is a zero-based half-open index interval [From, To).
+	Range = model.Range
+	// Bounds holds an explicit vertical scale interval [Low, High].
+	Bounds = model.Bounds
+	// Anchor persists one overlay vertex in data coordinates, supporting future whitespace via OffsetBars > 0.
+	Anchor = model.Anchor
+	// PlotPoint is a chart-local logical coordinate in points.
+	PlotPoint = model.Point
+	// OverlayRect is an axis-aligned rectangle in logical points for plugin painting.
+	OverlayRect = model.Rect
+	// OverlaySegment is a line segment in logical points for plugin painting.
+	OverlaySegment = model.Segment
+	// PaneID identifies a chart pane.
+	PaneID = model.PaneID
+	// AxisID identifies a Y axis within a pane.
+	AxisID = model.AxisID
+	// SeriesID identifies a rendered series attached to a pane and axis.
+	SeriesID = model.SeriesID
+	// AxisSide selects where an axis renders its tick gutter.
+	AxisSide = model.AxisSide
+	// ScaleMode selects vertical value projection.
+	ScaleMode = model.ScaleMode
+	// AlignMode selects how a comparison symbol maps timestamps onto the primary timeline.
+	AlignMode = model.AlignMode
+	// MagnetMode controls OHLC magnetic snapping while placing or dragging anchors.
+	MagnetMode = model.MagnetMode
+	// ToolMode selects the active interactive chart tool.
+	ToolMode = model.ToolMode
+	// ComputeInputKind selects a scalar input stream for a compute DAG node.
+	ComputeInputKind = model.InputKind
+	// MarkerPosition places a BarMarker above or below a candle.
+	MarkerPosition = model.MarkerPosition
+	// MarkerShape selects a BarMarker glyph.
+	MarkerShape = model.MarkerGlyph
+)
 
 // Built-in pane and axis identifiers.
 const (
-	PricePane   PaneID = PaneID(scene.PricePane)
-	VolumePane  PaneID = PaneID(scene.VolumePane)
-	DefaultAxis AxisID = AxisID(scene.DefaultAxis)
+	PricePane   = model.PricePane
+	VolumePane  = model.VolumePane
+	DefaultAxis = model.DefaultAxis
 )
 
-// AxisSide selects where an axis renders its tick gutter.
-type AxisSide uint8
-
+// AxisSide constants.
 const (
-	// AxisRight places the Y axis on the right gutter.
-	AxisRight AxisSide = AxisSide(scene.AxisRight)
-	// AxisLeft places the Y axis on the left gutter.
-	AxisLeft AxisSide = AxisSide(scene.AxisLeft)
-	// AxisOverlay shares a pane with an independent vertical fraction and no gutter.
-	AxisOverlay AxisSide = AxisSide(scene.AxisOverlay)
+	AxisRight   = model.AxisRight
+	AxisLeft    = model.AxisLeft
+	AxisOverlay = model.AxisOverlay
 )
 
-// ScaleMode selects vertical value projection.
-type ScaleMode uint8
-
+// ScaleMode constants.
 const (
-	// ScaleLinear maps values linearly.
-	ScaleLinear ScaleMode = ScaleMode(scene.ScaleLinear)
-	// ScaleLog maps positive values logarithmically.
-	ScaleLog ScaleMode = ScaleMode(scene.ScaleLog)
-	// ScalePercent displays percentage change relative to the first visible value.
-	ScalePercent ScaleMode = ScaleMode(scene.ScalePercent)
+	ScaleLinear  = model.ScaleLinear
+	ScaleLog     = model.ScaleLog
+	ScalePercent = model.ScalePercent
 )
 
-// AlignMode selects how a comparison symbol maps timestamps onto the primary timeline.
-type AlignMode uint8
-
+// AlignMode constants.
 const (
-	// AlignExact draws only exact timestamp matches; gaps break the line.
-	AlignExact AlignMode = AlignMode(scene.AlignExact)
-	// AlignFloor selects the latest comparison bar with timestamp <= primary timestamp.
-	AlignFloor AlignMode = AlignMode(scene.AlignFloor)
+	AlignExact = model.AlignExact
+	AlignFloor = model.AlignFloor
 )
 
-// Bounds holds an explicit vertical scale interval [Low, High].
-type Bounds struct {
-	Low  float64
-	High float64
-}
+// MagnetMode constants.
+const (
+	MagnetOff    = model.MagnetOff
+	MagnetWeak   = model.MagnetWeak
+	MagnetStrong = model.MagnetStrong
+)
+
+// ToolMode constants.
+const (
+	ToolIdle    = model.ToolIdle
+	ToolDrawing = model.ToolDrawing
+	ToolMeasure = model.ToolMeasure
+	ToolBoxZoom = model.ToolBoxZoom
+)
+
+// ComputeInputKind constants.
+const (
+	ComputeInputClose        = model.InputClose
+	ComputeInputOpen         = model.InputOpen
+	ComputeInputHigh         = model.InputHigh
+	ComputeInputLow          = model.InputLow
+	ComputeInputVolume       = model.InputVolume
+	ComputeInputTypicalPrice = model.InputTypicalPrice
+	ComputeInputNodeOutput   = model.InputNodeOutput
+)
+
+// MarkerPosition constants.
+const (
+	MarkerAboveBar = model.MarkerAboveBar
+	MarkerBelowBar = model.MarkerBelowBar
+)
+
+// MarkerShape constants.
+const (
+	MarkerArrowUp   = model.MarkerArrowUp
+	MarkerArrowDown = model.MarkerArrowDown
+	MarkerCircle    = model.MarkerCircle
+	MarkerSquare    = model.MarkerSquare
+	MarkerText      = model.MarkerText
+)
 
 // PriceStyle selects how the primary OHLC series renders.
 type PriceStyle string
@@ -118,32 +157,6 @@ const (
 	PlotDot PlotKind = "dot"
 )
 
-// MagnetMode controls OHLC magnetic snapping while placing or dragging anchors.
-type MagnetMode uint8
-
-const (
-	// MagnetOff disables OHLC snapping.
-	MagnetOff MagnetMode = MagnetMode(interact.MagnetOff)
-	// MagnetWeak snaps within 12 logical points of an OHLC price.
-	MagnetWeak MagnetMode = MagnetMode(interact.MagnetWeak)
-	// MagnetStrong always snaps to the nearest OHLC price on the hovered bar.
-	MagnetStrong MagnetMode = MagnetMode(interact.MagnetStrong)
-)
-
-// ToolMode selects the active interactive chart tool.
-type ToolMode uint8
-
-const (
-	// ToolIdle browses, hovers, selects, and drags overlays or viewport.
-	ToolIdle ToolMode = ToolMode(interact.ToolIdle)
-	// ToolDrawing places anchors for the armed overlay kind.
-	ToolDrawing ToolMode = ToolMode(interact.ToolDrawing)
-	// ToolMeasure places a 2-anchor measurement ruler.
-	ToolMeasure ToolMode = ToolMode(interact.ToolMeasure)
-	// ToolBoxZoom drags a horizontal zoom box.
-	ToolBoxZoom ToolMode = ToolMode(interact.ToolBoxZoom)
-)
-
 // Options customizes a Chart. Comparable for host state/map keys.
 type Options struct {
 	Height        core.Points
@@ -161,16 +174,10 @@ type Theme struct {
 }
 
 // DarkTheme returns the default dark palette.
-func DarkTheme() Theme {
-	t := render.DarkTheme()
-	return fromRenderTheme(t)
-}
+func DarkTheme() Theme { return fromRenderTheme(render.DarkTheme()) }
 
 // LightTheme returns the default light palette.
-func LightTheme() Theme {
-	t := render.LightTheme()
-	return fromRenderTheme(t)
-}
+func LightTheme() Theme { return fromRenderTheme(render.LightTheme()) }
 
 func fromRenderTheme(t render.Theme) Theme {
 	return Theme{
@@ -225,12 +232,6 @@ type DataPoint struct {
 	Value      float64
 }
 
-// PlotPoint is a chart-local logical coordinate in points.
-type PlotPoint struct {
-	X float64
-	Y float64
-}
-
 // PaneOptions configures a custom sub-pane.
 type PaneOptions struct {
 	ID     PaneID
@@ -249,32 +250,6 @@ type AxisOptions struct {
 	TopMarginFrac    float64
 	BottomMarginFrac float64
 }
-
-// MarkerPosition places a BarMarker above or below a candle.
-type MarkerPosition uint8
-
-const (
-	// MarkerAboveBar places the marker above Bar.High.
-	MarkerAboveBar MarkerPosition = iota
-	// MarkerBelowBar places the marker below Bar.Low.
-	MarkerBelowBar
-)
-
-// MarkerShape selects a BarMarker glyph.
-type MarkerShape uint8
-
-const (
-	// MarkerArrowUp renders an upward triangle.
-	MarkerArrowUp MarkerShape = MarkerShape(gfx.MarkerArrowUp)
-	// MarkerArrowDown renders a downward triangle.
-	MarkerArrowDown MarkerShape = MarkerShape(gfx.MarkerArrowDown)
-	// MarkerCircle renders a circular dot.
-	MarkerCircle MarkerShape = MarkerShape(gfx.MarkerCircle)
-	// MarkerSquare renders a square marker.
-	MarkerSquare MarkerShape = MarkerShape(gfx.MarkerSquare)
-	// MarkerText renders text only.
-	MarkerText MarkerShape = MarkerShape(gfx.MarkerText)
-)
 
 // BarMarker attaches an annotation glyph/text to a bar timestamp.
 type BarMarker struct {

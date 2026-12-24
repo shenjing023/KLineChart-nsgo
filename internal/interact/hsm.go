@@ -9,6 +9,7 @@ import (
 	"github.com/shenjing023/KLineChart-nsgo/internal/data"
 	"github.com/shenjing023/KLineChart-nsgo/internal/gfx"
 	"github.com/shenjing023/KLineChart-nsgo/internal/scene"
+	"github.com/shenjing023/KLineChart-nsgo/model"
 )
 
 const (
@@ -29,17 +30,17 @@ type realClock struct{}
 func (realClock) Now() time.Time { return time.Now() }
 
 // ToolMode is the orthogonal active user tool.
-type ToolMode uint8
+type ToolMode = model.ToolMode
 
 const (
 	// ToolIdle browses, hovers, selects, and drags overlays or viewport.
-	ToolIdle ToolMode = iota
+	ToolIdle = model.ToolIdle
 	// ToolDrawing places anchors for a registered OverlaySpec kind.
-	ToolDrawing
+	ToolDrawing = model.ToolDrawing
 	// ToolMeasure places a 2-anchor measurement ruler.
-	ToolMeasure
+	ToolMeasure = model.ToolMeasure
 	// ToolBoxZoom drags a horizontal zoom selection box.
-	ToolBoxZoom
+	ToolBoxZoom = model.ToolBoxZoom
 )
 
 // GestureKind tracks the active pointer gesture session orthogonal to ToolMode.

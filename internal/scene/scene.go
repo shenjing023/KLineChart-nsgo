@@ -6,13 +6,14 @@ import (
 
 	"github.com/shenjing023/KLineChart-nsgo/internal/compute"
 	"github.com/shenjing023/KLineChart-nsgo/internal/data"
+	"github.com/shenjing023/KLineChart-nsgo/model"
 )
 
 // Built-in pane and axis identifiers.
 const (
-	PricePane   PaneID = "price"
-	VolumePane  PaneID = "volume"
-	DefaultAxis AxisID = "default"
+	PricePane   = model.PricePane
+	VolumePane  = model.VolumePane
+	DefaultAxis = model.DefaultAxis
 )
 
 // Default layout constants.
@@ -43,13 +44,13 @@ var (
 )
 
 // PaneID identifies a pane.
-type PaneID string
+type PaneID = model.PaneID
 
 // AxisID identifies a Y axis within a pane.
-type AxisID string
+type AxisID = model.AxisID
 
 // SeriesID identifies a visual series attached to a pane and axis.
-type SeriesID string
+type SeriesID = model.SeriesID
 
 // AxisKey uniquely addresses one axis within a pane.
 type AxisKey struct {
@@ -58,25 +59,25 @@ type AxisKey struct {
 }
 
 // AxisSide selects where an axis renders its gutter.
-type AxisSide uint8
+type AxisSide = model.AxisSide
 
 const (
 	// AxisRight places the Y axis on the right gutter.
-	AxisRight AxisSide = iota
+	AxisRight = model.AxisRight
 	// AxisLeft places the Y axis on the left gutter.
-	AxisLeft
+	AxisLeft = model.AxisLeft
 	// AxisOverlay shares the pane with an independent vertical fraction and no gutter.
-	AxisOverlay
+	AxisOverlay = model.AxisOverlay
 )
 
 // AlignMode selects how a comparison symbol maps timestamps onto the primary timeline.
-type AlignMode uint8
+type AlignMode = model.AlignMode
 
 const (
 	// AlignExact draws only exact timestamp matches; gaps produce NaN breaks.
-	AlignExact AlignMode = iota
+	AlignExact = model.AlignExact
 	// AlignFloor selects the latest secondary bar with timestamp <= primary timestamp.
-	AlignFloor
+	AlignFloor = model.AlignFloor
 )
 
 // SeriesKind identifies the visual representation of a series.
@@ -603,6 +604,16 @@ func (m *Model) HasPaneAxis(pane PaneID, axis AxisID) bool {
 		axis = DefaultAxis
 	}
 	return m.axisIdx(pIdx, axis) >= 0
+}
+
+// HasCompareSeries reports whether id is registered as a comparison store series.
+func (m *Model) HasCompareSeries(id SeriesID) bool {
+	for _, s := range m.series {
+		if s.ID == id && s.Source.Kind == SourceCompareStore {
+			return true
+		}
+	}
+	return false
 }
 
 // Panes returns a defensive copy of all configured panes.

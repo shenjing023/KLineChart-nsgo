@@ -5,6 +5,8 @@ import (
 	"errors"
 	"math"
 	"slices"
+
+	"github.com/shenjing023/KLineChart-nsgo/model"
 )
 
 const (
@@ -39,14 +41,7 @@ var (
 )
 
 // Bar is one OHLCV bar anchored by its open Unix millisecond timestamp.
-type Bar struct {
-	Timestamp int64
-	Open      float64
-	High      float64
-	Low       float64
-	Close     float64
-	Volume    float64
-}
+type Bar = model.Bar
 
 // Finite reports whether v is neither NaN nor infinite.
 func Finite(v float64) bool {

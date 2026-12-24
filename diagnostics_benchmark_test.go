@@ -61,12 +61,13 @@ func BenchmarkDiagnosticPanoramic100K(b *testing.B) {
 		}
 		snap := c.frame.Snapshot()
 		px := gfx.NewPixelAlign(1.5, 0)
-		req := c.makeFrameRequest(*snap.Layout, snap.Scales.Scales, px, nil, false)
+		scope := render.ScopeBasePlot | render.ScopeMarkers | render.ScopeLastPrice | render.ScopeLegends
+		req := c.makeFrameRequest(scope, *snap.Layout, snap.Scales.Scales, px, nil, false)
 		var tape gfx.Tape
-		c.pipeline.Execute(&tape, render.ScopeBasePlot|render.ScopeMarkers|render.ScopeLastPrice|render.ScopeLegends, &req)
+		c.pipeline.Execute(&tape, scope, &req)
 		d := core.NewDrawing(nil)
 		np := render.NewNSGoPainter(d)
-		c.pipeline.Execute(np, render.ScopeBasePlot|render.ScopeMarkers|render.ScopeLastPrice|render.ScopeLegends, &req)
+		c.pipeline.Execute(np, scope, &req)
 		ops := len(d.Ops)
 		batches := tape.Len()
 
@@ -75,7 +76,7 @@ func BenchmarkDiagnosticPanoramic100K(b *testing.B) {
 		for b.Loop() {
 			d.Reset()
 			np.Reset(d)
-			c.pipeline.Execute(np, render.ScopeBasePlot|render.ScopeMarkers|render.ScopeLastPrice|render.ScopeLegends, &req)
+			c.pipeline.Execute(np, scope, &req)
 		}
 		b.ReportMetric(float64(batches), "tape_batches/op")
 		b.ReportMetric(float64(ops), "drawing_ops/op")
@@ -93,20 +94,33 @@ func BenchmarkDiagnosticHeavyDAG100K(b *testing.B) {
 	}
 	specs := []func() (ComputeNodeSpec, error){
 		func() (ComputeNodeSpec, error) {
-			return ComputeMA("ma", ComputeInput{Kind: ComputeInputClose}, 5, 10, 20, 60)
+			sp, err := NewMA(5, 10, 20, 60)
+			return sp.WithID("ma"), err
 		},
 		func() (ComputeNodeSpec, error) {
-			return ComputeBOLL("boll", ComputeInput{Kind: ComputeInputClose}, 20, 2)
+			sp, err := NewBOLL(20, 2)
+			return sp.WithID("boll"), err
 		},
 		func() (ComputeNodeSpec, error) {
-			return ComputeMACD("macd", ComputeInput{Kind: ComputeInputClose}, 12, 26, 9)
+			sp, err := NewMACD(12, 26, 9)
+			return sp.WithID("macd"), err
 		},
 		func() (ComputeNodeSpec, error) {
-			return ComputeRSIWilder("rsi", ComputeInput{Kind: ComputeInputClose}, 6, 12, 24)
+			sp, err := NewRSIWilder(6, 12, 24)
+			return sp.WithID("rsi"), err
 		},
-		func() (ComputeNodeSpec, error) { return ComputeKDJ("kdj", 9, 3, 3) },
-		func() (ComputeNodeSpec, error) { return ComputeATR("atr", 14) },
-		func() (ComputeNodeSpec, error) { return ComputeDMI("dmi", 14, 6) },
+		func() (ComputeNodeSpec, error) {
+			sp, err := NewKDJ(9, 3, 3)
+			return sp.WithID("kdj"), err
+		},
+		func() (ComputeNodeSpec, error) {
+			sp, err := NewATR(14)
+			return sp.WithID("atr"), err
+		},
+		func() (ComputeNodeSpec, error) {
+			sp, err := NewDMI(14, 6)
+			return sp.WithID("dmi"), err
+		},
 	}
 	for _, fn := range specs {
 		sp, err := fn()
@@ -117,7 +131,7 @@ func BenchmarkDiagnosticHeavyDAG100K(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
-	if err := eng.AddNode(ComputeVWAP("vwap")); err != nil {
+	if err := eng.AddNode(NewVWAP().WithID("vwap")); err != nil {
 		b.Fatal(err)
 	}
 
@@ -168,7 +182,7 @@ func BenchmarkDiagnosticOverlays512(b *testing.B) {
 		app.Post(func() {
 			snap := c.frame.Snapshot()
 			px := gfx.NewPixelAlign(1, 0)
-			req := c.makeFrameRequest(*snap.Layout, snap.Scales.Scales, px, nil, false)
+			req := c.makeFrameRequest(render.ScopeDrawings, *snap.Layout, snap.Scales.Scales, px, nil, false)
 			d := core.NewDrawing(nil)
 			np := render.NewNSGoPainter(d)
 			b.ReportAllocs()

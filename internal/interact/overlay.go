@@ -14,6 +14,7 @@ import (
 	"github.com/shenjing023/KLineChart-nsgo/internal/data"
 	"github.com/shenjing023/KLineChart-nsgo/internal/gfx"
 	"github.com/shenjing023/KLineChart-nsgo/internal/scene"
+	"github.com/shenjing023/KLineChart-nsgo/model"
 )
 
 const (
@@ -37,15 +38,15 @@ var (
 )
 
 // MagnetMode controls OHLC magnetic snapping while placing or dragging anchors.
-type MagnetMode uint8
+type MagnetMode = model.MagnetMode
 
 const (
 	// MagnetOff disables OHLC snapping.
-	MagnetOff MagnetMode = iota
+	MagnetOff = model.MagnetOff
 	// MagnetWeak snaps when the pointer is within threshold distance of an OHLC price.
-	MagnetWeak
+	MagnetWeak = model.MagnetWeak
 	// MagnetStrong always snaps to the nearest OHLC price on the hovered bar.
-	MagnetStrong
+	MagnetStrong = model.MagnetStrong
 )
 
 // OverlayStyle overrides default colors and stroke parameters for an overlay.

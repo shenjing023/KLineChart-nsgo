@@ -18,35 +18,9 @@ const (
 	defaultVWAPNodeID compute.NodeID = "__builtin_default_vwap"
 )
 
-type hoverMemoKey struct {
-	kind      interact.HitKind
-	overlayID string
-	handle    int
-	pane      scene.PaneID
-	axis      scene.AxisID
-}
-
-type overlayUIMemoKey struct {
-	boxActive  bool
-	boxStartX  float64
-	boxCurX    float64
-	divY       float64
-	magSnapped bool
-	magX       float64
-	magY       float64
-}
-
-type indicatorRegistration struct {
-	spec ComputeNodeSpec
-}
-
 type indicatorAttachment struct {
-	id      string
-	nodeID  compute.NodeID
-	pane    scene.PaneID
-	axis    scene.AxisID
-	series  []scene.SeriesID
-	outputs int
+	nodeID compute.NodeID
+	series []scene.SeriesID
 }
 
 // Chart is the thin NSGo facade coordinating data, compute DAG, multi-axis scene,
@@ -80,8 +54,7 @@ type Chart struct {
 	seriesStyles        map[scene.SeriesID]render.SeriesStyle
 	volumeStyleFn       render.VolumeStyleFunc
 	markers             []render.MarkerItem
-	compareStores       map[SeriesID]*data.Store
-	indicatorRegistry   map[string]indicatorRegistration
+	indicatorRegistry   map[string]ComputeNodeSpec
 	indicators          map[string]*indicatorAttachment
 
 	// Live transient state.
@@ -89,35 +62,32 @@ type Chart struct {
 	pinchLastScale float64
 	panSlab        *render.PanSlab
 	cursor         render.CursorSnapshot
-	lastLegendBar  int
-	measureVer     uint64
 	series         Series
 	generation     uint64
 	history        historyState
 	sync           syncMemberState
 
-	// 6 canvas revision signals + 2 low-frequency metadata signals + internal pan strip signals.
+	// Direct per-layer canvas revision signals + low-frequency metadata signals + internal pan strip signals.
 	baseRev         *core.Signal[uint64]
 	tailRev         *core.Signal[uint64]
+	lastPriceRev    *core.Signal[uint64]
 	chromeRev       *core.Signal[uint64]
 	overlayRev      *core.Signal[uint64]
-	interactRev     *core.Signal[uint64]
+	measureRev      *core.Signal[uint64]
+	interactUIRev   *core.Signal[uint64]
 	cursorRev       *core.Signal[uint64]
 	panSlabRev      *core.Signal[uint64]
 	panTransformRev *core.Signal[uint64]
 	toolRev         *core.Signal[uint64]
 	overlayMetaRev  *core.Signal[uint64]
 
-	// Comparable downstream Memos isolating hover / measure / transient UI & Dynamic mount gates.
-	hoverMemo       *core.Memo[hoverMemoKey]
-	measureMemo     *core.Memo[uint64]
-	measureMounted  *core.Memo[bool]
-	drawingsMounted *core.Memo[bool]
-	overlayUIMemo   *core.Memo[overlayUIMemoKey]
-	interactMounted *core.Memo[bool]
-	lastPriceMount  *core.Signal[bool]
-	legendsMount    *core.Signal[bool]
-	fixedTipMount   *core.Signal[bool]
+	// Centralized on-demand Dynamic mount signals synchronized at the end of Chart.commit.
+	lastPriceMount *core.Signal[bool]
+	legendsMount   *core.Signal[bool]
+	fixedTipMount  *core.Signal[bool]
+	drawingsMount  *core.Signal[bool]
+	measureMount   *core.Signal[bool]
+	interactMount  *core.Signal[bool]
 }
 
 // New creates a Chart bound to the supplied NSGo scope.
@@ -152,19 +122,19 @@ func New(cx *core.Scope, options Options) *Chart {
 		wheelSensitivity:  1.0,
 		priceStyle:        PriceCandles,
 		tooltipMode:       TooltipFloating,
-		lastLegendBar:     -1,
 		compute:           compute.NewEngine(options.Timezone),
 		scene:             scene.DefaultStockPreset(precision),
 		interact:          interact.NewController(nil, nil),
 		seriesStyles:      make(map[scene.SeriesID]render.SeriesStyle),
-		compareStores:     make(map[SeriesID]*data.Store),
-		indicatorRegistry: make(map[string]indicatorRegistration),
+		indicatorRegistry: make(map[string]ComputeNodeSpec),
 		indicators:        make(map[string]*indicatorAttachment),
 		baseRev:           core.NewSignal(cx, uint64(0)),
 		tailRev:           core.NewSignal(cx, uint64(0)),
+		lastPriceRev:      core.NewSignal(cx, uint64(0)),
 		chromeRev:         core.NewSignal(cx, uint64(0)),
 		overlayRev:        core.NewSignal(cx, uint64(0)),
-		interactRev:       core.NewSignal(cx, uint64(0)),
+		measureRev:        core.NewSignal(cx, uint64(0)),
+		interactUIRev:     core.NewSignal(cx, uint64(0)),
 		cursorRev:         core.NewSignal(cx, uint64(0)),
 		panSlabRev:        core.NewSignal(cx, uint64(0)),
 		panTransformRev:   core.NewSignal(cx, uint64(0)),
@@ -173,50 +143,13 @@ func New(cx *core.Scope, options Options) *Chart {
 		lastPriceMount:    core.NewSignal(cx, false),
 		legendsMount:      core.NewSignal(cx, false),
 		fixedTipMount:     core.NewSignal(cx, false),
+		drawingsMount:     core.NewSignal(cx, false),
+		measureMount:      core.NewSignal(cx, false),
+		interactMount:     core.NewSignal(cx, false),
 	}
 	c.vp.Reset(0)
 	c.registerBuiltinIndicators()
 	c.attachDefaultAverages()
-
-	c.hoverMemo = core.NewMemo(cx, func() hoverMemoKey {
-		c.interactRev.Get()
-		h := c.interact.Hover()
-		return hoverMemoKey{kind: h.Kind, overlayID: h.OverlayID, handle: h.Handle, pane: h.Pane, axis: h.Axis}
-	})
-	c.measureMemo = core.NewMemo(cx, func() uint64 {
-		c.interactRev.Get()
-		return c.measureVer
-	})
-	c.measureMounted = core.NewMemo(cx, func() bool {
-		c.measureMemo.Get()
-		return c.interact.Measure().Visible
-	})
-	c.drawingsMounted = core.NewMemo(cx, func() bool {
-		c.overlayRev.Get()
-		_, hasDraft := c.interact.Draft()
-		return c.interact.Store().Len() > 0 || len(c.markers) > 0 || hasDraft
-	})
-	c.overlayUIMemo = core.NewMemo(cx, func() overlayUIMemoKey {
-		c.interactRev.Get()
-		bz := c.interact.BoxZoom()
-		key := overlayUIMemoKey{
-			boxActive: bz.Active,
-			boxStartX: bz.StartX,
-			boxCurX:   bz.CurX,
-			divY:      c.interact.DividerGuideY(),
-		}
-		if mag := c.interact.MagnetSnap(); mag != nil && mag.Snapped {
-			key.magSnapped = true
-			key.magX = mag.Screen.X
-			key.magY = mag.Screen.Y
-		}
-		return key
-	})
-	c.interactMounted = core.NewMemo(cx, func() bool {
-		ui := c.overlayUIMemo.Get()
-		hv := c.hoverMemo.Get()
-		return ui.boxActive || ui.divY > 0 || ui.magSnapped || hv.kind != interact.HitNone
-	})
 
 	// Watch window/app lifecycle so Alt+Tab clears modifiers and rolls back drags even when unfocused.
 	if c.env != nil {
@@ -266,33 +199,42 @@ func (c *Chart) hasPaneAxis(pane scene.PaneID, axis scene.AxisID) bool {
 	return c.scene.HasPaneAxis(pane, axis)
 }
 
-// commit applies mask to FrameState and fans out revisions across the 6 canvas signals
-// inside a single NSGo Batch, enforcing the 5 DirtyTail synchronized readout paths.
+func legendBarFor(cur *render.CursorSnapshot, barCount int) int {
+	if cur != nil && cur.Shown && cur.Index >= 0 && cur.Index < barCount {
+		return cur.Index
+	}
+	return barCount - 1
+}
+
+// commit applies mask to FrameState and fans out revisions directly to per-layer canvas
+// signals inside a single NSGo Batch, enforcing the 5 DirtyTail synchronized readout paths.
 func (c *Chart) commit(mask gfx.DirtyMask) {
 	if mask == 0 {
 		return
 	}
+	prevCursor := c.frame.Snapshot().Cursor
 	c.frame.Commit(mask, c.commitInput())
 	c.scope.Batch(func() {
-		// 1. Base plot (never touched by DirtyCursor, DirtyHover, DirtyMeasure, DirtyDrawings, or same-range DirtyTail).
+		// 1. Base plot (never touched by DirtyCursor, DirtyHover, DirtyMeasure, DirtyDrawings, DirtyLastPrice, or same-range DirtyTail).
 		if mask.Has(gfx.DirtyData | gfx.DirtyViewport | gfx.DirtyScale | gfx.DirtyLayout | gfx.DirtyTheme) {
 			bump(c.baseRev)
 		}
 
-		// 2. Narrow tail + LastPrice.
+		// 2. Narrow tail canvas (never touched by DirtyLastPrice toggle alone).
 		if mask.Has(gfx.DirtyTail | gfx.DirtyScale | gfx.DirtyLayout | gfx.DirtyTheme) {
 			bump(c.tailRev)
+		}
+
+		// 2b. Last price line & badge.
+		if mask.Has(gfx.DirtyTail | gfx.DirtyLastPrice | gfx.DirtyScale | gfx.DirtyLayout | gfx.DirtyTheme) {
+			bump(c.lastPriceRev)
 		}
 
 		// 3. Chrome (legends & fixed OHLCV bar; skip same-bar cursor moves when legend bar is unchanged).
 		chromeDirty := mask.Has(gfx.DirtyScale | gfx.DirtyLayout | gfx.DirtyTheme)
 		if mask.Has(gfx.DirtyCursor) && (c.showLegends || c.tooltipMode == TooltipFixed) {
-			legendBar := c.store.Len() - 1
-			if c.cursor.Shown && c.cursor.Index >= 0 && c.cursor.Index < c.store.Len() {
-				legendBar = c.cursor.Index
-			}
-			if legendBar != c.lastLegendBar {
-				c.lastLegendBar = legendBar
+			n := c.store.Len()
+			if prevCursor == nil || legendBarFor(prevCursor, n) != legendBarFor(&c.cursor, n) {
 				chromeDirty = true
 			}
 		}
@@ -300,11 +242,9 @@ func (c *Chart) commit(mask gfx.DirtyMask) {
 		// 4. Overlays + markers.
 		overlayDirty := mask.Has(gfx.DirtyDrawings | gfx.DirtyMarkers | gfx.DirtyViewport | gfx.DirtyScale | gfx.DirtyLayout | gfx.DirtyTheme)
 
-		// 5. Interaction (hover, measure, box zoom, divider guide, magnet).
-		interactDirty := mask.Has(gfx.DirtyHover | gfx.DirtyMeasure | gfx.DirtyOverlayUI | gfx.DirtyViewport | gfx.DirtyScale | gfx.DirtyLayout | gfx.DirtyTheme)
-		if mask.Has(gfx.DirtyMeasure | gfx.DirtyViewport | gfx.DirtyScale | gfx.DirtyLayout | gfx.DirtyTheme) {
-			c.measureVer++
-		}
+		// 5. Measure ruler and transient interaction UI (independent revision signals).
+		measureDirty := mask.Has(gfx.DirtyMeasure | gfx.DirtyViewport | gfx.DirtyScale | gfx.DirtyLayout | gfx.DirtyTheme)
+		interactUIDirty := mask.Has(gfx.DirtyHover | gfx.DirtyOverlayUI | gfx.DirtyViewport | gfx.DirtyScale | gfx.DirtyLayout | gfx.DirtyTheme)
 
 		// 6. Crosshair, floating tooltip, cursor badges.
 		cursorDirty := mask.Has(gfx.DirtyCursor | gfx.DirtyScale | gfx.DirtyLayout | gfx.DirtyTheme | gfx.DirtyViewport)
@@ -325,8 +265,7 @@ func (c *Chart) commit(mask gfx.DirtyMask) {
 				i1, _, ok1 := scene.ResolveAnchor(&c.store, m.Start)
 				i2, _, ok2 := scene.ResolveAnchor(&c.store, m.End)
 				if ok1 && ok2 && max(i1, i2) >= lastIdx {
-					c.measureVer++
-					interactDirty = true
+					measureDirty = true
 				}
 			}
 			// (c) Visible marker attached to the latest bar.
@@ -343,22 +282,33 @@ func (c *Chart) commit(mask gfx.DirtyMask) {
 		}
 
 		if chromeDirty {
-			legendBar := c.store.Len() - 1
-			if c.cursor.Shown && c.cursor.Index >= 0 && c.cursor.Index < c.store.Len() {
-				legendBar = c.cursor.Index
-			}
-			c.lastLegendBar = legendBar
 			bump(c.chromeRev)
 		}
 		if overlayDirty {
 			bump(c.overlayRev)
 		}
-		if interactDirty {
-			bump(c.interactRev)
+		if measureDirty {
+			bump(c.measureRev)
+		}
+		if interactUIDirty {
+			bump(c.interactUIRev)
 		}
 		if cursorDirty {
 			bump(c.cursorRev)
 		}
+
+		// Centralize all on-demand Dynamic mount gates in one place so they never drift.
+		c.lastPriceMount.Set(c.showLastPrice)
+		c.legendsMount.Set(c.showLegends)
+		c.fixedTipMount.Set(c.tooltipMode == TooltipFixed)
+		_, hasDraft := c.interact.Draft()
+		c.drawingsMount.Set(c.interact.Store().Len() > 0 || len(c.markers) > 0 || hasDraft)
+		c.measureMount.Set(c.interact.Measure().Visible)
+		bz := c.interact.BoxZoom()
+		mag := c.interact.MagnetSnap()
+		hv := c.interact.Hover()
+		hoverOv := hv.Kind == interact.HitOverlayBody || hv.Kind == interact.HitOverlayHandle
+		c.interactMount.Set(bz.Active || c.interact.DividerGuideY() > 0 || (mag != nil && mag.Snapped) || hoverOv)
 	})
 }
 
@@ -420,7 +370,7 @@ func (c *Chart) invalidateAll() {
 // ValidateData checks that bars satisfy OHLCV finiteness, bounds, and strictly ascending timestamps.
 func ValidateData(bars []Bar) error {
 	var st data.Store
-	return st.Replace(toDataBars(bars))
+	return st.Replace(bars)
 }
 
 // SetData atomically replaces history, resets viewport, and follows the latest bar.
@@ -429,7 +379,7 @@ func (c *Chart) SetData(bars []Bar) error {
 }
 
 func (c *Chart) replaceData(meta Series, bars []Bar) error {
-	if err := c.store.Replace(toDataBars(bars)); err != nil {
+	if err := c.store.Replace(bars); err != nil {
 		return err
 	}
 	c.scope.Batch(func() {
@@ -469,7 +419,7 @@ func (c *Chart) PrependHistory(bars []Bar) error {
 	if hasLocalCursor {
 		cursorTS = c.store.Timestamp(c.cursor.Index)
 	}
-	if err := c.store.Prepend(toDataBars(bars)); err != nil {
+	if err := c.store.Prepend(bars); err != nil {
 		return err
 	}
 	c.scope.Batch(func() {
@@ -503,7 +453,7 @@ func (c *Chart) UpdateBar(b Bar) error {
 	var canTailPatch bool
 	if c.panSlab == nil && !c.vp.FitAll() && nBefore > 0 && beforeSnap.Layout != nil && beforeSnap.Scales != nil {
 		vis := beforeSnap.Layout.Time.Visible()
-		if vis.To == nBefore && b.Timestamp == c.store.Timestamp(nBefore-1) && b != fromDataBar(c.store.Bar(nBefore-1)) {
+		if vis.To == nBefore && b.Timestamp == c.store.Timestamp(nBefore-1) && b != c.store.Bar(nBefore-1) {
 			if render.ComputeTailRegion(*beforeSnap.Layout, nBefore).Valid {
 				canTailPatch = true
 				beforeScales = beforeSnap.Scales
@@ -511,7 +461,7 @@ func (c *Chart) UpdateBar(b Bar) error {
 		}
 	}
 
-	appended, changed, err := c.store.Update(toDataBar(b))
+	appended, changed, err := c.store.Update(b)
 	if err != nil || !changed {
 		return err
 	}
@@ -559,10 +509,6 @@ func (c *Chart) UpdateBar(b Bar) error {
 	return nil
 }
 
-func fromDataBar(b data.Bar) Bar {
-	return Bar{Timestamp: b.Timestamp, Open: b.Open, High: b.High, Low: b.Low, Close: b.Close, Volume: b.Volume}
-}
-
 // Len returns the number of loaded primary bars.
 func (c *Chart) Len() int { return c.store.Len() }
 
@@ -590,7 +536,7 @@ func (c *Chart) SetFitAll(enabled bool) {
 	if c.vp.SetFitAll(enabled) {
 		c.clearPanSlab()
 		c.commit(gfx.DirtyViewport | gfx.DirtyScale)
-		c.broadcastTimeRange(true)
+		c.broadcastTimeRange()
 	}
 }
 
@@ -599,7 +545,7 @@ func (c *Chart) PanBars(delta int) {
 	if c.vp.Pan(float64(delta)) {
 		c.clearPanSlab()
 		c.commit(gfx.DirtyViewport | gfx.DirtyScale)
-		c.broadcastTimeRange(true)
+		c.broadcastTimeRange()
 		c.maybeRequestHistory()
 	}
 }
@@ -618,7 +564,7 @@ func (c *Chart) ZoomAt(bars int, anchor float64) {
 	if c.vp.Zoom(space, x) {
 		c.clearPanSlab()
 		c.commit(gfx.DirtyViewport | gfx.DirtyScale)
-		c.broadcastTimeRange(true)
+		c.broadcastTimeRange()
 	}
 }
 
@@ -627,7 +573,7 @@ func (c *Chart) ScrollToLatest() {
 	if c.vp.Latest() {
 		c.clearPanSlab()
 		c.commit(gfx.DirtyViewport | gfx.DirtyScale)
-		c.broadcastTimeRange(true)
+		c.broadcastTimeRange()
 	}
 }
 
@@ -642,7 +588,7 @@ func (c *Chart) SetRightOffsetBars(bars float64) {
 	if c.vp.SetRightOffset(bars) {
 		c.clearPanSlab()
 		c.commit(gfx.DirtyViewport | gfx.DirtyScale)
-		c.broadcastTimeRange(true)
+		c.broadcastTimeRange()
 	}
 }
 
@@ -737,7 +683,6 @@ func (c *Chart) SetTooltipMode(mode TooltipMode) error {
 		return nil
 	}
 	c.tooltipMode = mode
-	c.fixedTipMount.Set(mode == TooltipFixed)
 	c.commit(gfx.DirtyTheme | gfx.DirtyCursor)
 	return nil
 }
@@ -751,8 +696,7 @@ func (c *Chart) SetLastPriceLineVisible(visible bool) {
 		return
 	}
 	c.showLastPrice = visible
-	c.lastPriceMount.Set(visible)
-	c.commit(gfx.DirtyTail)
+	c.commit(gfx.DirtyLastPrice)
 }
 
 // PaneLegendsVisible reports whether dynamic pane legends are enabled.
@@ -764,7 +708,6 @@ func (c *Chart) SetPaneLegendsVisible(visible bool) {
 		return
 	}
 	c.showLegends = visible
-	c.legendsMount.Set(visible)
 	c.commit(gfx.DirtyTheme)
 }
 
@@ -786,7 +729,7 @@ func (c *Chart) SetVolumeStyle(fn VolumeStyleFunc) {
 		c.volumeStyleFn = nil
 	} else {
 		c.volumeStyleFn = func(b data.Bar, idx int) (gfx.Color, bool, bool) {
-			st := fn(fromDataBar(b), idx)
+			st := fn(b, idx)
 			return gfx.Color(st.Color), st.Hollow, st.Custom
 		}
 	}
@@ -807,11 +750,11 @@ func (c *Chart) SetMarkers(items []BarMarker) {
 	}
 	out := make([]render.MarkerItem, len(items))
 	for i, m := range items {
-		pane := scene.PaneID(m.Pane)
+		pane := m.Pane
 		if pane == "" {
 			pane = scene.PricePane
 		}
-		axis := scene.AxisID(m.Axis)
+		axis := m.Axis
 		if axis == "" {
 			axis = scene.DefaultAxis
 		}
@@ -820,7 +763,7 @@ func (c *Chart) SetMarkers(items []BarMarker) {
 			Axis:      axis,
 			Timestamp: m.Timestamp,
 			Above:     m.Position == MarkerAboveBar,
-			Glyph:     gfx.MarkerGlyph(m.Shape),
+			Glyph:     m.Shape,
 			Color:     gfx.Color(m.Color),
 			Text:      m.Text,
 		}
@@ -872,7 +815,7 @@ func (c *Chart) pointerPan(delta float64) {
 			}
 			nextScale, hasNext := slab.Scales[priceKey]
 			if c.showLastPrice && hasNext && (!hadPrev || prevScale.Low != nextScale.Low || prevScale.High != nextScale.High || prevScale.Mode != nextScale.Mode) {
-				bump(c.tailRev)
+				bump(c.lastPriceRev)
 			}
 			bump(c.baseRev)
 			bump(c.panSlabRev)
@@ -886,7 +829,7 @@ func (c *Chart) finishPan() {
 	if c.clearPanSlab() {
 		c.commit(gfx.DirtyViewport | gfx.DirtyScale)
 	}
-	c.broadcastTimeRange(true)
+	c.broadcastTimeRange()
 }
 
 func (c *Chart) handleBlur() {

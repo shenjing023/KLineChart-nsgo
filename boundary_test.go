@@ -15,6 +15,7 @@ import (
 const (
 	moduleImportPrefix   = "github.com/shenjing023/KLineChart-nsgo/"
 	internalImportPrefix = moduleImportPrefix + "internal/"
+	modelImportPath      = moduleImportPrefix + "model"
 )
 
 type internalBoundaryRule struct {
@@ -76,6 +77,35 @@ func importAllowedExternal(importPath string, allowed map[string]bool) bool {
 }
 
 func TestArchitectureBoundaries(t *testing.T) {
+	t.Run("ModelLeafPackageStdlibOnly", func(t *testing.T) {
+		fset := token.NewFileSet()
+		err := filepath.WalkDir("model", func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			f, err := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+			if err != nil {
+				return err
+			}
+			for _, imp := range f.Imports {
+				importPath, err := strconv.Unquote(imp.Path.Value)
+				if err != nil {
+					return err
+				}
+				if strings.Contains(importPath, ".") {
+					t.Errorf("%s imports non-stdlib package %q; model must remain zero-dependency", filepath.ToSlash(path), importPath)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk model: %v", err)
+		}
+	})
+
 	t.Run("InternalPackageDependencyMatrix", func(t *testing.T) {
 		entries, err := os.ReadDir("internal")
 		if err != nil {
@@ -119,6 +149,9 @@ func TestArchitectureBoundaries(t *testing.T) {
 						if !rule.allowedInternal[rel] {
 							t.Errorf("%s imports disallowed internal package %q", filepath.ToSlash(path), importPath)
 						}
+						continue
+					}
+					if importPath == modelImportPath {
 						continue
 					}
 					if strings.HasPrefix(importPath, moduleImportPrefix) || importPath == strings.TrimSuffix(moduleImportPrefix, "/") {

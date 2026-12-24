@@ -9,31 +9,16 @@ import (
 	"github.com/shenjing023/KLineChart-nsgo/internal/data"
 )
 
-// ComputeInputKind selects a scalar input stream for a compute DAG node.
-type ComputeInputKind uint8
-
-const (
-	// ComputeInputClose reads Bar.Close.
-	ComputeInputClose ComputeInputKind = iota
-	// ComputeInputOpen reads Bar.Open.
-	ComputeInputOpen
-	// ComputeInputHigh reads Bar.High.
-	ComputeInputHigh
-	// ComputeInputLow reads Bar.Low.
-	ComputeInputLow
-	// ComputeInputVolume reads Bar.Volume.
-	ComputeInputVolume
-	// ComputeInputTypicalPrice reads (High + Low + Close) / 3.
-	ComputeInputTypicalPrice
-	// ComputeInputNodeOutput reads an upstream compute node's output column.
-	ComputeInputNodeOutput
-)
-
 // ComputeInput references either a primary OHLCV field or an upstream node output.
 type ComputeInput struct {
 	Kind   ComputeInputKind
 	Node   string
 	Output int
+}
+
+// NodeOutput returns a ComputeInput referencing output column col of upstream nodeID.
+func NodeOutput(nodeID string, output int) ComputeInput {
+	return ComputeInput{Kind: ComputeInputNodeOutput, Node: nodeID, Output: output}
 }
 
 // ComputePlotSpec describes one output column of a compute DAG node.
@@ -83,6 +68,41 @@ type ComputeNodeSpec struct {
 
 	// internalSpec carries built-in fast-path kernels without exposing internal types.
 	internalSpec *compute.NodeSpec
+	fixedInputs  bool
+	invalidInput bool
+}
+
+// WithID returns a copy of s with node ID set to id (for ComputeEngine chaining).
+func (s ComputeNodeSpec) WithID(id string) ComputeNodeSpec {
+	s.ID = id
+	if s.internalSpec != nil {
+		cp := *s.internalSpec
+		cp.ID = compute.NodeID(id)
+		s.internalSpec = &cp
+	}
+	return s
+}
+
+// WithInput returns a copy of s with its single scalar input rebound to in.
+// Applying WithInput to multi-column or fixed-input specs (KDJ, SAR, OBV, CCI, WR,
+// ATR, DMI, VWAP, VOL-MA) marks the spec invalid so AddNode/RegisterIndicator rejects it.
+func (s ComputeNodeSpec) WithInput(in ComputeInput) ComputeNodeSpec {
+	if s.fixedInputs || len(s.Inputs) != 1 {
+		s.invalidInput = true
+		return s
+	}
+	s.Inputs = []ComputeInput{in}
+	if s.internalSpec != nil {
+		cp := *s.internalSpec
+		cp.Inputs = []compute.InputRef{toInternalInput(in)}
+		s.internalSpec = &cp
+	}
+	return s
+}
+
+// Output returns a ComputeInput referencing output column col of s (using s.ID).
+func (s ComputeNodeSpec) Output(col int) ComputeInput {
+	return NodeOutput(s.ID, col)
 }
 
 // ComputeEngine exposes the synchronous compute DAG and chunked OHLCV store
@@ -94,9 +114,7 @@ type ComputeEngine struct {
 
 // NewComputeEngine creates a ComputeEngine using timezone tz (defaults to UTC).
 func NewComputeEngine(tz *time.Location) *ComputeEngine {
-	return &ComputeEngine{
-		engine: compute.NewEngine(tz),
-	}
+	return &ComputeEngine{engine: compute.NewEngine(tz)}
 }
 
 func mapComputeError(err error) error {
@@ -119,67 +137,47 @@ func mapComputeError(err error) error {
 	}
 }
 
-func toDataBars(bars []Bar) []data.Bar {
-	out := make([]data.Bar, len(bars))
-	for i, b := range bars {
-		out[i] = data.Bar{
-			Timestamp: b.Timestamp,
-			Open:      b.Open,
-			High:      b.High,
-			Low:       b.Low,
-			Close:     b.Close,
-			Volume:    b.Volume,
-		}
-	}
-	return out
-}
-
-func toDataBar(b Bar) data.Bar {
-	return data.Bar{
-		Timestamp: b.Timestamp,
-		Open:      b.Open,
-		High:      b.High,
-		Low:       b.Low,
-		Close:     b.Close,
-		Volume:    b.Volume,
-	}
-}
-
 func toInternalInput(in ComputeInput) compute.InputRef {
 	return compute.InputRef{
-		Kind:   compute.InputKind(in.Kind),
+		Kind:   in.Kind,
 		Node:   compute.NodeID(in.Node),
 		Output: in.Output,
 	}
 }
 
-type barViewAdapter struct {
-	src *data.Store
-}
-
-func (a barViewAdapter) Len() int { return a.src.Len() }
-func (a barViewAdapter) Bar(i int) Bar {
-	b := a.src.Bar(i)
-	return Bar{
-		Timestamp: b.Timestamp,
-		Open:      b.Open,
-		High:      b.High,
-		Low:       b.Low,
-		Close:     b.Close,
-		Volume:    b.Volume,
+func fromInternalPlotKind(k compute.PlotKind) PlotKind {
+	switch k {
+	case compute.PlotHistogram:
+		return PlotHistogram
+	case compute.PlotDot:
+		return PlotDot
+	default:
+		return PlotLine
 	}
 }
 
-type seriesViewAdapter struct {
-	view compute.SeriesView
+func toInternalPlotKind(k PlotKind) compute.PlotKind {
+	switch k {
+	case PlotHistogram:
+		return compute.PlotHistogram
+	case PlotDot:
+		return compute.PlotDot
+	default:
+		return compute.PlotLine
+	}
 }
+
+type barViewAdapter struct{ src *data.Store }
+
+func (a barViewAdapter) Len() int      { return a.src.Len() }
+func (a barViewAdapter) Bar(i int) Bar { return a.src.Bar(i) }
+
+type seriesViewAdapter struct{ view compute.SeriesView }
 
 func (a seriesViewAdapter) Len() int         { return a.view.Len() }
 func (a seriesViewAdapter) At(i int) float64 { return a.view.At(i) }
 
-type customKernelAdapter struct {
-	kernel ComputeKernel
-}
+type customKernelAdapter struct{ kernel ComputeKernel }
 
 func (a *customKernelAdapter) ComputeRange(ctx compute.Context, src *data.Store, inputs []compute.SeriesView, out *compute.OutputStore, from, to int, fullReset bool) {
 	views := make([]ComputeSeriesView, len(inputs))
@@ -197,20 +195,10 @@ func (a *customKernelAdapter) UpdateTail(ctx compute.Context, src *data.Store, i
 	a.kernel.UpdateTail(ctx.Timezone, barViewAdapter{src: src}, views, out, appended)
 }
 
-func toInternalPlotKind(k PlotKind) compute.PlotKind {
-	switch k {
-	case PlotHistogram:
-		return compute.PlotHistogram
-	case PlotDot:
-		return compute.PlotDot
-	case PlotLine:
-		return compute.PlotLine
-	default:
-		return compute.PlotLine
-	}
-}
-
 func toInternalNodeSpec(spec ComputeNodeSpec) (compute.NodeSpec, error) {
+	if spec.invalidInput {
+		return compute.NodeSpec{}, compute.ErrInvalidSpec
+	}
 	if spec.internalSpec != nil {
 		s := *spec.internalSpec
 		if spec.ID != "" {
@@ -261,7 +249,7 @@ func (e *ComputeEngine) Len() int { return e.store.Len() }
 
 // ReplaceBars atomically replaces all bars and recomputes active DAG nodes.
 func (e *ComputeEngine) ReplaceBars(bars []Bar) error {
-	if err := e.store.Replace(toDataBars(bars)); err != nil {
+	if err := e.store.Replace(bars); err != nil {
 		return mapComputeError(err)
 	}
 	e.engine.Reset(&e.store)
@@ -270,7 +258,7 @@ func (e *ComputeEngine) ReplaceBars(bars []Bar) error {
 
 // PrependBars atomically prepends an older history page and propagates updates through the DAG.
 func (e *ComputeEngine) PrependBars(page []Bar) error {
-	if err := e.store.Prepend(toDataBars(page)); err != nil {
+	if err := e.store.Prepend(page); err != nil {
 		return mapComputeError(err)
 	}
 	e.engine.Prepend(&e.store, len(page))
@@ -279,7 +267,7 @@ func (e *ComputeEngine) PrependBars(page []Bar) error {
 
 // UpdateBar replaces the latest bar or appends a newer bar and updates active DAG nodes.
 func (e *ComputeEngine) UpdateBar(b Bar) (appended, changed bool, err error) {
-	appended, changed, err = e.store.Update(toDataBar(b))
+	appended, changed, err = e.store.Update(b)
 	if err != nil {
 		return false, false, mapComputeError(err)
 	}
@@ -341,109 +329,129 @@ func (e *ComputeEngine) ValueByTime(nodeID string, timestamp int64, output int) 
 	return e.engine.Value(compute.NodeID(nodeID), idx, output)
 }
 
-func wrapInternalSpec(s compute.NodeSpec, err error) (ComputeNodeSpec, error) {
+func wrapInternalSpec(s compute.NodeSpec, err error, fixedInputs bool) (ComputeNodeSpec, error) {
 	if err != nil {
 		return ComputeNodeSpec{}, mapComputeError(err)
+	}
+	inputs := make([]ComputeInput, len(s.Inputs))
+	for i, in := range s.Inputs {
+		inputs[i] = ComputeInput{Kind: in.Kind, Node: string(in.Node), Output: in.Output}
+	}
+	outputs := make([]ComputePlotSpec, len(s.Outputs))
+	for i, o := range s.Outputs {
+		outputs[i] = ComputePlotSpec{
+			Name:          o.Name,
+			Kind:          fromInternalPlotKind(o.Kind),
+			Color:         core.Color(o.DefaultColor),
+			NegativeColor: core.Color(o.NegativeColor),
+			LineWidth:     o.LineWidth,
+			Dashed:        o.Dashed,
+		}
 	}
 	cp := s
 	return ComputeNodeSpec{
 		ID:                 string(s.ID),
 		Label:              s.Label,
+		Inputs:             inputs,
+		Outputs:            outputs,
 		Lookback:           s.Lookback,
 		Stateful:           s.Stateful,
 		IncrementalPrepend: s.IncrementalPrepend,
 		TimezoneSensitive:  s.TimezoneSensitive,
 		internalSpec:       &cp,
+		fixedInputs:        fixedInputs,
 	}, nil
 }
 
-// ComputeMA constructs a public DAG node spec for a multi-period SMA on input.
-func ComputeMA(id string, input ComputeInput, periods ...int) (ComputeNodeSpec, error) {
-	s, err := compute.NewMA(compute.NodeID(id), toInternalInput(input), periods...)
-	return wrapInternalSpec(s, err)
+// Unified indicator factory family (usable directly in Chart.RegisterIndicator or chained
+// via WithID / WithInput / Output in ComputeEngine).
+
+// NewMA constructs a multi-period simple moving average spec (default Close input).
+func NewMA(periods ...int) (ComputeNodeSpec, error) {
+	s, err := compute.NewMA("", compute.InputRef{Kind: compute.InputClose}, periods...)
+	return wrapInternalSpec(s, err, false)
 }
 
-// ComputeEMA constructs a public DAG node spec for a multi-period EMA on input.
-func ComputeEMA(id string, input ComputeInput, periods ...int) (ComputeNodeSpec, error) {
-	s, err := compute.NewEMA(compute.NodeID(id), toInternalInput(input), periods...)
-	return wrapInternalSpec(s, err)
+// NewEMA constructs a multi-period exponential moving average spec (default Close input).
+func NewEMA(periods ...int) (ComputeNodeSpec, error) {
+	s, err := compute.NewEMA("", compute.InputRef{Kind: compute.InputClose}, periods...)
+	return wrapInternalSpec(s, err, false)
 }
 
-// ComputeMACD constructs a public DAG node spec for MACD on input.
-func ComputeMACD(id string, input ComputeInput, fast, slow, signal int) (ComputeNodeSpec, error) {
-	s, err := compute.NewMACD(compute.NodeID(id), toInternalInput(input), fast, slow, signal)
-	return wrapInternalSpec(s, err)
+// NewBOLL constructs a Bollinger Bands spec (default Close input).
+func NewBOLL(period int, mult float64) (ComputeNodeSpec, error) {
+	s, err := compute.NewBOLL("", compute.InputRef{Kind: compute.InputClose}, period, mult)
+	return wrapInternalSpec(s, err, false)
 }
 
-// ComputeBOLL constructs a public DAG node spec for Bollinger Bands on input.
-func ComputeBOLL(id string, input ComputeInput, period int, mult float64) (ComputeNodeSpec, error) {
-	s, err := compute.NewBOLL(compute.NodeID(id), toInternalInput(input), period, mult)
-	return wrapInternalSpec(s, err)
+// NewMACD constructs a parameterized MACD spec (default Close input).
+func NewMACD(fast, slow, signal int) (ComputeNodeSpec, error) {
+	s, err := compute.NewMACD("", compute.InputRef{Kind: compute.InputClose}, fast, slow, signal)
+	return wrapInternalSpec(s, err, false)
 }
 
-// ComputeRSI constructs a public DAG node spec for rolling-window RSI on input.
-func ComputeRSI(id string, input ComputeInput, periods ...int) (ComputeNodeSpec, error) {
-	s, err := compute.NewRSI(compute.NodeID(id), toInternalInput(input), periods...)
-	return wrapInternalSpec(s, err)
+// NewRSI constructs a rolling-window RSI spec (default Close input).
+func NewRSI(periods ...int) (ComputeNodeSpec, error) {
+	s, err := compute.NewRSI("", compute.InputRef{Kind: compute.InputClose}, periods...)
+	return wrapInternalSpec(s, err, false)
 }
 
-// ComputeRSIWilder constructs a public DAG node spec for Wilder-smoothed RSI on input.
-func ComputeRSIWilder(id string, input ComputeInput, periods ...int) (ComputeNodeSpec, error) {
-	s, err := compute.NewRSIWilder(compute.NodeID(id), toInternalInput(input), periods...)
-	return wrapInternalSpec(s, err)
+// NewRSIWilder constructs a Wilder-smoothed RSI spec (default Close input).
+func NewRSIWilder(periods ...int) (ComputeNodeSpec, error) {
+	s, err := compute.NewRSIWilder("", compute.InputRef{Kind: compute.InputClose}, periods...)
+	return wrapInternalSpec(s, err, false)
 }
 
-// ComputeKDJ constructs a public DAG node spec for KDJ.
-func ComputeKDJ(id string, period, kSmooth, dSmooth int) (ComputeNodeSpec, error) {
-	s, err := compute.NewKDJ(compute.NodeID(id), period, kSmooth, dSmooth)
-	return wrapInternalSpec(s, err)
+// NewKDJ constructs a parameterized KDJ stochastic spec.
+func NewKDJ(period, kSmooth, dSmooth int) (ComputeNodeSpec, error) {
+	s, err := compute.NewKDJ("", period, kSmooth, dSmooth)
+	return wrapInternalSpec(s, err, true)
 }
 
-// ComputeVOLMA constructs a public DAG node spec for volume MA.
-func ComputeVOLMA(id string, periods ...int) (ComputeNodeSpec, error) {
-	s, err := compute.NewVOLMA(compute.NodeID(id), periods...)
-	return wrapInternalSpec(s, err)
+// NewVOLMA constructs a multi-period volume moving average spec.
+func NewVOLMA(periods ...int) (ComputeNodeSpec, error) {
+	s, err := compute.NewVOLMA("", periods...)
+	return wrapInternalSpec(s, err, true)
 }
 
-// ComputeSAR constructs a public DAG node spec for Parabolic SAR.
-func ComputeSAR(id string, step, maxStep float64) (ComputeNodeSpec, error) {
-	s, err := compute.NewSAR(compute.NodeID(id), step, maxStep)
-	return wrapInternalSpec(s, err)
+// NewSAR constructs a Parabolic SAR spec.
+func NewSAR(step, maxStep float64) (ComputeNodeSpec, error) {
+	s, err := compute.NewSAR("", step, maxStep)
+	return wrapInternalSpec(s, err, true)
 }
 
-// ComputeOBV constructs a public DAG node spec for OBV.
-func ComputeOBV(id string, emaPeriod int) (ComputeNodeSpec, error) {
-	s, err := compute.NewOBV(compute.NodeID(id), emaPeriod)
-	return wrapInternalSpec(s, err)
+// NewOBV constructs an On-Balance Volume spec with optional EMA smoothing.
+func NewOBV(emaPeriod int) (ComputeNodeSpec, error) {
+	s, err := compute.NewOBV("", emaPeriod)
+	return wrapInternalSpec(s, err, true)
 }
 
-// ComputeCCI constructs a public DAG node spec for CCI.
-func ComputeCCI(id string, period int) (ComputeNodeSpec, error) {
-	s, err := compute.NewCCI(compute.NodeID(id), period)
-	return wrapInternalSpec(s, err)
+// NewCCI constructs a Commodity Channel Index spec.
+func NewCCI(period int) (ComputeNodeSpec, error) {
+	s, err := compute.NewCCI("", period)
+	return wrapInternalSpec(s, err, true)
 }
 
-// ComputeWR constructs a public DAG node spec for Williams %R.
-func ComputeWR(id string, periods ...int) (ComputeNodeSpec, error) {
-	s, err := compute.NewWR(compute.NodeID(id), periods...)
-	return wrapInternalSpec(s, err)
+// NewWR constructs a multi-period Williams %R spec.
+func NewWR(periods ...int) (ComputeNodeSpec, error) {
+	s, err := compute.NewWR("", periods...)
+	return wrapInternalSpec(s, err, true)
 }
 
-// ComputeATR constructs a public DAG node spec for ATR.
-func ComputeATR(id string, period int) (ComputeNodeSpec, error) {
-	s, err := compute.NewATR(compute.NodeID(id), period)
-	return wrapInternalSpec(s, err)
+// NewATR constructs an Average True Range spec.
+func NewATR(period int) (ComputeNodeSpec, error) {
+	s, err := compute.NewATR("", period)
+	return wrapInternalSpec(s, err, true)
 }
 
-// ComputeDMI constructs a public DAG node spec for DMI.
-func ComputeDMI(id string, period, adxPeriod int) (ComputeNodeSpec, error) {
-	s, err := compute.NewDMI(compute.NodeID(id), period, adxPeriod)
-	return wrapInternalSpec(s, err)
+// NewDMI constructs a Directional Movement Index spec.
+func NewDMI(period, adxPeriod int) (ComputeNodeSpec, error) {
+	s, err := compute.NewDMI("", period, adxPeriod)
+	return wrapInternalSpec(s, err, true)
 }
 
-// ComputeVWAP constructs a public DAG node spec for timezone-aware intraday VWAP.
-func ComputeVWAP(id string) ComputeNodeSpec {
-	s := compute.NewVWAP(compute.NodeID(id))
-	out, _ := wrapInternalSpec(s, nil)
+// NewVWAP constructs a timezone-aware intraday VWAP spec.
+func NewVWAP() ComputeNodeSpec {
+	out, _ := wrapInternalSpec(compute.NewVWAP(""), nil, true)
 	return out
 }

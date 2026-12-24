@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"math"
 	"testing"
 	"time"
@@ -29,19 +30,29 @@ func TestExternalHostComputeDAGCompositeAndCustomNode(t *testing.T) {
 	eng := klinechart.NewComputeEngine(time.UTC)
 
 	// 1. Register MA2(MA2(Close)) composite chain and verify prepend counterexample.
-	ma1, err := klinechart.ComputeMA("ma1", klinechart.ComputeInput{Kind: klinechart.ComputeInputClose}, 2)
+	ma1, err := klinechart.NewMA(2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	ma2, err := klinechart.ComputeMA("ma2", klinechart.ComputeInput{Kind: klinechart.ComputeInputNodeOutput, Node: "ma1", Output: 0}, 2)
+	ma1 = ma1.WithID("ma1")
+	ma2, err := klinechart.NewMA(2)
 	if err != nil {
 		t.Fatal(err)
 	}
+	ma2 = ma2.WithID("ma2").WithInput(ma1.Output(0))
 	if err := eng.AddNode(ma1); err != nil {
 		t.Fatal(err)
 	}
 	if err := eng.AddNode(ma2); err != nil {
 		t.Fatal(err)
+	}
+	// Verify fixed-input specs reject WithInput via AddNode.
+	kdj, err := klinechart.NewKDJ(9, 3, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := eng.AddNode(kdj.WithID("kdj_bad").WithInput(ma1.Output(0))); !errors.Is(err, klinechart.ErrIndicator) {
+		t.Fatalf("fixed-input KDJ WithInput err = %v, want ErrIndicator", err)
 	}
 	if err := eng.ReplaceBars([]klinechart.Bar{
 		{Timestamp: 2000, Open: 2, High: 2, Low: 2, Close: 2, Volume: 1},
@@ -59,21 +70,23 @@ func TestExternalHostComputeDAGCompositeAndCustomNode(t *testing.T) {
 	}
 
 	// 2. Register EMA(RSI(14), 9) + custom host ComputeKernel reading two upstream nodes.
-	rsi, err := klinechart.ComputeRSIWilder("rsi14", klinechart.ComputeInput{Kind: klinechart.ComputeInputClose}, 14)
+	rsi, err := klinechart.NewRSIWilder(14)
 	if err != nil {
 		t.Fatal(err)
 	}
-	emaRSI, err := klinechart.ComputeEMA("ema_rsi", klinechart.ComputeInput{Kind: klinechart.ComputeInputNodeOutput, Node: "rsi14", Output: 0}, 9)
+	rsi = rsi.WithID("rsi14")
+	emaRSI, err := klinechart.NewEMA(9)
 	if err != nil {
 		t.Fatal(err)
 	}
+	emaRSI = emaRSI.WithID("ema_rsi").WithInput(rsi.Output(0))
 	spread := klinechart.ComputeNodeSpec{
 		ID:       "rsi_spread",
 		Label:    "RSI Spread",
 		Lookback: 1,
 		Inputs: []klinechart.ComputeInput{
-			{Kind: klinechart.ComputeInputNodeOutput, Node: "rsi14", Output: 0},
-			{Kind: klinechart.ComputeInputNodeOutput, Node: "ema_rsi", Output: 0},
+			klinechart.NodeOutput("rsi14", 0),
+			klinechart.NodeOutput("ema_rsi", 0),
 		},
 		Outputs: []klinechart.ComputePlotSpec{
 			{Name: "SPREAD", Kind: klinechart.PlotHistogram},

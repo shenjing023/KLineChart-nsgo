@@ -70,8 +70,8 @@ func (c *Chart) activeScales(snap render.FrameSnapshot) map[scene.AxisKey]scene.
 	return nil
 }
 
-func (c *Chart) makeFrameRequest(layout scene.LayoutSnapshot, scales map[scene.AxisKey]scene.PriceScale, px gfx.PixelAlign, measurer gfx.TextMeasurer, forExport bool) render.FrameRequest {
-	return render.FrameRequest{
+func (c *Chart) makeFrameRequest(scope render.Scope, layout scene.LayoutSnapshot, scales map[scene.AxisKey]scene.PriceScale, px gfx.PixelAlign, measurer gfx.TextMeasurer, forExport bool) render.FrameRequest {
+	req := render.FrameRequest{
 		Layout:           layout,
 		Scales:           scales,
 		Model:            c.scene,
@@ -91,11 +91,16 @@ func (c *Chart) makeFrameRequest(layout scene.LayoutSnapshot, scales map[scene.A
 		ShowLastPrice:    c.showLastPrice,
 		ShowLegends:      c.showLegends,
 		ShowCursorBadges: c.showCursorBadges,
-		Measure:          c.buildMeasurePaint(layout, scales, 0),
-		HoverUI:          c.buildHoverUIPaint(layout),
 		Cursor:           c.cursor,
 		ForExport:        forExport,
 	}
+	if scope.Has(render.ScopeMeasure) {
+		req.Measure = c.buildMeasurePaint(layout, scales, 0)
+	}
+	if scope.Has(render.ScopeHover) {
+		req.HoverUI = c.buildHoverUIPaint(layout)
+	}
+	return req
 }
 
 func (c *Chart) buildMeasurePaint(layout scene.LayoutSnapshot, scales map[scene.AxisKey]scene.PriceScale, offsetX float64) *render.MeasurePaint {
@@ -210,7 +215,7 @@ func (c *Chart) applyInteractResult(res interact.EventResult) {
 		if c.vp.Pan(res.WheelPanDeltaBars) {
 			c.clearPanSlab()
 			res.Dirty |= gfx.DirtyViewport | gfx.DirtyScale
-			c.broadcastTimeRange(true)
+			c.broadcastTimeRange()
 			if !res.RequestHistory {
 				c.maybeRequestHistory()
 			}
@@ -226,14 +231,14 @@ func (c *Chart) applyInteractResult(res interact.EventResult) {
 		if c.vp.Zoom(res.ZoomSpace, res.ZoomX) {
 			c.clearPanSlab()
 			res.Dirty |= gfx.DirtyViewport | gfx.DirtyScale
-			c.broadcastTimeRange(true)
+			c.broadcastTimeRange()
 		}
 	}
 	if res.FocusRange != nil {
 		if c.vp.FocusRange(res.FocusRange[0], res.FocusRange[1]) {
 			c.clearPanSlab()
 			res.Dirty |= gfx.DirtyViewport | gfx.DirtyScale
-			c.broadcastTimeRange(true)
+			c.broadcastTimeRange()
 		}
 	}
 	if res.SetManualScale != nil {
@@ -431,13 +436,16 @@ func (c *Chart) View() core.Node {
 						return
 					}
 					px := gfx.NewPixelAlign(c.pixelRatio(), 0)
-					req := c.makeFrameRequest(*snap.Layout, c.activeScales(snap), px, measurer, false)
 					scope := render.ScopeBasePlot
 					if c.panSlab != nil {
 						scope = render.ScopeBasePlotPanning
-					} else if tile := render.ComputeTailRegion(*snap.Layout, c.store.Len()); tile.Valid {
-						req.Tail.BaseTailClipActive = true
-						req.Tail.BaseTailClipX = tile.Left
+					}
+					req := c.makeFrameRequest(scope, *snap.Layout, c.activeScales(snap), px, measurer, false)
+					if c.panSlab == nil {
+						if tile := render.ComputeTailRegion(*snap.Layout, c.store.Len()); tile.Valid {
+							req.Tail.BaseTailClipActive = true
+							req.Tail.BaseTailClipX = tile.Left
+						}
 					}
 					c.pipeline.Execute(render.NewNSGoPainter(d), scope, &req)
 				}},
@@ -483,7 +491,7 @@ func (c *Chart) View() core.Node {
 					tailLayout := *snap.Layout
 					tailLayout.PlotLeft = 0
 					tailLayout.PlotWidth = tile.Width
-					req := c.makeFrameRequest(tailLayout, snap.Scales.Scales, px, measurer, false)
+					req := c.makeFrameRequest(render.ScopeTail, tailLayout, snap.Scales.Scales, px, measurer, false)
 					req.Tail = render.TailContext{
 						Active:       true,
 						BarRange:     scene.Range{From: last, To: last + 1},
@@ -528,7 +536,7 @@ func (c *Chart) View() core.Node {
 					slabLayout := c.panSlab.Layout
 					slabLayout.PlotLeft = 0
 					px := gfx.NewPixelAlign(c.pixelRatio(), c.panSlab.Layout.PlotLeft)
-					req := c.makeFrameRequest(slabLayout, c.panSlab.Scales, px, measurer, false)
+					req := c.makeFrameRequest(render.ScopePanSlab, slabLayout, c.panSlab.Scales, px, measurer, false)
 					c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopePanSlab, &req)
 				}},
 			}},
@@ -549,20 +557,20 @@ func (c *Chart) View() core.Node {
 							return
 						}
 						px := gfx.NewPixelAlign(c.pixelRatio(), 0)
-						req := c.makeFrameRequest(*snap.Layout, c.activeScales(snap), px, measurer, false)
+						req := c.makeFrameRequest(render.ScopeLegends, *snap.Layout, c.activeScales(snap), px, measurer, false)
 						c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopeLegends, &req)
 					}},
 				}}
 			}),
 
-			// 5. Last price dashed line & badge (mounted on demand via bool signal; isolated on tailRev only).
+			// 5. Last price dashed line & badge (mounted on demand via bool signal; isolated on lastPriceRev).
 			core.Dynamic(func(_ *core.Scope) core.Node {
 				if !c.lastPriceMount.Get() {
 					return nil
 				}
 				return core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: []core.Node{
 					core.Canvas{Style: full, TestID: id + "-last-price", Draw: func(d *core.Drawing, _ core.Size) {
-						c.tailRev.Get()
+						c.lastPriceRev.Get()
 						if !c.showLastPrice {
 							return
 						}
@@ -571,15 +579,15 @@ func (c *Chart) View() core.Node {
 							return
 						}
 						px := gfx.NewPixelAlign(c.pixelRatio(), 0)
-						req := c.makeFrameRequest(*snap.Layout, c.activeScales(snap), px, measurer, false)
+						req := c.makeFrameRequest(render.ScopeLastPrice, *snap.Layout, c.activeScales(snap), px, measurer, false)
 						c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopeLastPrice, &req)
 					}},
 				}}
 			}),
 
-			// 6. Persistent overlays & markers (mounted on demand via bool Memo; zero-size while panning).
+			// 6. Persistent overlays & markers (mounted on demand via bool signal; zero-size while panning).
 			core.Dynamic(func(_ *core.Scope) core.Node {
-				if !c.drawingsMounted.Get() {
+				if !c.drawingsMount.Get() {
 					return nil
 				}
 				return core.View{PointerEvents: core.PointerEventsNone, StyleFunc: func() core.Style {
@@ -601,15 +609,16 @@ func (c *Chart) View() core.Node {
 							return
 						}
 						px := gfx.NewPixelAlign(c.pixelRatio(), 0)
-						req := c.makeFrameRequest(*snap.Layout, snap.Scales.Scales, px, measurer, false)
-						c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopeMarkers|render.ScopeDrawings, &req)
+						scope := render.ScopeMarkers | render.ScopeDrawings
+						req := c.makeFrameRequest(scope, *snap.Layout, snap.Scales.Scales, px, measurer, false)
+						c.pipeline.Execute(render.NewNSGoPainter(d), scope, &req)
 					}},
 				}}
 			}),
 
-			// 7. Measure ruler layer (mounted on demand via bool Memo; zero unmount/remount while active).
+			// 7. Measure ruler layer (mounted on demand via bool signal; isolated on measureRev).
 			core.Dynamic(func(_ *core.Scope) core.Node {
-				if !c.measureMounted.Get() {
+				if !c.measureMount.Get() {
 					return nil
 				}
 				return core.View{PointerEvents: core.PointerEventsNone, StyleFunc: func() core.Style {
@@ -621,7 +630,7 @@ func (c *Chart) View() core.Node {
 					return s
 				}, Children: []core.Node{
 					core.Canvas{Style: full, TestID: id + "-measure", Draw: func(d *core.Drawing, _ core.Size) {
-						c.measureMemo.Get()
+						c.measureRev.Get()
 						if !c.interact.Measure().Visible {
 							return
 						}
@@ -630,21 +639,20 @@ func (c *Chart) View() core.Node {
 							return
 						}
 						px := gfx.NewPixelAlign(c.pixelRatio(), 0)
-						req := c.makeFrameRequest(*snap.Layout, snap.Scales.Scales, px, measurer, false)
+						req := c.makeFrameRequest(render.ScopeMeasure, *snap.Layout, snap.Scales.Scales, px, measurer, false)
 						c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopeMeasure, &req)
 					}},
 				}}
 			}),
 
-			// 8. Transient interaction UI (mounted on demand via bool Memo; zero GPU layer when idle).
+			// 8. Transient interaction UI (mounted on demand via bool signal; isolated on interactUIRev).
 			core.Dynamic(func(_ *core.Scope) core.Node {
-				if !c.interactMounted.Get() {
+				if !c.interactMount.Get() {
 					return nil
 				}
 				return core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: []core.Node{
 					core.Canvas{Style: full, TestID: id + "-interact", Draw: func(d *core.Drawing, _ core.Size) {
-						c.overlayUIMemo.Get()
-						c.hoverMemo.Get()
+						c.interactUIRev.Get()
 						snap := c.frame.Snapshot()
 						if snap.Layout == nil {
 							return
@@ -652,7 +660,7 @@ func (c *Chart) View() core.Node {
 						px := gfx.NewPixelAlign(c.pixelRatio(), 0)
 						scales := c.activeScales(snap)
 						np := render.NewNSGoPainter(d)
-						req := c.makeFrameRequest(*snap.Layout, scales, px, measurer, false)
+						req := c.makeFrameRequest(render.ScopeHover, *snap.Layout, scales, px, measurer, false)
 						c.pipeline.Execute(np, render.ScopeHover, &req)
 						if hv := c.interact.Hover(); hv.Kind == interact.HitOverlayBody || hv.Kind == interact.HitOverlayHandle {
 							c.interact.PaintHoveredOverlay(np, c.interactContext(false), 0)
@@ -674,7 +682,7 @@ func (c *Chart) View() core.Node {
 							return
 						}
 						px := gfx.NewPixelAlign(c.pixelRatio(), 0)
-						req := c.makeFrameRequest(*snap.Layout, c.activeScales(snap), px, measurer, false)
+						req := c.makeFrameRequest(render.ScopeTooltip, *snap.Layout, c.activeScales(snap), px, measurer, false)
 						c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopeTooltip, &req)
 					}},
 				}}
@@ -692,7 +700,6 @@ func (c *Chart) View() core.Node {
 						return
 					}
 					px := gfx.NewPixelAlign(c.pixelRatio(), 0)
-					req := c.makeFrameRequest(*snap.Layout, c.activeScales(snap), px, measurer, false)
 					scope := render.ScopeCrosshair
 					if c.tooltipMode == TooltipFloating {
 						scope |= render.ScopeTooltip
@@ -700,6 +707,7 @@ func (c *Chart) View() core.Node {
 					if c.showCursorBadges {
 						scope |= render.ScopeBadges
 					}
+					req := c.makeFrameRequest(scope, *snap.Layout, c.activeScales(snap), px, measurer, false)
 					c.pipeline.Execute(render.NewNSGoPainter(d), scope, &req)
 				}},
 			}},

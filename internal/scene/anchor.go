@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/shenjing023/KLineChart-nsgo/internal/data"
+	"github.com/shenjing023/KLineChart-nsgo/model"
 )
 
 // MaxOffsetBars caps future whitespace offsets to prevent coordinate overflow
@@ -15,12 +16,7 @@ const MaxOffsetBars = 10_000
 var ErrInvalidAnchor = errors.New("invalid anchor")
 
 // Anchor persists a data coordinate supporting future whitespace via OffsetBars >= 0.
-// Pane and Axis belong to the owning Overlay to avoid cross-axis ambiguity.
-type Anchor struct {
-	Timestamp  int64   `json:"timestamp"`
-	OffsetBars int     `json:"offsetBars,omitempty"`
-	Value      float64 `json:"value"`
-}
+type Anchor = model.Anchor
 
 // ValidateAnchor enforces finite bounded Value and 0 <= OffsetBars <= MaxOffsetBars.
 func ValidateAnchor(a Anchor) error {

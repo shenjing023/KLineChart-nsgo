@@ -6,7 +6,6 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/shenjing023/KLineChart-nsgo/internal/gfx"
 	"github.com/shenjing023/KLineChart-nsgo/internal/interact"
-	"github.com/shenjing023/KLineChart-nsgo/internal/scene"
 )
 
 // Built-in overlay kind identifiers.
@@ -25,14 +24,6 @@ const (
 
 // OverlayDocumentVersion is the current JSON document schema version (Version 2).
 const OverlayDocumentVersion = interact.OverlayDocumentVersion
-
-// Anchor persists one overlay vertex in data coordinates, supporting future
-// whitespace slots via OffsetBars > 0.
-type Anchor struct {
-	Timestamp  int64   `json:"timestamp"`
-	OffsetBars int     `json:"offsetBars,omitempty"`
-	Value      float64 `json:"value"`
-}
 
 // OverlayStyle customizes visual properties of an Overlay.
 type OverlayStyle struct {
@@ -72,16 +63,6 @@ type SnapResult struct {
 	Screen  PlotPoint
 }
 
-// OverlayRect is an axis-aligned rectangle in logical points for plugin painting.
-type OverlayRect struct {
-	X, Y, W, H float64
-}
-
-// OverlaySegment is a line segment in logical points for plugin painting.
-type OverlaySegment struct {
-	X1, Y1, X2, Y2 float64
-}
-
 // OverlayPainter exposes vector-friendly batched drawing primitives to external
 // OverlaySpec plugins without leaking internal/gfx.
 type OverlayPainter interface {
@@ -118,29 +99,23 @@ func (f OverlayFrame) Precision() int { return f.inner.Precision }
 
 // AnchorToScreen projects a hybrid data anchor to logical screen coordinates.
 func (f OverlayFrame) AnchorToScreen(a Anchor) (PlotPoint, bool) {
-	pt, ok := f.inner.AnchorToScreen(toInternalAnchor(a))
-	return PlotPoint{X: pt.X, Y: pt.Y}, ok
+	return f.inner.AnchorToScreen(a)
 }
 
 // ScreenToAnchor converts a logical screen coordinate to a hybrid data anchor.
 func (f OverlayFrame) ScreenToAnchor(pt PlotPoint) (Anchor, bool) {
-	a, ok := f.inner.ScreenToAnchor(gfx.Point{X: pt.X, Y: pt.Y})
-	return fromInternalAnchor(a), ok
+	return f.inner.ScreenToAnchor(pt)
 }
 
 // ShiftAnchor translates anchor a across real bars and future whitespace.
 func (f OverlayFrame) ShiftAnchor(a Anchor, deltaBars int, deltaValue float64) Anchor {
-	return fromInternalAnchor(f.inner.ShiftAnchor(toInternalAnchor(a), deltaBars, deltaValue))
+	return f.inner.ShiftAnchor(a, deltaBars, deltaValue)
 }
 
 // SnapPoint optionally snaps pt to the nearest OHLC price according to active magnet mode.
 func (f OverlayFrame) SnapPoint(pt PlotPoint) SnapResult {
-	s := f.inner.SnapPoint(gfx.Point{X: pt.X, Y: pt.Y})
-	return SnapResult{
-		Snapped: s.Snapped,
-		Anchor:  fromInternalAnchor(s.Anchor),
-		Screen:  PlotPoint{X: s.Screen.X, Y: s.Screen.Y},
-	}
+	s := f.inner.SnapPoint(pt)
+	return SnapResult{Snapped: s.Snapped, Anchor: s.Anchor, Screen: s.Screen}
 }
 
 // MeasureTextWidth returns the advance width of text at fontSize in logical points.
@@ -169,45 +144,27 @@ type publicPainterAdapter struct {
 func (a publicPainterAdapter) Save()                    { a.p.Save() }
 func (a publicPainterAdapter) Restore()                 { a.p.Restore() }
 func (a publicPainterAdapter) Translate(dx, dy float64) { a.p.Translate(dx, dy) }
-func (a publicPainterAdapter) ClipRect(r OverlayRect) {
-	a.p.ClipRect(gfx.Rect{X: r.X, Y: r.Y, W: r.W, H: r.H})
-}
+func (a publicPainterAdapter) ClipRect(r OverlayRect)   { a.p.ClipRect(r) }
 func (a publicPainterAdapter) FillRects(c core.Color, rects []OverlayRect) {
-	out := make([]gfx.Rect, len(rects))
-	for i, r := range rects {
-		out[i] = gfx.Rect{X: r.X, Y: r.Y, W: r.W, H: r.H}
-	}
-	a.p.FillRects(gfx.Color(c), out)
+	a.p.FillRects(gfx.Color(c), rects)
 }
 func (a publicPainterAdapter) StrokeSegments(c core.Color, width float64, dash []float64, segs []OverlaySegment) {
-	out := make([]gfx.Segment, len(segs))
-	for i, s := range segs {
-		out[i] = gfx.Segment{X1: s.X1, Y1: s.Y1, X2: s.X2, Y2: s.Y2}
-	}
-	a.p.StrokeSegments(gfx.Color(c), width, dash, out)
+	a.p.StrokeSegments(gfx.Color(c), width, dash, segs)
 }
 func (a publicPainterAdapter) StrokePolyline(c core.Color, width float64, dash []float64, pts []PlotPoint) {
-	out := make([]gfx.Point, len(pts))
-	for i, pt := range pts {
-		out[i] = gfx.Point{X: pt.X, Y: pt.Y}
-	}
-	a.p.StrokePolyline(gfx.Color(c), width, dash, gfx.JoinRound, out)
+	a.p.StrokePolyline(gfx.Color(c), width, dash, gfx.JoinRound, pts)
 }
 func (a publicPainterAdapter) FillPolygon(c core.Color, pts []PlotPoint) {
-	out := make([]gfx.Point, len(pts))
-	for i, pt := range pts {
-		out[i] = gfx.Point{X: pt.X, Y: pt.Y}
-	}
-	a.p.FillPolygon(gfx.Color(c), out)
+	a.p.FillPolygon(gfx.Color(c), pts)
 }
 func (a publicPainterAdapter) RoundRectPanel(rect OverlayRect, radius float64, fill, stroke core.Color, strokeWidth float64) {
-	a.p.RoundRectPanel(gfx.Rect{X: rect.X, Y: rect.Y, W: rect.W, H: rect.H}, radius, gfx.Color(fill), gfx.Color(stroke), strokeWidth)
+	a.p.RoundRectPanel(rect, radius, gfx.Color(fill), gfx.Color(stroke), strokeWidth)
 }
 func (a publicPainterAdapter) DrawText(text string, pos PlotPoint, fontSize float64, c core.Color) {
 	if fontSize <= 0 {
 		fontSize = 11
 	}
-	a.p.DrawText(text, gfx.Point{X: pos.X, Y: pos.Y}, gfx.FontSpec{Size: fontSize}, gfx.Color(c), gfx.AlignLeft, gfx.BaselineMiddle)
+	a.p.DrawText(text, pos, gfx.FontSpec{Size: fontSize}, gfx.Color(c), gfx.AlignLeft, gfx.BaselineMiddle)
 }
 
 type publicOverlaySpecAdapter struct {
@@ -224,7 +181,7 @@ func (a publicOverlaySpecAdapter) Paint(p gfx.Painter, ov interact.Overlay, f in
 }
 
 func (a publicOverlaySpecAdapter) HitTest(ov interact.Overlay, f interact.OverlayFrame, pt gfx.Point) (int, bool) {
-	return a.spec.HitTest(fromInternalOverlay(ov), OverlayFrame{inner: f}, PlotPoint{X: pt.X, Y: pt.Y})
+	return a.spec.HitTest(fromInternalOverlay(ov), OverlayFrame{inner: f}, pt)
 }
 
 func (a publicOverlaySpecAdapter) ApplyDrag(ov interact.Overlay, f interact.OverlayFrame, handle int, startOv interact.Overlay, startPt, curPt gfx.Point) (interact.Overlay, interact.SnapResult) {
@@ -233,28 +190,21 @@ func (a publicOverlaySpecAdapter) ApplyDrag(ov interact.Overlay, f interact.Over
 		OverlayFrame{inner: f},
 		handle,
 		fromInternalOverlay(startOv),
-		PlotPoint{X: startPt.X, Y: startPt.Y},
-		PlotPoint{X: curPt.X, Y: curPt.Y},
+		startPt,
+		curPt,
 	)
 	return toInternalOverlay(next), interact.SnapResult{
+		Valid:   true,
 		Snapped: snap.Snapped,
-		Anchor:  toInternalAnchor(snap.Anchor),
-		Screen:  gfx.Point{X: snap.Screen.X, Y: snap.Screen.Y},
+		Anchor:  snap.Anchor,
+		Screen:  snap.Screen,
 	}
 }
 
-func toInternalAnchor(a Anchor) scene.Anchor {
-	return scene.Anchor{Timestamp: a.Timestamp, OffsetBars: a.OffsetBars, Value: a.Value}
-}
-
-func fromInternalAnchor(a scene.Anchor) Anchor {
-	return Anchor{Timestamp: a.Timestamp, OffsetBars: a.OffsetBars, Value: a.Value}
-}
-
 func toInternalOverlay(o Overlay) interact.Overlay {
-	pts := make([]scene.Anchor, len(o.Points))
-	for i, p := range o.Points {
-		pts[i] = toInternalAnchor(p)
+	var pts []Anchor
+	if len(o.Points) > 0 {
+		pts = append([]Anchor(nil), o.Points...)
 	}
 	var st *interact.OverlayStyle
 	if o.Style != nil {
@@ -273,8 +223,8 @@ func toInternalOverlay(o Overlay) interact.Overlay {
 	return interact.Overlay{
 		ID:     o.ID,
 		Kind:   o.Kind,
-		Pane:   scene.PaneID(o.Pane),
-		Axis:   scene.AxisID(o.Axis),
+		Pane:   o.Pane,
+		Axis:   o.Axis,
 		Points: pts,
 		Text:   o.Text,
 		Style:  st,
@@ -285,9 +235,9 @@ func toInternalOverlay(o Overlay) interact.Overlay {
 }
 
 func fromInternalOverlay(o interact.Overlay) Overlay {
-	pts := make([]Anchor, len(o.Points))
-	for i, p := range o.Points {
-		pts[i] = fromInternalAnchor(p)
+	var pts []Anchor
+	if len(o.Points) > 0 {
+		pts = append([]Anchor(nil), o.Points...)
 	}
 	var st *OverlayStyle
 	if o.Style != nil {
@@ -306,8 +256,8 @@ func fromInternalOverlay(o interact.Overlay) Overlay {
 	return Overlay{
 		ID:     o.ID,
 		Kind:   o.Kind,
-		Pane:   PaneID(o.Pane),
-		Axis:   AxisID(o.Axis),
+		Pane:   o.Pane,
+		Axis:   o.Axis,
 		Points: pts,
 		Text:   o.Text,
 		Style:  st,
@@ -452,14 +402,14 @@ func (c *Chart) CanRedo() bool {
 
 // SetTool switches the active tool mode and optional drawing kind.
 func (c *Chart) SetTool(mode ToolMode, drawingKind string) {
-	res := c.interact.SetTool(interact.ToolMode(mode), drawingKind)
+	res := c.interact.SetTool(mode, drawingKind)
 	c.applyInteractResult(res)
 }
 
 // ActiveTool returns the current ToolMode (subscribes only to low-freq toolRev).
 func (c *Chart) ActiveTool() ToolMode {
 	c.toolRev.Get()
-	return ToolMode(c.interact.ToolMode())
+	return c.interact.ToolMode()
 }
 
 // ActiveDrawingKind returns the armed overlay kind when ToolDrawing is active (subscribes only to low-freq toolRev).
@@ -470,12 +420,12 @@ func (c *Chart) ActiveDrawingKind() string {
 
 // SetMagnetMode configures OHLC magnetic snapping.
 func (c *Chart) SetMagnetMode(m MagnetMode) {
-	c.interact.SetMagnetMode(interact.MagnetMode(m))
+	c.interact.SetMagnetMode(m)
 }
 
 // MagnetMode returns the active OHLC magnet mode.
 func (c *Chart) MagnetMode() MagnetMode {
-	return MagnetMode(c.interact.MagnetMode())
+	return c.interact.MagnetMode()
 }
 
 // CancelMeasure dismisses any active or settled measure ruler.

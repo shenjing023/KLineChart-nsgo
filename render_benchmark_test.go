@@ -99,7 +99,7 @@ func BenchmarkRecordPlot250(b *testing.B) {
 	app.Post(func() {
 		snap := c.frame.Snapshot()
 		px := gfx.NewPixelAlign(1, 0)
-		req := c.makeFrameRequest(*snap.Layout, snap.Scales.Scales, px, nil, false)
+		req := c.makeFrameRequest(render.ScopeBasePlot, *snap.Layout, snap.Scales.Scales, px, nil, false)
 		sample = core.NewDrawing(nil)
 		c.pipeline.Execute(render.NewNSGoPainter(sample), render.ScopeBasePlot, &req)
 	})
@@ -113,7 +113,7 @@ func BenchmarkRecordPlot250(b *testing.B) {
 			app.Post(func() {
 				snap := c.frame.Snapshot()
 				px := gfx.NewPixelAlign(1, 0)
-				req := c.makeFrameRequest(*snap.Layout, snap.Scales.Scales, px, nil, false)
+				req := c.makeFrameRequest(render.ScopeBasePlot, *snap.Layout, snap.Scales.Scales, px, nil, false)
 				d := core.NewDrawing(nil)
 				np := render.NewNSGoPainter(d)
 				b.ReportAllocs()

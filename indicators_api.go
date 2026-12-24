@@ -10,80 +10,10 @@ import (
 	"github.com/shenjing023/KLineChart-nsgo/internal/scene"
 )
 
-// NewMA builds a parameterized simple moving average spec for Chart.RegisterIndicator.
-func NewMA(periods ...int) (ComputeNodeSpec, error) {
-	return ComputeMA("", ComputeInput{Kind: ComputeInputClose}, periods...)
-}
-
-// NewEMA builds a parameterized exponential moving average spec for Chart.RegisterIndicator.
-func NewEMA(periods ...int) (ComputeNodeSpec, error) {
-	return ComputeEMA("", ComputeInput{Kind: ComputeInputClose}, periods...)
-}
-
-// NewBOLL builds a parameterized Bollinger Bands spec for Chart.RegisterIndicator.
-func NewBOLL(period int, mult float64) (ComputeNodeSpec, error) {
-	return ComputeBOLL("", ComputeInput{Kind: ComputeInputClose}, period, mult)
-}
-
-// NewMACD builds a parameterized MACD spec for Chart.RegisterIndicator.
-func NewMACD(fast, slow, signal int) (ComputeNodeSpec, error) {
-	return ComputeMACD("", ComputeInput{Kind: ComputeInputClose}, fast, slow, signal)
-}
-
-// NewRSI builds a parameterized rolling RSI spec for Chart.RegisterIndicator.
-func NewRSI(periods ...int) (ComputeNodeSpec, error) {
-	return ComputeRSI("", ComputeInput{Kind: ComputeInputClose}, periods...)
-}
-
-// NewRSIWilder builds a parameterized Wilder-smoothed RSI spec for Chart.RegisterIndicator.
-func NewRSIWilder(periods ...int) (ComputeNodeSpec, error) {
-	return ComputeRSIWilder("", ComputeInput{Kind: ComputeInputClose}, periods...)
-}
-
-// NewKDJ builds a parameterized KDJ spec for Chart.RegisterIndicator.
-func NewKDJ(period, kSmooth, dSmooth int) (ComputeNodeSpec, error) {
-	return ComputeKDJ("", period, kSmooth, dSmooth)
-}
-
-// NewVOLMA builds a parameterized volume moving average spec for Chart.RegisterIndicator.
-func NewVOLMA(periods ...int) (ComputeNodeSpec, error) {
-	return ComputeVOLMA("", periods...)
-}
-
-// NewSAR builds a parameterized Parabolic SAR spec for Chart.RegisterIndicator.
-func NewSAR(step, maxStep float64) (ComputeNodeSpec, error) {
-	return ComputeSAR("", step, maxStep)
-}
-
-// NewOBV builds a parameterized On-Balance Volume spec for Chart.RegisterIndicator.
-func NewOBV(emaPeriod int) (ComputeNodeSpec, error) {
-	return ComputeOBV("", emaPeriod)
-}
-
-// NewCCI builds a parameterized Commodity Channel Index spec for Chart.RegisterIndicator.
-func NewCCI(period int) (ComputeNodeSpec, error) {
-	return ComputeCCI("", period)
-}
-
-// NewWR builds a parameterized Williams %R spec for Chart.RegisterIndicator.
-func NewWR(periods ...int) (ComputeNodeSpec, error) {
-	return ComputeWR("", periods...)
-}
-
-// NewATR builds a parameterized Average True Range spec for Chart.RegisterIndicator.
-func NewATR(period int) (ComputeNodeSpec, error) {
-	return ComputeATR("", period)
-}
-
-// NewDMI builds a parameterized Directional Movement Index spec for Chart.RegisterIndicator.
-func NewDMI(period, adxPeriod int) (ComputeNodeSpec, error) {
-	return ComputeDMI("", period, adxPeriod)
-}
-
 func (c *Chart) registerBuiltinIndicators() {
 	reg := func(name string, spec ComputeNodeSpec, err error) {
 		if err == nil {
-			c.indicatorRegistry[name] = indicatorRegistration{spec: spec}
+			c.indicatorRegistry[name] = spec
 		}
 	}
 	s, err := NewMA(5, 10, 20)
@@ -114,7 +44,7 @@ func (c *Chart) registerBuiltinIndicators() {
 	reg("ATR", s, err)
 	s, err = NewDMI(14, 6)
 	reg("DMI", s, err)
-	c.indicatorRegistry["VWAP"] = indicatorRegistration{spec: ComputeVWAP("")}
+	c.indicatorRegistry["VWAP"] = NewVWAP()
 }
 
 func (c *Chart) attachDefaultAverages() {
@@ -225,6 +155,7 @@ func (c *Chart) SetAveragePriceLineVisible(visible bool) {
 		}
 	} else {
 		c.scene.RemoveSeries(sid)
+		delete(c.seriesStyles, sid)
 		_ = c.compute.Release(defaultVWAPNodeID)
 	}
 	c.reconcile(gfx.DirtyTheme|gfx.DirtyScale, reconcileClearPanSlab)
@@ -244,7 +175,7 @@ func (c *Chart) RegisterIndicator(name string, spec ComputeNodeSpec) error {
 	if err := compute.ValidateSpec(intSpec); err != nil {
 		return mapComputeError(err)
 	}
-	c.indicatorRegistry[name] = indicatorRegistration{spec: spec}
+	c.indicatorRegistry[name] = spec
 	return nil
 }
 
@@ -266,18 +197,17 @@ func (c *Chart) AddIndicatorOnAxis(instanceID, name string, pane PaneID, axis Ax
 	if _, dup := c.indicators[instanceID]; dup {
 		return ErrIndicator
 	}
-	reg, ok := c.indicatorRegistry[name]
+	spec, ok := c.indicatorRegistry[name]
 	if !ok {
 		return ErrIndicator
 	}
 	if axis == "" {
 		axis = DefaultAxis
 	}
-	if !c.hasPaneAxis(scene.PaneID(pane), scene.AxisID(axis)) {
+	if !c.hasPaneAxis(pane, axis) {
 		return ErrPane
 	}
 	nodeID := compute.NodeID("ind:" + instanceID)
-	spec := reg.spec
 	spec.ID = string(nodeID)
 	intSpec, err := toInternalNodeSpec(spec)
 	if err != nil {
@@ -301,8 +231,8 @@ func (c *Chart) AddIndicatorOnAxis(instanceID, name string, pane PaneID, axis Ax
 		}
 		if err := c.scene.AddSeries(scene.SeriesSpec{
 			ID:     sid,
-			Pane:   scene.PaneID(pane),
-			Axis:   scene.AxisID(axis),
+			Pane:   pane,
+			Axis:   axis,
 			Kind:   sk,
 			Source: scene.SeriesSource{Kind: scene.SourceComputeNode, Node: nodeID, Output: i},
 			ZIndex: 1,
@@ -312,7 +242,7 @@ func (c *Chart) AddIndicatorOnAxis(instanceID, name string, pane PaneID, axis Ax
 				delete(c.seriesStyles, prev)
 			}
 			_ = c.compute.RemoveNode(nodeID)
-			return mapSceneError(err)
+			return err
 		}
 		col := gfx.Color(out.DefaultColor)
 		if col == 0 {
@@ -340,12 +270,8 @@ func (c *Chart) AddIndicatorOnAxis(instanceID, name string, pane PaneID, axis Ax
 		seriesIDs = append(seriesIDs, sid)
 	}
 	c.indicators[instanceID] = &indicatorAttachment{
-		id:      instanceID,
-		nodeID:  nodeID,
-		pane:    scene.PaneID(pane),
-		axis:    scene.AxisID(axis),
-		series:  seriesIDs,
-		outputs: len(intSpec.Outputs),
+		nodeID: nodeID,
+		series: seriesIDs,
 	}
 	c.reconcile(gfx.DirtyData|gfx.DirtyScale, reconcileClearPanSlab)
 	return nil
