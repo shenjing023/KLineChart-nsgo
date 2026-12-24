@@ -242,7 +242,7 @@ func (m ScopeTextMeasurer) MeasureText(text string, spec gfx.FontSpec) gfx.TextM
 	if m.Scope == nil {
 		// Deterministic fallback for headless/unmounted tests without a Scope.
 		return gfx.TextMetrics{
-			Width:   float64(len([]rune(text))) * fSize * 0.6,
+			Width:   fallbackTextWidth(text, fSize),
 			Height:  fSize * 1.2,
 			Ascent:  fSize * 0.9,
 			Descent: fSize * 0.3,

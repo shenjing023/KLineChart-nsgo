@@ -93,6 +93,7 @@ type session struct {
 	mask     image.Alpha
 	textMask image.Alpha
 	polyBuf  []gfx.Point
+	dashBuf  []float64
 	rowBuf   []byte
 }
 
@@ -181,7 +182,8 @@ func (s *session) StrokeSegments(c gfx.Color, width float64, dash []float64, seg
 			s.strokeSegPhysical(a, b, halfW, col)
 			continue
 		}
-		s.strokeDashedSeg(a, b, halfW, dash, col)
+		pair := [2]gfx.Point{a, b}
+		s.strokeDashedPath(pair[:], halfW, dash, gfx.JoinBevel, true, col)
 	}
 }
 
@@ -192,7 +194,7 @@ func (s *session) StrokePolyline(c gfx.Color, width float64, dash []float64, joi
 	}
 	halfW := max(0.5, width*s.scale*0.5)
 	if len(dash) >= 2 {
-		s.strokeDashedPolyline(pts, halfW, dash, join, col)
+		s.strokeDashedPath(pts, halfW, dash, join, false, col)
 		return
 	}
 	var prevA, prevB gfx.Point
@@ -249,14 +251,13 @@ func (s *session) RoundRectPanel(rect gfx.Rect, radius float64, fill gfx.Color, 
 		}
 		if doStroke {
 			halfW := max(0.5, strokeWidth*s.scale*0.5)
-			p0 := gfx.Point{X: x0, Y: y0}
-			p1 := gfx.Point{X: x1, Y: y0}
-			p2 := gfx.Point{X: x1, Y: y1}
-			p3 := gfx.Point{X: x0, Y: y1}
-			s.strokeSegPhysical(p0, p1, halfW, strokeCol)
-			s.strokeSegPhysical(p1, p2, halfW, strokeCol)
-			s.strokeSegPhysical(p2, p3, halfW, strokeCol)
-			s.strokeSegPhysical(p3, p0, halfW, strokeCol)
+			loop := [4]gfx.Point{
+				{X: x0, Y: y0},
+				{X: x1, Y: y0},
+				{X: x1, Y: y1},
+				{X: x0, Y: y1},
+			}
+			s.strokePhysicalLoop(loop[:], halfW, gfx.JoinMiter, strokeCol)
 		}
 		return
 	}
@@ -284,10 +285,35 @@ func (s *session) RoundRectPanel(rect gfx.Rect, radius float64, fill gfx.Color, 
 	}
 	if doStroke {
 		halfW := max(0.5, strokeWidth*s.scale*0.5)
-		n := len(s.polyBuf)
-		for i := 0; i < n; i++ {
-			s.strokeSegPhysical(s.polyBuf[i], s.polyBuf[(i+1)%n], halfW, strokeCol)
+		s.strokePhysicalLoop(s.polyBuf, halfW, gfx.JoinRound, strokeCol)
+	}
+}
+
+func (s *session) strokePhysicalLoop(pts []gfx.Point, halfW float64, join gfx.LineJoin, col rgba8) {
+	n := len(pts)
+	if n < 2 {
+		return
+	}
+	var firstA, firstB, prevA, prevB gfx.Point
+	hasPrev := false
+	for i := 0; i < n; i++ {
+		a := pts[i]
+		b := pts[(i+1)%n]
+		if math.Hypot(b.X-a.X, b.Y-a.Y) < 1e-6 {
+			continue
 		}
+		s.strokeSegPhysical(a, b, halfW, col)
+		if hasPrev {
+			s.fillJoin(prevA, prevB, b, halfW, join, col)
+		} else {
+			firstA, firstB = a, b
+		}
+		prevA, prevB = a, b
+		hasPrev = true
+	}
+	if hasPrev {
+		s.fillJoin(prevA, prevB, firstB, halfW, join, col)
+		_ = firstA
 	}
 }
 
@@ -355,7 +381,7 @@ func (s *session) DrawText(txt string, pos gfx.Point, spec gfx.FontSpec, c gfx.C
 		return
 	}
 	visW := xEnd - xStart
-	mask := s.acquireTextMask(visW, th)
+	mask := acquireAlpha(&s.textMask, visW, th)
 	dr := font.Drawer{
 		Dst:  mask,
 		Src:  image.Opaque,
@@ -379,30 +405,17 @@ func (s *session) DrawText(txt string, pos gfx.Point, spec gfx.FontSpec, c gfx.C
 	}
 }
 
-func (s *session) acquireMask(w, h int) *image.Alpha {
+func acquireAlpha(dst *image.Alpha, w, h int) *image.Alpha {
 	need := w * h
-	if cap(s.mask.Pix) < need {
-		s.mask.Pix = make([]uint8, need)
+	if cap(dst.Pix) < need {
+		dst.Pix = make([]uint8, need)
 	} else {
-		s.mask.Pix = s.mask.Pix[:need]
-		clear(s.mask.Pix)
+		dst.Pix = dst.Pix[:need]
+		clear(dst.Pix)
 	}
-	s.mask.Stride = w
-	s.mask.Rect = image.Rect(0, 0, w, h)
-	return &s.mask
-}
-
-func (s *session) acquireTextMask(w, h int) *image.Alpha {
-	need := w * h
-	if cap(s.textMask.Pix) < need {
-		s.textMask.Pix = make([]uint8, need)
-	} else {
-		s.textMask.Pix = s.textMask.Pix[:need]
-		clear(s.textMask.Pix)
-	}
-	s.textMask.Stride = w
-	s.textMask.Rect = image.Rect(0, 0, w, h)
-	return &s.textMask
+	dst.Stride = w
+	dst.Rect = image.Rect(0, 0, w, h)
+	return dst
 }
 
 func (s *session) fillRectPhysical(x0, y0, x1, y1 float64, col rgba8) {
@@ -529,7 +542,7 @@ func (s *session) fillPolygonPhysical(pts []gfx.Point, col rgba8) {
 		s.ras.LineTo(float32(p.X-float64(bx0)), float32(p.Y-float64(by0)))
 	}
 	s.ras.ClosePath()
-	mask := s.acquireMask(rw, rh)
+	mask := acquireAlpha(&s.mask, rw, rh)
 	s.ras.Draw(mask, mask.Bounds(), image.Opaque, image.Point{})
 
 	dst := s.dst
@@ -595,7 +608,7 @@ type dashCursor struct {
 	rem     float64
 }
 
-func newDashCursor(dash []float64, scale float64) dashCursor {
+func (s *session) makeDashCursor(dash []float64) dashCursor {
 	n := len(dash)
 	if n == 0 {
 		return dashCursor{}
@@ -604,10 +617,13 @@ func newDashCursor(dash []float64, scale float64) dashCursor {
 	if n%2 == 1 {
 		patLen = n * 2
 	}
-	pat := make([]float64, patLen)
+	if cap(s.dashBuf) < patLen {
+		s.dashBuf = make([]float64, patLen)
+	}
+	pat := s.dashBuf[:patLen]
 	cycle := 0.0
 	for i := 0; i < patLen; i++ {
-		v := max(0.5, dash[i%n]*scale)
+		v := max(0.5, dash[i%n]*s.scale)
 		pat[i] = v
 		cycle += v
 	}
@@ -677,64 +693,11 @@ func (s *session) strokeSegPhysical(a, b gfx.Point, halfW float64, col rgba8) {
 	s.fillPolygonPhysical(quad[:], col)
 }
 
-func (s *session) strokeDashedSeg(a, b gfx.Point, halfW float64, dash []float64, col rgba8) {
-	if !finitePt(a) || !finitePt(b) || len(dash) == 0 || s.cur.clip.Empty() {
-		return
-	}
-	dx, dy := b.X-a.X, b.Y-a.Y
-	segLen := math.Hypot(dx, dy)
-	if segLen < 1e-6 || math.IsNaN(segLen) || math.IsInf(segLen, 0) {
-		return
-	}
-	pad := math.Ceil(halfW) + 2
-	clip := s.cur.clip
-	ct0, ct1, ok := clipSegmentToRect(a, b,
-		float64(clip.Min.X)-pad, float64(clip.Min.Y)-pad,
-		float64(clip.Max.X)+pad, float64(clip.Max.Y)+pad,
-	)
-	if !ok {
-		return
-	}
-	ca := gfx.Point{X: a.X + dx*ct0, Y: a.Y + dy*ct0}
-	cb := gfx.Point{X: a.X + dx*ct1, Y: a.Y + dy*ct1}
-	cdx, cdy := cb.X-ca.X, cb.Y-ca.Y
-	visLen := math.Hypot(cdx, cdy)
-	if visLen < 1e-6 {
-		return
-	}
-	dc := newDashCursor(dash, s.scale)
-	if ct0 > 0 {
-		dc.advance(ct0 * segLen)
-	}
-	pos := 0.0
-	for pos < visLen {
-		step := min(dc.rem, visLen-pos)
-		if step <= 0 || pos+step <= pos {
-			break
-		}
-		t0 := pos / visLen
-		t1 := (pos + step) / visLen
-		if dc.idx%2 == 0 {
-			s.strokeSegPhysical(
-				gfx.Point{X: ca.X + cdx*t0, Y: ca.Y + cdy*t0},
-				gfx.Point{X: ca.X + cdx*t1, Y: ca.Y + cdy*t1},
-				halfW, col,
-			)
-		}
-		pos += step
-		dc.rem -= step
-		if dc.rem <= 1e-6 {
-			dc.idx = (dc.idx + 1) % len(dc.pattern)
-			dc.rem = dc.pattern[dc.idx]
-		}
-	}
-}
-
-func (s *session) strokeDashedPolyline(pts []gfx.Point, halfW float64, dash []float64, join gfx.LineJoin, col rgba8) {
+func (s *session) strokeDashedPath(pts []gfx.Point, halfW float64, dash []float64, join gfx.LineJoin, isPhysical bool, col rgba8) {
 	if len(pts) < 2 || len(dash) == 0 || s.cur.clip.Empty() {
 		return
 	}
-	dc := newDashCursor(dash, s.scale)
+	dc := s.makeDashCursor(dash)
 	pad := math.Ceil(halfW) + 2
 	clip := s.cur.clip
 	minX, minY := float64(clip.Min.X)-pad, float64(clip.Min.Y)-pad
@@ -743,8 +706,11 @@ func (s *session) strokeDashedPolyline(pts []gfx.Point, halfW float64, dash []fl
 	var prevA, prevB gfx.Point
 	hasPrevOn := false
 	for i := 0; i < len(pts)-1; i++ {
-		a := gfx.Point{X: s.cur.tx + pts[i].X*s.scale, Y: s.cur.ty + pts[i].Y*s.scale}
-		b := gfx.Point{X: s.cur.tx + pts[i+1].X*s.scale, Y: s.cur.ty + pts[i+1].Y*s.scale}
+		a, b := pts[i], pts[i+1]
+		if !isPhysical {
+			a = gfx.Point{X: s.cur.tx + a.X*s.scale, Y: s.cur.ty + a.Y*s.scale}
+			b = gfx.Point{X: s.cur.tx + b.X*s.scale, Y: s.cur.ty + b.Y*s.scale}
+		}
 		if !finitePt(a) || !finitePt(b) {
 			hasPrevOn = false
 			continue
@@ -858,16 +824,16 @@ func (s *session) fillJoin(a, b, c gfx.Point, halfW float64, join gfx.LineJoin, 
 			diff += 2 * math.Pi
 		}
 		steps := max(3, min(8, int(math.Ceil(math.Abs(diff)/(math.Pi/6)))))
-		s.polyBuf = s.polyBuf[:0]
-		s.polyBuf = append(s.polyBuf, b)
+		var fan [10]gfx.Point
+		fan[0] = b
 		for i := 0; i <= steps; i++ {
 			ang := a1 + diff*float64(i)/float64(steps)
-			s.polyBuf = append(s.polyBuf, gfx.Point{
+			fan[i+1] = gfx.Point{
 				X: b.X + math.Cos(ang)*halfW,
 				Y: b.Y + math.Sin(ang)*halfW,
-			})
+			}
 		}
-		s.fillPolygonPhysical(s.polyBuf, col)
+		s.fillPolygonPhysical(fan[:steps+2], col)
 	default: // JoinBevel
 		tri := [3]gfx.Point{b, p1, p2}
 		s.fillPolygonPhysical(tri[:], col)

@@ -39,7 +39,6 @@ type quoteSnap struct {
 	valid     bool
 }
 
-// roundRectPath approximates a smooth rounded rectangle using only MoveTo/LineTo.
 func roundRectPath(d *core.Drawing, x, y, w, h, r float64) {
 	if w <= 0 || h <= 0 {
 		return
@@ -50,28 +49,7 @@ func roundRectPath(d *core.Drawing, x, y, w, h, r float64) {
 		d.Rect(float32(x), float32(y), float32(w), float32(h))
 		return
 	}
-	const steps = 4
-	corners := [4]struct{ cx, cy, a0 float64 }{
-		{x + w - r, y + r, -math.Pi / 2},
-		{x + w - r, y + h - r, 0},
-		{x + r, y + h - r, math.Pi / 2},
-		{x + r, y + r, math.Pi},
-	}
-	first := true
-	for _, c := range corners {
-		for s := 0; s <= steps; s++ {
-			a := c.a0 + (math.Pi/2)*float64(s)/steps
-			px := float32(c.cx + r*math.Cos(a))
-			py := float32(c.cy + r*math.Sin(a))
-			if first {
-				d.MoveTo(px, py)
-				first = false
-			} else {
-				d.LineTo(px, py)
-			}
-		}
-	}
-	d.LineTo(float32(x+w-r), float32(y))
+	d.RoundRect(float32(x), float32(y), float32(w), float32(h), float32(r))
 }
 
 func fillRoundRect(d *core.Drawing, x, y, w, h, r float64, fill core.Color) {
@@ -385,6 +363,28 @@ func intervalLabel(iv string) string {
 	}
 }
 
+func formatQuoteChange(q quoteSnap, theme chart.Theme, fallbackPct string) (ink core.Color, pctStr string) {
+	ink = theme.Unchanged
+	pctStr = fallbackPct
+	switch {
+	case q.hasPrev && q.prevClose > 0:
+		pct := 100 * (q.bar.Close - q.prevClose) / q.prevClose
+		if !math.IsNaN(pct) && !math.IsInf(pct, 0) {
+			if pct > 0 {
+				ink = theme.Rising
+			} else if pct < 0 {
+				ink = theme.Falling
+			}
+			pctStr = fmt.Sprintf("%+.2f%%", pct)
+		}
+	case q.bar.Close > q.bar.Open:
+		ink = theme.Rising
+	case q.bar.Close < q.bar.Open:
+		ink = theme.Falling
+	}
+	return ink, pctStr
+}
+
 func symbolHeader(c *chart.Chart, s skinSpec, latest *core.Signal[quoteSnap], w, h float64) core.Node {
 	return core.Canvas{
 		Style: core.Style{
@@ -425,26 +425,7 @@ func symbolHeader(c *chart.Chart, s skinSpec, latest *core.Signal[quoteSnap], w,
 			}
 
 			if q.valid {
-				ink := s.theme.Unchanged
-				pctStr := ""
-				switch {
-				case q.hasPrev && q.prevClose > 0:
-					pct := 100 * (q.bar.Close - q.prevClose) / q.prevClose
-					if !math.IsNaN(pct) && !math.IsInf(pct, 0) {
-						switch {
-						case pct > 0:
-							ink = s.theme.Rising
-						case pct < 0:
-							ink = s.theme.Falling
-						}
-						pctStr = fmt.Sprintf("%+.2f%%", pct)
-					}
-				case q.bar.Close > q.bar.Open:
-					ink = s.theme.Rising
-				case q.bar.Close < q.bar.Open:
-					ink = s.theme.Falling
-				}
-
+				ink, pctStr := formatQuoteChange(q, s.theme, "")
 				pStr := fmt.Sprintf("%.2f", q.bar.Close)
 				d.SetFillColor(ink).SetTextAlign(core.TextAlignStart).
 					FillText(pStr, float32(x), cy, priceFont)
@@ -482,19 +463,7 @@ func quoteSummaryCard(s skinSpec, latest *core.Signal[quoteSnap], progress func(
 			d.SetTextBaseline(core.BaselineMiddle).SetTextAlign(core.TextAlignStart)
 
 			if q.valid {
-				ink := s.theme.Unchanged
-				pctStr := "—"
-				if q.hasPrev && q.prevClose > 0 {
-					pct := 100 * (q.bar.Close - q.prevClose) / q.prevClose
-					if !math.IsNaN(pct) && !math.IsInf(pct, 0) {
-						if pct > 0 {
-							ink = s.theme.Rising
-						} else if pct < 0 {
-							ink = s.theme.Falling
-						}
-						pctStr = fmt.Sprintf("%+.2f%%", pct)
-					}
-				}
+				ink, pctStr := formatQuoteChange(q, s.theme, "—")
 				pStr := fmt.Sprintf("%.2f", q.bar.Close)
 				d.SetFillColor(ink).FillText(pStr, 0, 12, bigFont)
 				x := float64(d.MeasureText(pStr, bigFont)) + 8

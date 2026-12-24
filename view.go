@@ -177,7 +177,6 @@ func (c *Chart) buildHoverUIPaint(layout scene.LayoutSnapshot) *render.HoverUIPa
 		DividerRight:  layout.PlotRight(),
 		DividerColor:  rt.Average[1],
 		MagnetColor:   rt.Average[0],
-		HoverColor:    rt.Average[1],
 	}
 	hasAny := false
 	if bz := c.interact.BoxZoom(); bz.Active {

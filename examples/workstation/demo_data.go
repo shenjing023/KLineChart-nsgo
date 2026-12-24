@@ -46,7 +46,7 @@ var drawingTools = [...]toolDef{
 	{"rect", "矩形", "[R]矩形", "矩形 [R] · 点击对角两点", chart.OverlayRectangle, "点击对角两点绘制矩形区域", 54},
 	{"fib", "斐波那契", "[F]斐波", "斐波那契 [F] · 点击高低两点", chart.OverlayFibonacciRetracement, "点击高低两点绘制斐波那契回撤", 54},
 	{"ray", "射线", "[A]射线", "射线 [A] · 点击起点与方向", chart.OverlayRayLine, "点击起点与方向绘制射线", 54},
-	{"straight", "直线", "[L]直线", "无限直线 [L] · 点击两点", chart.OverlayExtendedLine, "点击两点绘制无限延伸直线", 54},
+	{"straight", "无限直线", "[L]直线", "无限直线 [L] · 点击两点", chart.OverlayExtendedLine, "点击两点绘制无限延伸直线", 54},
 	{"channel", "平行通道", "[C]通道", "平行通道 [C] · 依次点击三点", chart.OverlayParallelChannel, "依次点击三点绘制平行通道", 54},
 	{"hray", "水平射线", "[E]水射", "水平射线 [E] · 点击起点向右延伸", chart.OverlayHorizontalRay, "点击起点绘制水平射线", 54},
 	{"note", "标注", "[N]标注", "价格/文字标注 [N] · 点击 K 线添加标注", chart.OverlayTextAnnotation, "点击 K 线添加价格标注", 54},
@@ -99,14 +99,7 @@ func magnetLabelZH(m chart.MagnetMode) string {
 }
 
 func tooltipModeLabelZH(m chart.TooltipMode) string {
-	switch m {
-	case chart.TooltipFixed:
-		return "提示:顶栏"
-	case chart.TooltipNone:
-		return "提示:隐藏"
-	default:
-		return "提示:悬浮"
-	}
+	return "提示:" + tooltipModeNameZH(m)
 }
 
 func tooltipModeNameZH(m chart.TooltipMode) string {
@@ -121,32 +114,12 @@ func tooltipModeNameZH(m chart.TooltipMode) string {
 }
 
 func drawingKindZH(k string) string {
-	switch k {
-	case chart.OverlayHorizontalLine:
-		return "水平线"
-	case chart.OverlayTrendLine:
-		return "趋势线"
-	case chart.OverlayVerticalLine:
-		return "垂直线"
-	case chart.OverlayRectangle:
-		return "矩形"
-	case chart.OverlayFibonacciRetracement:
-		return "斐波那契"
-	case chart.OverlayRayLine:
-		return "射线"
-	case chart.OverlayExtendedLine:
-		return "无限直线"
-	case chart.OverlayParallelChannel:
-		return "平行通道"
-	case chart.OverlayHorizontalRay:
-		return "水平射线"
-	case chart.OverlayTextAnnotation:
-		return "标注"
-	case kindRiskRewardBox:
-		return "盈亏比框"
-	default:
-		return k
+	for _, td := range drawingTools {
+		if td.kind == k {
+			return td.name
+		}
 	}
+	return k
 }
 
 func buildCompareBars(primary []chart.Bar) []chart.Bar {

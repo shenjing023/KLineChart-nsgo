@@ -129,12 +129,9 @@ func (a *workstationApp) chartStageNodes() []core.Node {
 		// Main chart slot stays mounted across all skin switches.
 		core.View{
 			StyleFunc: func() core.Style {
-				id := a.skinSig.Get()
-				sz := a.winSize.Get()
-				s := lookupSkin(id)
-				f := computeLayout(id, float64(sz.Width), float64(sz.Height), a.inspectorOpen.Get())
-				mainR, _, _ := splitRects(f.chart, a.splitVisible.Get())
-				return rectStyle(mainR, s.theme.Background)
+				st := a.layoutMemo.Get()
+				mainR, _, _ := splitRects(st.frame.chart, a.splitVisible.Get())
+				return rectStyle(mainR, st.skin.theme.Background)
 			},
 			Children: []core.Node{a.c.View()},
 		},
@@ -142,23 +139,17 @@ func (a *workstationApp) chartStageNodes() []core.Node {
 		core.View{
 			PointerEvents: core.PointerEventsNone,
 			StyleFunc: func() core.Style {
-				id := a.skinSig.Get()
-				sz := a.winSize.Get()
-				s := lookupSkin(id)
-				f := computeLayout(id, float64(sz.Width), float64(sz.Height), a.inspectorOpen.Get())
-				_, _, divR := splitRects(f.chart, a.splitVisible.Get())
-				return rectStyle(divR, s.border)
+				st := a.layoutMemo.Get()
+				_, _, divR := splitRects(st.frame.chart, a.splitVisible.Get())
+				return rectStyle(divR, st.skin.border)
 			},
 		},
 		// Secondary 1h chart mounted in an isolated Dynamic sub-scope for SyncGroup auto-detach.
 		core.View{
 			StyleFunc: func() core.Style {
-				id := a.skinSig.Get()
-				sz := a.winSize.Get()
-				s := lookupSkin(id)
-				f := computeLayout(id, float64(sz.Width), float64(sz.Height), a.inspectorOpen.Get())
-				_, subR, _ := splitRects(f.chart, a.splitVisible.Get())
-				return rectStyle(subR, s.theme.Background)
+				st := a.layoutMemo.Get()
+				_, subR, _ := splitRects(st.frame.chart, a.splitVisible.Get())
+				return rectStyle(subR, st.skin.theme.Background)
 			},
 			Children: []core.Node{core.Dynamic(func(sc *core.Scope) core.Node {
 				if !a.splitVisible.Get() {
@@ -175,10 +166,7 @@ func (a *workstationApp) chartStageNodes() []core.Node {
 						TestID: "work-sub-chart",
 						Theme:  &th,
 					})
-					sub.SetRightOffsetBars(8)
-					sub.SetCursorAxisBadgesVisible(true)
-					sub.SetLastPriceLineVisible(true)
-					sub.SetPaneLegendsVisible(true)
+					configureChartCommon(sub)
 					_ = sub.SetTooltipMode(a.c.TooltipMode())
 					subSym := a.meta.Symbol
 					if subSym == "" {
@@ -199,63 +187,68 @@ func (a *workstationApp) chartStageNodes() []core.Node {
 	}
 }
 
+func (a *workstationApp) simpleTopBar(
+	sc *core.Scope, s skinSpec, f layoutRects,
+	pad, symW, ohlcvW, topWide, row2Top, rightW float64,
+	rightNodes []core.Node,
+) []core.Node {
+	w := f.top.w
+	tf := a.timeframeBar(sc, s, false)
+	rightStyle := core.Style{
+		Position:  core.Absolute,
+		Left:      core.Pt(core.Points(max(pad, w-rightW-pad))),
+		Top:       core.Pt(core.Points(topWide)),
+		Direction: core.Row,
+		Gap:       6,
+	}
+	if f.narrow {
+		rightStyle.Top = core.Pt(8)
+		row2 := []core.Node{}
+		if tf != nil {
+			row2 = append(row2, tf, toolbarSep(28, s.border))
+		}
+		row2 = append(row2, ohlcvCanvas(a.c, s, a.latestQuote, max(200, w-220), 28, false))
+		return []core.Node{
+			core.View{
+				Style:    core.Style{Position: core.Absolute, Left: core.Pt(core.Points(pad)), Top: core.Pt(8)},
+				Children: []core.Node{symbolHeader(a.c, s, a.latestQuote, symW, 28)},
+			},
+			core.View{Style: rightStyle, Children: rightNodes},
+			core.View{
+				Style:    core.Style{Position: core.Absolute, Left: core.Pt(core.Points(pad)), Top: core.Pt(core.Points(row2Top)), Direction: core.Row, Gap: 4},
+				Children: row2,
+			},
+		}
+	}
+	left := []core.Node{symbolHeader(a.c, s, a.latestQuote, symW, 28)}
+	if tf != nil {
+		left = append(left, toolbarSep(28, s.border), tf)
+	}
+	left = append(left, toolbarSep(28, s.border), ohlcvCanvas(a.c, s, a.latestQuote, ohlcvW, 28, false))
+	return []core.Node{
+		core.View{
+			Style:    core.Style{Position: core.Absolute, Left: core.Pt(core.Points(pad)), Top: core.Pt(core.Points(topWide)), Direction: core.Row, Gap: 4},
+			Children: left,
+		},
+		core.View{Style: rightStyle, Children: rightNodes},
+	}
+}
+
 func (a *workstationApp) topBarNode() core.Node {
 	return core.View{
 		StyleFunc: func() core.Style {
-			id := a.skinSig.Get()
-			sz := a.winSize.Get()
-			s := lookupSkin(id)
-			f := computeLayout(id, float64(sz.Width), float64(sz.Height), a.inspectorOpen.Get())
-			return rectStyle(f.top, s.chromeBG)
+			st := a.layoutMemo.Get()
+			return rectStyle(st.frame.top, st.skin.chromeBG)
 		},
 		Children: []core.Node{core.Dynamic(func(sc *core.Scope) core.Node {
-			id := a.skinSig.Get()
-			sz := a.winSize.Get()
-			s := lookupSkin(id)
-			f := computeLayout(id, float64(sz.Width), float64(sz.Height), a.inspectorOpen.Get())
+			st := a.layoutMemo.Get()
+			id, s, f := st.id, st.skin, st.frame
 			w := f.top.w
 
 			var children []core.Node
 			switch id {
 			case skinPaper:
-				tf := a.timeframeBar(sc, s, false)
-				if f.narrow {
-					row2 := []core.Node{}
-					if tf != nil {
-						row2 = append(row2, tf, toolbarSep(28, s.border))
-					}
-					row2 = append(row2, ohlcvCanvas(a.c, s, a.latestQuote, max(200, w-220), 28, false))
-					children = append(children,
-						core.View{
-							Style:    core.Style{Position: core.Absolute, Left: core.Pt(16), Top: core.Pt(8)},
-							Children: []core.Node{symbolHeader(a.c, s, a.latestQuote, 224, 28)},
-						},
-						core.View{
-							Style:    core.Style{Position: core.Absolute, Left: core.Pt(core.Points(max(16, w-skinTrackW-16))), Top: core.Pt(8)},
-							Children: []core.Node{a.skinSwitcher(sc, s, id)},
-						},
-						core.View{
-							Style:    core.Style{Position: core.Absolute, Left: core.Pt(16), Top: core.Pt(44), Direction: core.Row, Gap: 4},
-							Children: row2,
-						},
-					)
-				} else {
-					left := []core.Node{symbolHeader(a.c, s, a.latestQuote, 224, 28)}
-					if tf != nil {
-						left = append(left, toolbarSep(28, s.border), tf)
-					}
-					left = append(left, toolbarSep(28, s.border), ohlcvCanvas(a.c, s, a.latestQuote, 360, 28, false))
-					children = append(children,
-						core.View{
-							Style:    core.Style{Position: core.Absolute, Left: core.Pt(16), Top: core.Pt(10), Direction: core.Row, Gap: 4},
-							Children: left,
-						},
-						core.View{
-							Style:    core.Style{Position: core.Absolute, Left: core.Pt(core.Points(max(16, w-skinTrackW-16))), Top: core.Pt(10)},
-							Children: []core.Node{a.skinSwitcher(sc, s, id)},
-						},
-					)
-				}
+				children = a.simpleTopBar(sc, s, f, 16, 224, 360, 10, 44, skinTrackW, []core.Node{a.skinSwitcher(sc, s, id)})
 			case skinStudio:
 				panelBtn := flatButton(sc, btnOpts{
 					id: "inspector-toggle", w: 50, h: 28, variant: btnCard, skin: s,
@@ -268,45 +261,7 @@ func (a *workstationApp) topBarNode() core.Node {
 					},
 					onClick: a.toggleInspector,
 				})
-				rightW := skinTrackW + 6 + 50
-				tf := a.timeframeBar(sc, s, false)
-				if f.narrow {
-					row2 := []core.Node{}
-					if tf != nil {
-						row2 = append(row2, tf, toolbarSep(28, s.border))
-					}
-					row2 = append(row2, ohlcvCanvas(a.c, s, a.latestQuote, max(200, w-220), 28, false))
-					children = append(children,
-						core.View{
-							Style:    core.Style{Position: core.Absolute, Left: core.Pt(12), Top: core.Pt(8)},
-							Children: []core.Node{symbolHeader(a.c, s, a.latestQuote, 220, 28)},
-						},
-						core.View{
-							Style:    core.Style{Position: core.Absolute, Left: core.Pt(core.Points(max(12, w-rightW-12))), Top: core.Pt(8), Direction: core.Row, Gap: 6},
-							Children: []core.Node{a.skinSwitcher(sc, s, id), panelBtn},
-						},
-						core.View{
-							Style:    core.Style{Position: core.Absolute, Left: core.Pt(12), Top: core.Pt(42), Direction: core.Row, Gap: 4},
-							Children: row2,
-						},
-					)
-				} else {
-					left := []core.Node{symbolHeader(a.c, s, a.latestQuote, 220, 28)}
-					if tf != nil {
-						left = append(left, toolbarSep(28, s.border), tf)
-					}
-					left = append(left, toolbarSep(28, s.border), ohlcvCanvas(a.c, s, a.latestQuote, 350, 28, false))
-					children = append(children,
-						core.View{
-							Style:    core.Style{Position: core.Absolute, Left: core.Pt(12), Top: core.Pt(8), Direction: core.Row, Gap: 4},
-							Children: left,
-						},
-						core.View{
-							Style:    core.Style{Position: core.Absolute, Left: core.Pt(core.Points(max(12, w-rightW-12))), Top: core.Pt(8), Direction: core.Row, Gap: 6},
-							Children: []core.Node{a.skinSwitcher(sc, s, id), panelBtn},
-						},
-					)
-				}
+				children = a.simpleTopBar(sc, s, f, 12, 220, 350, 8, 42, skinTrackW+6+50, []core.Node{a.skinSwitcher(sc, s, id), panelBtn})
 			case skinTerminal:
 				tf := a.timeframeBar(sc, s, false)
 				row1Left := []core.Node{symbolHeader(a.c, s, a.latestQuote, 220, 28)}
@@ -319,7 +274,7 @@ func (a *workstationApp) topBarNode() core.Node {
 				row2 := make([]core.Node, 0, 32)
 				row2 = append(row2, a.navGroup(sc, s, btnCard)...)
 				row2 = append(row2, toolbarSep(26, s.border))
-				row2 = append(row2, a.termDrawGroup(sc, s)...)
+				row2 = append(row2, a.drawToolGroup(sc, s, false, 24, false)...)
 				row2 = append(row2, toolbarSep(26, s.border))
 				row2 = append(row2, a.v05Group(sc, s, btnCard)...)
 				row2 = append(row2, toolbarSep(26, s.border))
@@ -402,21 +357,16 @@ func (a *workstationApp) topBarNode() core.Node {
 func (a *workstationApp) leftRailNode() core.Node {
 	return core.View{
 		StyleFunc: func() core.Style {
-			id := a.skinSig.Get()
-			sz := a.winSize.Get()
-			s := lookupSkin(id)
-			f := computeLayout(id, float64(sz.Width), float64(sz.Height), a.inspectorOpen.Get())
-			return rectStyle(f.left, s.chromeBG)
+			st := a.layoutMemo.Get()
+			return rectStyle(st.frame.left, st.skin.chromeBG)
 		},
 		Children: []core.Node{core.Dynamic(func(sc *core.Scope) core.Node {
-			id := a.skinSig.Get()
-			sz := a.winSize.Get()
-			f := computeLayout(id, float64(sz.Width), float64(sz.Height), a.inspectorOpen.Get())
+			st := a.layoutMemo.Get()
+			s, f := st.skin, st.frame
 			if f.left.w <= 0 {
 				return nil
 			}
-			s := lookupSkin(id)
-			items := a.iconDrawGroup(sc, s, 32, true)
+			items := a.drawToolGroup(sc, s, true, 32, true)
 			return core.View{
 				Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)},
 				Children: []core.Node{
@@ -436,20 +386,15 @@ func (a *workstationApp) leftRailNode() core.Node {
 func (a *workstationApp) inspectorPanelNode() core.Node {
 	return core.View{
 		StyleFunc: func() core.Style {
-			id := a.skinSig.Get()
-			sz := a.winSize.Get()
-			s := lookupSkin(id)
-			f := computeLayout(id, float64(sz.Width), float64(sz.Height), a.inspectorOpen.Get())
-			return rectStyle(f.right, s.chromeBG)
+			st := a.layoutMemo.Get()
+			return rectStyle(st.frame.right, st.skin.chromeBG)
 		},
 		Children: []core.Node{core.Dynamic(func(sc *core.Scope) core.Node {
-			id := a.skinSig.Get()
-			sz := a.winSize.Get()
-			f := computeLayout(id, float64(sz.Width), float64(sz.Height), a.inspectorOpen.Get())
+			st := a.layoutMemo.Get()
+			s, f := st.skin, st.frame
 			if !f.showInspector {
 				return nil
 			}
-			s := lookupSkin(id)
 
 			// Card 1: Playback & progress
 			summary := quoteSummaryCard(s, a.latestQuote, func() (int, int) {
@@ -639,21 +584,16 @@ func (a *workstationApp) inspectorPanelNode() core.Node {
 func (a *workstationApp) bottomBarNode() core.Node {
 	return core.View{
 		StyleFunc: func() core.Style {
-			id := a.skinSig.Get()
-			sz := a.winSize.Get()
-			s := lookupSkin(id)
-			f := computeLayout(id, float64(sz.Width), float64(sz.Height), a.inspectorOpen.Get())
-			bg := s.chromeBG
-			if f.showBottomDock {
-				bg = s.appBG
+			st := a.layoutMemo.Get()
+			bg := st.skin.chromeBG
+			if st.frame.showBottomDock {
+				bg = st.skin.appBG
 			}
-			return rectStyle(f.bottom, bg)
+			return rectStyle(st.frame.bottom, bg)
 		},
 		Children: []core.Node{core.Dynamic(func(sc *core.Scope) core.Node {
-			id := a.skinSig.Get()
-			sz := a.winSize.Get()
-			s := lookupSkin(id)
-			f := computeLayout(id, float64(sz.Width), float64(sz.Height), a.inspectorOpen.Get())
+			st := a.layoutMemo.Get()
+			id, s, f := st.id, st.skin, st.frame
 			w := f.bottom.w
 
 			var children []core.Node
@@ -664,7 +604,7 @@ func (a *workstationApp) bottomBarNode() core.Node {
 				controls = append(controls, a.navGroup(sc, s, btnGhost)...)
 				controls = append(controls, toolbarSep(26, s.border))
 				if id == skinPaper {
-					controls = append(controls, a.iconDrawGroup(sc, s, 26, false)...)
+					controls = append(controls, a.drawToolGroup(sc, s, true, 26, false)...)
 					controls = append(controls, toolbarSep(26, s.border))
 				}
 				controls = append(controls, a.viewGroup(sc, s, btnGhost)...)

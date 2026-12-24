@@ -150,6 +150,20 @@ type workstationApp struct {
 	splitEnabled   *core.Signal[bool]
 	syncTimeRange  *core.Signal[bool]
 	splitVisible   *core.Memo[bool]
+	layoutMemo     *core.Memo[layoutState]
+}
+
+type layoutState struct {
+	id    skinID
+	skin  skinSpec
+	frame layoutRects
+}
+
+func configureChartCommon(c *chart.Chart) {
+	c.SetRightOffsetBars(8)
+	c.SetCursorAxisBadgesVisible(true)
+	c.SetLastPriceLineVisible(true)
+	c.SetPaneLegendsVisible(true)
 }
 
 func parsePriceStyle(raw string) (chart.PriceStyle, bool) {
@@ -215,10 +229,7 @@ func newWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawing
 		TestID: "work-chart",
 		Theme:  &initTheme,
 	})
-	c.SetRightOffsetBars(8)
-	c.SetCursorAxisBadgesVisible(true)
-	c.SetLastPriceLineVisible(true)
-	c.SetPaneLegendsVisible(true)
+	configureChartCommon(c)
 	mustSetup(c.RegisterOverlay(riskRewardBoxSpec{}))
 	if o.style != "" {
 		_ = c.SetPriceStyle(o.style)
@@ -264,6 +275,15 @@ func newWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawing
 	}
 	a.splitVisible = core.NewMemo(cx, func() bool {
 		return !a.o.externalData && a.o.feed == nil && a.splitEnabled.Get() && float64(a.winSize.Get().Width) >= 760
+	})
+	a.layoutMemo = core.NewMemo(cx, func() layoutState {
+		id := a.skinSig.Get()
+		sz := a.winSize.Get()
+		return layoutState{
+			id:    id,
+			skin:  lookupSkin(id),
+			frame: computeLayout(id, float64(sz.Width), float64(sz.Height), a.inspectorOpen.Get()),
+		}
 	})
 
 	mustSetup(c.AddPane(chart.PaneOptions{ID: "macd", Label: "MACD 12 / 26 / 9"}))

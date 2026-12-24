@@ -236,74 +236,56 @@ func (a *workstationApp) persistGroup(sc *core.Scope, s skinSpec, v btnVariant) 
 	}
 }
 
-func (a *workstationApp) iconDrawGroup(sc *core.Scope, s skinSpec, size float64, rail bool) []core.Node {
-	nodes := make([]core.Node, 0, len(drawingTools)+2)
-	for _, td := range drawingTools {
-		tdef := td
-		nodes = append(nodes, flatButton(sc, btnOpts{
-			id: tdef.id, icon: tdef.id, w: size, h: size, variant: btnGhost,
-			railAccent: rail,
-			active:     func() bool { return a.isToolActive(tdef.kind) },
-			onHover: func(on bool) {
-				if on {
-					a.hoverHint.Set(tdef.hint)
-				} else if a.hoverHint.Get() == tdef.hint {
-					a.hoverHint.Set("")
-				}
-			},
-			onClick: func() { a.armDrawing(tdef.kind, tdef.msg) },
-			skin:    s,
-		}))
+func (a *workstationApp) hoverHintBinder(hint string) func(bool) {
+	return func(on bool) {
+		if on {
+			a.hoverHint.Set(hint)
+		} else if a.hoverHint.Get() == hint {
+			a.hoverHint.Set("")
+		}
 	}
-	const measureHint = "波段测距 [M] · 点击或拖动测量涨跌幅与区间"
-	nodes = append(nodes, flatButton(sc, btnOpts{
-		id: "measure", icon: "measure", w: size, h: size, variant: btnGhost,
-		railAccent: rail,
-		active:     func() bool { return a.c.ActiveTool() == chart.ToolMeasure },
-		onHover: func(on bool) {
-			if on {
-				a.hoverHint.Set(measureHint)
-			} else if a.hoverHint.Get() == measureHint {
-				a.hoverHint.Set("")
-			}
-		},
-		onClick: a.toggleMeasure, skin: s,
-	}))
-	const delHint = "删除选中画线 [Del]"
-	nodes = append(nodes, flatButton(sc, btnOpts{
-		id: "delete", icon: "delete", w: size, h: size, variant: btnGhost,
-		onHover: func(on bool) {
-			if on {
-				a.hoverHint.Set(delHint)
-			} else if a.hoverHint.Get() == delHint {
-				a.hoverHint.Set("")
-			}
-		},
-		onClick: a.deleteDrawing, skin: s,
-	}))
-	return nodes
 }
 
-func (a *workstationApp) termDrawGroup(sc *core.Scope, s skinSpec) []core.Node {
+func (a *workstationApp) drawToolGroup(sc *core.Scope, s skinSpec, iconMode bool, size float64, rail bool) []core.Node {
 	nodes := make([]core.Node, 0, len(drawingTools)+2)
+	makeBtn := func(id, label, hint string, w float64, active func() bool, onClick func()) core.Node {
+		opts := btnOpts{
+			id:      id,
+			w:       w,
+			h:       size,
+			variant: btnCard,
+			active:  active,
+			onClick: onClick,
+			skin:    s,
+		}
+		if iconMode {
+			opts.icon = id
+			opts.w = size
+			opts.variant = btnGhost
+			opts.railAccent = rail
+			opts.onHover = a.hoverHintBinder(hint)
+		} else {
+			opts.label = label
+		}
+		return flatButton(sc, opts)
+	}
+
 	for _, td := range drawingTools {
 		tdef := td
-		nodes = append(nodes, flatButton(sc, btnOpts{
-			id: tdef.id, label: tdef.term, w: tdef.w, h: 24, variant: btnCard,
-			active:  func() bool { return a.isToolActive(tdef.kind) },
-			onClick: func() { a.armDrawing(tdef.kind, tdef.msg) },
-			skin:    s,
-		}))
+		nodes = append(nodes, makeBtn(
+			tdef.id, tdef.term, tdef.hint, tdef.w,
+			func() bool { return a.isToolActive(tdef.kind) },
+			func() { a.armDrawing(tdef.kind, tdef.msg) },
+		))
 	}
-	nodes = append(nodes, flatButton(sc, btnOpts{
-		id: "measure", label: "[M]测距", w: 54, h: 24, variant: btnCard,
-		active:  func() bool { return a.c.ActiveTool() == chart.ToolMeasure },
-		onClick: a.toggleMeasure, skin: s,
-	}))
-	nodes = append(nodes, flatButton(sc, btnOpts{
-		id: "delete", label: "[Del]", w: 42, h: 24, variant: btnCard,
-		onClick: a.deleteDrawing, skin: s,
-	}))
+	nodes = append(nodes,
+		makeBtn(
+			"measure", "[M]测距", "波段测距 [M] · 点击或拖动测量涨跌幅与区间", 54,
+			func() bool { return a.c.ActiveTool() == chart.ToolMeasure },
+			a.toggleMeasure,
+		),
+		makeBtn("delete", "[Del]", "删除选中画线 [Del]", 42, nil, a.deleteDrawing),
+	)
 	return nodes
 }
 

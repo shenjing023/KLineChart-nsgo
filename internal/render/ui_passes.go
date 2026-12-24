@@ -29,8 +29,18 @@ func PaintBadge(p gfx.Painter, b BadgePaint) {
 	p.DrawText(b.Label, gfx.Point{X: b.Width / 2, Y: b.Height / 2}, FontBadge, b.FG, gfx.AlignCenter, gfx.BaselineMiddle)
 }
 
-// LegendToken is one colored label/value segment in a pane legend row.
-type LegendToken struct {
+func placeBadge(p gfx.Painter, x, y float64, b BadgePaint) {
+	if b.Label == "" || b.Width < 12 || b.Height < 10 {
+		return
+	}
+	p.Save()
+	p.Translate(x, y)
+	PaintBadge(p, b)
+	p.Restore()
+}
+
+// TextSpan is one colored text item shared by pane legends, fixed strips, and floating tooltips.
+type TextSpan struct {
 	Text  string
 	Color gfx.Color
 }
@@ -38,11 +48,20 @@ type LegendToken struct {
 // LegendPaint describes a local-origin pane legend bar.
 type LegendPaint struct {
 	Title  string
-	Tokens []LegendToken
+	Tokens []TextSpan
 	FG     gfx.Color
-	BG     gfx.Color
-	Border gfx.Color
 	MaxW   float64
+}
+
+func drawSpanRow(p gfx.Painter, m gfx.TextMeasurer, spans []TextSpan, startX, y, maxW float64) {
+	x := startX
+	for _, tok := range spans {
+		if maxW > 0 && x > maxW-24 {
+			break
+		}
+		p.DrawText(tok.Text, gfx.Point{X: x, Y: y}, FontSmall, tok.Color, gfx.AlignLeft, gfx.BaselineMiddle)
+		x += measureWidth(m, tok.Text, FontSmall) + 10
+	}
 }
 
 // PaintLegend draws a single-row pane legend at local origin (0, 0).
@@ -51,29 +70,17 @@ func PaintLegend(p gfx.Painter, l LegendPaint, m gfx.TextMeasurer) {
 		return
 	}
 	x := 8.0
-	y := 9.0
+	const y = 9.0
 	if l.Title != "" {
 		p.DrawText(l.Title, gfx.Point{X: x, Y: y}, FontSmall, l.FG, gfx.AlignLeft, gfx.BaselineMiddle)
 		x += measureWidth(m, l.Title, FontSmall) + 10
 	}
-	for _, tok := range l.Tokens {
-		if l.MaxW > 0 && x > l.MaxW-24 {
-			break
-		}
-		p.DrawText(tok.Text, gfx.Point{X: x, Y: y}, FontSmall, tok.Color, gfx.AlignLeft, gfx.BaselineMiddle)
-		x += measureWidth(m, tok.Text, FontSmall) + 10
-	}
-}
-
-// TooltipLine is one line in the floating OHLCV tooltip card.
-type TooltipLine struct {
-	Text  string
-	Color gfx.Color
+	drawSpanRow(p, m, l.Tokens, x, y, l.MaxW)
 }
 
 // TooltipPaint describes a local-origin floating tooltip panel.
 type TooltipPaint struct {
-	Lines  []TooltipLine
+	Lines  []TextSpan
 	BG     gfx.Color
 	Border gfx.Color
 	Width  float64
@@ -81,7 +88,7 @@ type TooltipPaint struct {
 }
 
 // MeasureTooltip computes the tight panel dimensions for a floating tooltip.
-func MeasureTooltip(lines []TooltipLine, m gfx.TextMeasurer) (w, h float64) {
+func MeasureTooltip(lines []TextSpan, m gfx.TextMeasurer) (w, h float64) {
 	if len(lines) == 0 {
 		return 0, 0
 	}
@@ -107,7 +114,7 @@ func PaintTooltip(p gfx.Painter, tp TooltipPaint) {
 
 // FixedTooltipPaint describes the fixed top OHLCV strip drawn at local origin (0, 0).
 type FixedTooltipPaint struct {
-	Tokens []LegendToken
+	Tokens []TextSpan
 	BG     gfx.Color
 	Width  float64
 	Height float64
@@ -121,15 +128,7 @@ func PaintFixedTooltip(p gfx.Painter, fp FixedTooltipPaint, m gfx.TextMeasurer) 
 	if fp.BG.Alpha() > 0 {
 		p.FillRects(fp.BG, []gfx.Rect{{X: 0, Y: 0, W: fp.Width, H: fp.Height}})
 	}
-	x := 10.0
-	y := fp.Height / 2
-	for _, tok := range fp.Tokens {
-		if x > fp.Width-24 {
-			break
-		}
-		p.DrawText(tok.Text, gfx.Point{X: x, Y: y}, FontSmall, tok.Color, gfx.AlignLeft, gfx.BaselineMiddle)
-		x += measureWidth(m, tok.Text, FontSmall) + 10
-	}
+	drawSpanRow(p, m, fp.Tokens, 10.0, fp.Height/2, fp.Width)
 }
 
 // MeasurePaint describes an active or settled measure ruler overlay.
@@ -159,9 +158,9 @@ func PaintMeasure(p gfx.Painter, m MeasurePaint, px gfx.PixelAlign, measurer gfx
 	p.RoundRectPanel(gfx.Rect{X: x0, Y: y0, W: max(1, x1-x0), H: max(1, y1-y0)}, 0, m.Fill, m.Stroke, px.Width())
 	p.StrokeSegments(m.Stroke, px.Width(), []float64{4, 3}, []gfx.Segment{{X1: m.X1, Y1: m.Y1, X2: m.X2, Y2: m.Y2}})
 	if len(m.Lines) > 0 {
-		lines := make([]TooltipLine, len(m.Lines))
+		lines := make([]TextSpan, len(m.Lines))
 		for i, s := range m.Lines {
-			lines[i] = TooltipLine{Text: s, Color: m.LabelFG}
+			lines[i] = TextSpan{Text: s, Color: m.LabelFG}
 		}
 		tw, th := MeasureTooltip(lines, measurer)
 		lx := (x0 + x1 - tw) / 2
@@ -180,26 +179,21 @@ func PaintMeasure(p gfx.Painter, m MeasurePaint, px gfx.PixelAlign, measurer gfx
 	p.Restore()
 }
 
-// HoverUIPaint holds transient interactive highlights (box zoom, divider guide, magnet ring, hover outline).
+// HoverUIPaint holds transient interactive feedback (box zoom, divider guide, magnet ring).
 type HoverUIPaint struct {
-	BoxZoom        *gfx.Rect
-	BoxZoomFill    gfx.Color
-	BoxZoomStroke  gfx.Color
-	DividerGuideY  float64
-	DividerLeft    float64
-	DividerRight   float64
-	DividerColor   gfx.Color
-	MagnetPoint    *gfx.Point
-	MagnetColor    gfx.Color
-	HoverHighlight *gfx.Rect
-	HoverColor     gfx.Color
+	BoxZoom       *gfx.Rect
+	BoxZoomFill   gfx.Color
+	BoxZoomStroke gfx.Color
+	DividerGuideY float64
+	DividerLeft   float64
+	DividerRight  float64
+	DividerColor  gfx.Color
+	MagnetPoint   *gfx.Point
+	MagnetColor   gfx.Color
 }
 
 // PaintHoverUI draws transient interaction feedback without touching base or overlay layers.
 func PaintHoverUI(p gfx.Painter, h HoverUIPaint, px gfx.PixelAlign) {
-	if h.HoverHighlight != nil && !h.HoverHighlight.Empty() {
-		p.RoundRectPanel(*h.HoverHighlight, 2, 0, h.HoverColor, 1.5)
-	}
 	if h.BoxZoom != nil && !h.BoxZoom.Empty() {
 		p.RoundRectPanel(*h.BoxZoom, 0, h.BoxZoomFill, h.BoxZoomStroke, px.Width())
 	}
@@ -252,24 +246,19 @@ func (pl *Pipeline) passLastPrice(p gfx.Painter, req *FrameRequest) {
 	})
 	bw := g.RightAxisW - 2
 	bh := min(badgeHeight, ax.Bottom-ax.Top)
-	if bw >= 12 && bh >= 10 {
-		by := min(ax.Bottom-bh, max(ax.Top, sy-bh/2))
-		p.Save()
-		p.Translate(g.PlotRight()+1, by)
-		PaintBadge(p, BadgePaint{
-			Label:  FormatAxisValue(scale, bar.Close, ax.Spec.Precision, ax.Spec.UnitSuffix),
-			Width:  bw,
-			Height: bh,
-			FG:     req.Theme.Background,
-			BG:     ink,
-			Border: req.Theme.Grid,
-		})
-		p.Restore()
-	}
+	by := min(ax.Bottom-bh, max(ax.Top, sy-bh/2))
+	placeBadge(p, g.PlotRight()+1, by, BadgePaint{
+		Label:  FormatAxisValue(scale, bar.Close, ax.Spec.Precision, ax.Spec.UnitSuffix),
+		Width:  bw,
+		Height: bh,
+		FG:     req.Theme.Background,
+		BG:     ink,
+		Border: req.Theme.Grid,
+	})
 }
 
 // BuildOHLCVLines builds the 5-line tooltip text for bar index (shared by floating tooltip and tests).
-func BuildOHLCVLines(store *data.Store, index int, precision int, loc *time.Location, theme Theme) []TooltipLine {
+func BuildOHLCVLines(store *data.Store, index int, precision int, loc *time.Location, theme Theme) []TextSpan {
 	if store == nil || index < 0 || index >= store.Len() {
 		return nil
 	}
@@ -285,7 +274,7 @@ func BuildOHLCVLines(store *data.Store, index int, precision int, loc *time.Loca
 			chgColor = theme.Falling
 		}
 	}
-	return []TooltipLine{
+	return []TextSpan{
 		{Text: FormatDate(b.Timestamp, loc, "2006-01-02 15:04"), Color: theme.Muted},
 		{Text: "O " + FormatPrice(b.Open, precision) + "  H " + FormatPrice(b.High, precision), Color: theme.Text},
 		{Text: "L " + FormatPrice(b.Low, precision) + "  C " + FormatPrice(b.Close, precision), Color: theme.Text},
@@ -308,7 +297,7 @@ func (pl *Pipeline) passLegends(p gfx.Painter, req *FrameRequest) {
 		if pane.Bottom <= pane.Top+14 {
 			continue
 		}
-		var tokens []LegendToken
+		var tokens []TextSpan
 		paletteIdx := 0
 		for _, spec := range series {
 			if spec.Hidden || spec.Pane != pane.ID {
@@ -335,14 +324,14 @@ func (pl *Pipeline) passLegends(p gfx.Painter, req *FrameRequest) {
 						if lbl == "" {
 							lbl = string(spec.ID)
 						}
-						tokens = append(tokens, LegendToken{
+						tokens = append(tokens, TextSpan{
 							Text:  fmt.Sprintf("%s %s", lbl, FormatShortNumber(v)),
 							Color: col,
 						})
 					}
 				}
 			case scene.SourcePrimaryVolume:
-				tokens = append(tokens, LegendToken{
+				tokens = append(tokens, TextSpan{
 					Text:  "VOL " + FormatVolume(req.Primary.Volume(idx)),
 					Color: req.Theme.Muted,
 				})
@@ -372,7 +361,7 @@ func (pl *Pipeline) passTooltip(p gfx.Painter, req *FrameRequest) {
 	}
 	if req.TooltipMode == TooltipFixed {
 		b := req.Primary.Bar(idx)
-		tokens := []LegendToken{
+		tokens := []TextSpan{
 			{Text: FormatDate(b.Timestamp, req.Timezone, "2006-01-02 15:04"), Color: req.Theme.Muted},
 			{Text: "O " + FormatPrice(b.Open, req.Precision), Color: req.Theme.Text},
 			{Text: "H " + FormatPrice(b.High, req.Precision), Color: req.Theme.Text},
@@ -449,9 +438,7 @@ func (pl *Pipeline) passCursorBadges(p gfx.Painter, req *FrameRequest) {
 		lbl := FormatDate(req.Primary.Timestamp(cur.Index), req.Timezone, "2006-01-02 15:04")
 		bw := max(64.0, measureWidth(req.Measurer, lbl, FontBadge)+12)
 		bx := max(g.PlotLeft, min(g.PlotRight()-bw, cx-bw/2))
-		p.Save()
-		p.Translate(bx, g.Bottom()+3)
-		PaintBadge(p, BadgePaint{
+		placeBadge(p, bx, g.Bottom()+3, BadgePaint{
 			Label:  lbl,
 			Width:  bw,
 			Height: badgeHeight,
@@ -459,7 +446,6 @@ func (pl *Pipeline) passCursorBadges(p gfx.Painter, req *FrameRequest) {
 			BG:     req.Theme.Tooltip,
 			Border: req.Theme.Grid,
 		})
-		p.Restore()
 	}
 	// Value badge on the active pane's primary axis.
 	if cur.Remote {
@@ -497,20 +483,22 @@ func (pl *Pipeline) passCursorBadges(p gfx.Painter, req *FrameRequest) {
 		bx = 1
 	}
 	bh := min(badgeHeight, ax.Bottom-ax.Top)
-	if bw >= 12 && bh >= 10 {
-		by := min(ax.Bottom-bh, max(ax.Top, cur.Y-bh/2))
-		p.Save()
-		p.Translate(bx, by)
-		PaintBadge(p, BadgePaint{
-			Label:  lbl,
-			Width:  bw,
-			Height: bh,
-			FG:     req.Theme.Text,
-			BG:     req.Theme.Tooltip,
-			Border: req.Theme.Grid,
-		})
-		p.Restore()
+	by := min(ax.Bottom-bh, max(ax.Top, cur.Y-bh/2))
+	placeBadge(p, bx, by, BadgePaint{
+		Label:  lbl,
+		Width:  bw,
+		Height: bh,
+		FG:     req.Theme.Text,
+		BG:     req.Theme.Tooltip,
+		Border: req.Theme.Grid,
+	})
+}
+
+func fallbackTextWidth(text string, size float64) float64 {
+	if size <= 0 {
+		size = 11
 	}
+	return float64(len([]rune(text))) * size * 0.6
 }
 
 func measureWidth(m gfx.TextMeasurer, text string, font gfx.FontSpec) float64 {
@@ -520,9 +508,5 @@ func measureWidth(m gfx.TextMeasurer, text string, font gfx.FontSpec) float64 {
 	if m != nil {
 		return m.MeasureText(text, font).Width
 	}
-	size := font.Size
-	if size <= 0 {
-		size = 11
-	}
-	return float64(len([]rune(text))) * size * 0.6
+	return fallbackTextWidth(text, font.Size)
 }
