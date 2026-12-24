@@ -452,9 +452,10 @@ func (c *Chart) View() core.Node {
 			}},
 
 			// 3. Retained PanSlab container clipped at [PlotLeft, PlotLeft+PlotWidth].
+			// When opaque background is active, -pan paints its own background+grid+series+timeAxis
+			// so -plot, -tail, and -last-price require ZERO re-recording on drag start!
 			core.View{PointerEvents: core.PointerEventsNone, StyleFunc: func() core.Style {
-				c.panTransformRev.Get()
-				c.baseRev.Get()
+				c.panSlabRev.Get()
 				s := core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Height: core.Pct(100), Overflow: core.Hidden, Width: core.Pt(0)}
 				if c.panSlab != nil {
 					if snap := c.frame.Snapshot(); snap.Layout != nil {
@@ -466,7 +467,7 @@ func (c *Chart) View() core.Node {
 			}, Children: []core.Node{
 				core.Canvas{TestID: id + "-pan", StyleFunc: func() core.Style {
 					c.panTransformRev.Get()
-					c.baseRev.Get()
+					c.panSlabRev.Get()
 					s := core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Height: core.Pct(100), Width: core.Pt(0)}
 					if c.panSlab != nil {
 						if snap := c.frame.Snapshot(); snap.Layout != nil {
@@ -477,7 +478,7 @@ func (c *Chart) View() core.Node {
 					}
 					return s
 				}, Draw: func(d *core.Drawing, _ core.Size) {
-					c.baseRev.Get()
+					c.panSlabRev.Get()
 					c.overlayRev.Get()
 					if c.panSlab == nil {
 						return
@@ -485,8 +486,14 @@ func (c *Chart) View() core.Node {
 					slabLayout := c.panSlab.Layout
 					slabLayout.PlotLeft = 0
 					px := gfx.NewPixelAlign(c.pixelRatio(), c.panSlab.Layout.PlotLeft)
+					np := render.NewNSGoPainter(d)
+					bg := gfx.Color(c.theme.Background)
+					if bg.Alpha() > 0 {
+						top := slabLayout.Top()
+						np.FillRects(bg, []gfx.Rect{{X: 0, Y: top, W: slabLayout.PlotWidth, H: max(0, slabLayout.Height-top)}})
+					}
 					req := c.makeFrameRequest(slabLayout, c.panSlab.Scales, px, measurer, false)
-					c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopePanSlab, &req)
+					c.pipeline.Execute(np, render.ScopeGrid|render.ScopePanSlab, &req)
 				}},
 			}},
 
@@ -508,31 +515,41 @@ func (c *Chart) View() core.Node {
 				}},
 			}},
 
-			// 5. Last price dashed line & badge (isolated on tailRev + baseRev, never cursorRev).
-			core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: []core.Node{
-				core.Canvas{Style: full, TestID: id + "-last-price", Draw: func(d *core.Drawing, _ core.Size) {
-					c.baseRev.Get()
-					c.tailRev.Get()
-					if !c.showLastPrice {
-						return
-					}
-					snap := c.frame.Snapshot()
-					if snap.Layout == nil {
-						return
-					}
-					px := gfx.NewPixelAlign(c.pixelRatio(), 0)
-					req := c.makeFrameRequest(*snap.Layout, c.activeScales(snap), px, measurer, false)
-					c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopeLastPrice, &req)
-				}},
-			}},
+			// 5. Last price dashed line & badge (mounted on demand via bool signal; zero unmount/remount on 10Hz ticks).
+			core.Dynamic(func(_ *core.Scope) core.Node {
+				if !c.lastPriceMount.Get() {
+					return nil
+				}
+				return core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: []core.Node{
+					core.Canvas{Style: full, TestID: id + "-last-price", Draw: func(d *core.Drawing, _ core.Size) {
+						c.tailRev.Get()
+						c.chromeRev.Get()
+						c.baseRev.Get()
+						if !c.showLastPrice {
+							return
+						}
+						snap := c.frame.Snapshot()
+						if snap.Layout == nil {
+							return
+						}
+						px := gfx.NewPixelAlign(c.pixelRatio(), 0)
+						req := c.makeFrameRequest(*snap.Layout, c.activeScales(snap), px, measurer, false)
+						c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopeLastPrice, &req)
+					}},
+				}}
+			}),
 
-			// 6. Persistent overlays & markers (isolated on overlayRev; hidden during panSlab slide).
-			core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: []core.Node{
+			// 6. Persistent overlays & markers (isolated on overlayRev; hidden via StyleFunc during panSlab slide).
+			core.View{PointerEvents: core.PointerEventsNone, StyleFunc: func() core.Style {
+				c.panSlabRev.Get()
+				s := abs
+				if c.panSlab != nil {
+					s.Width = core.Pt(0)
+				}
+				return s
+			}, Children: []core.Node{
 				core.Canvas{Style: full, TestID: id + "-drawings", Draw: func(d *core.Drawing, _ core.Size) {
 					c.overlayRev.Get()
-					if c.panSlab != nil {
-						return
-					}
 					snap := c.frame.Snapshot()
 					if snap.Layout == nil || snap.Scales == nil {
 						return
@@ -543,42 +560,58 @@ func (c *Chart) View() core.Node {
 				}},
 			}},
 
-			// 7. Measure ruler layer (driven by measureMemo so idle hover never re-records settled measure).
-			core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: []core.Node{
-				core.Canvas{Style: full, TestID: id + "-measure", Draw: func(d *core.Drawing, _ core.Size) {
-					c.measureMemo.Get()
-					if c.panSlab != nil || !c.interact.Measure().Visible {
-						return
-					}
-					snap := c.frame.Snapshot()
-					if snap.Layout == nil || snap.Scales == nil {
-						return
-					}
-					px := gfx.NewPixelAlign(c.pixelRatio(), 0)
-					req := c.makeFrameRequest(*snap.Layout, snap.Scales.Scales, px, measurer, false)
-					c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopeMeasure, &req)
-				}},
-			}},
-
-			// 8. Transient interaction UI (box zoom, divider guide, magnet snap, hover halo).
-			core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: []core.Node{
-				core.Canvas{Style: full, TestID: id + "-interact", Draw: func(d *core.Drawing, _ core.Size) {
-					c.overlayUIMemo.Get()
-					c.hoverMemo.Get()
-					snap := c.frame.Snapshot()
-					if snap.Layout == nil {
-						return
-					}
-					px := gfx.NewPixelAlign(c.pixelRatio(), 0)
-					req := c.makeFrameRequest(*snap.Layout, c.activeScales(snap), px, measurer, false)
-					c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopeHover, &req)
-				}},
-			}},
-
-			// 9. Fixed top OHLCV bar (mounted dynamically when TooltipFixed is active).
+			// 7. Measure ruler layer (mounted on demand via bool Memo; zero unmount/remount while active).
 			core.Dynamic(func(_ *core.Scope) core.Node {
-				c.chromeRev.Get()
-				if c.tooltipMode != TooltipFixed {
+				if !c.measureMounted.Get() {
+					return nil
+				}
+				return core.View{PointerEvents: core.PointerEventsNone, StyleFunc: func() core.Style {
+					c.panSlabRev.Get()
+					s := abs
+					if c.panSlab != nil {
+						s.Width = core.Pt(0)
+					}
+					return s
+				}, Children: []core.Node{
+					core.Canvas{Style: full, TestID: id + "-measure", Draw: func(d *core.Drawing, _ core.Size) {
+						c.measureMemo.Get()
+						if !c.interact.Measure().Visible {
+							return
+						}
+						snap := c.frame.Snapshot()
+						if snap.Layout == nil || snap.Scales == nil {
+							return
+						}
+						px := gfx.NewPixelAlign(c.pixelRatio(), 0)
+						req := c.makeFrameRequest(*snap.Layout, snap.Scales.Scales, px, measurer, false)
+						c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopeMeasure, &req)
+					}},
+				}}
+			}),
+
+			// 8. Transient interaction UI (mounted on demand via bool Memo; zero GPU layer when idle).
+			core.Dynamic(func(_ *core.Scope) core.Node {
+				if !c.interactMounted.Get() {
+					return nil
+				}
+				return core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: []core.Node{
+					core.Canvas{Style: full, TestID: id + "-interact", Draw: func(d *core.Drawing, _ core.Size) {
+						c.overlayUIMemo.Get()
+						c.hoverMemo.Get()
+						snap := c.frame.Snapshot()
+						if snap.Layout == nil {
+							return
+						}
+						px := gfx.NewPixelAlign(c.pixelRatio(), 0)
+						req := c.makeFrameRequest(*snap.Layout, c.activeScales(snap), px, measurer, false)
+						c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopeHover, &req)
+					}},
+				}}
+			}),
+
+			// 9. Fixed top OHLCV bar (mounted on demand via bool signal; zero unmount/remount on chromeRev).
+			core.Dynamic(func(_ *core.Scope) core.Node {
+				if !c.fixedTipMount.Get() {
 					return nil
 				}
 				return core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: []core.Node{

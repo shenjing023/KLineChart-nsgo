@@ -93,21 +93,26 @@ type Chart struct {
 	history    historyState
 	sync       syncMemberState
 
-	// 6 canvas revision signals + 2 low-frequency metadata signals + internal pan Transform tick.
+	// 6 canvas revision signals + 2 low-frequency metadata signals + internal pan strip signals.
 	baseRev         *core.Signal[uint64]
 	tailRev         *core.Signal[uint64]
 	chromeRev       *core.Signal[uint64]
 	overlayRev      *core.Signal[uint64]
 	interactRev     *core.Signal[uint64]
 	cursorRev       *core.Signal[uint64]
+	panSlabRev      *core.Signal[uint64]
 	panTransformRev *core.Signal[uint64]
 	toolRev         *core.Signal[uint64]
 	overlayMetaRev  *core.Signal[uint64]
 
-	// Comparable downstream Memos isolating hover / measure / transient UI.
-	hoverMemo     *core.Memo[hoverMemoKey]
-	measureMemo   *core.Memo[uint64]
-	overlayUIMemo *core.Memo[overlayUIMemoKey]
+	// Comparable downstream Memos isolating hover / measure / transient UI & Dynamic mount gates.
+	hoverMemo       *core.Memo[hoverMemoKey]
+	measureMemo     *core.Memo[uint64]
+	measureMounted  *core.Memo[bool]
+	overlayUIMemo   *core.Memo[overlayUIMemoKey]
+	interactMounted *core.Memo[bool]
+	lastPriceMount  *core.Signal[bool]
+	fixedTipMount   *core.Signal[bool]
 }
 
 // New creates a Chart bound to the supplied NSGo scope.
@@ -155,9 +160,12 @@ func New(cx *core.Scope, options Options) *Chart {
 		overlayRev:        core.NewSignal(cx, uint64(0)),
 		interactRev:       core.NewSignal(cx, uint64(0)),
 		cursorRev:         core.NewSignal(cx, uint64(0)),
+		panSlabRev:        core.NewSignal(cx, uint64(0)),
 		panTransformRev:   core.NewSignal(cx, uint64(0)),
 		toolRev:           core.NewSignal(cx, uint64(0)),
 		overlayMetaRev:    core.NewSignal(cx, uint64(0)),
+		lastPriceMount:    core.NewSignal(cx, false),
+		fixedTipMount:     core.NewSignal(cx, false),
 	}
 	c.vp.Reset(0)
 	c.registerBuiltinIndicators()
@@ -171,6 +179,10 @@ func New(cx *core.Scope, options Options) *Chart {
 	c.measureMemo = core.NewMemo(cx, func() uint64 {
 		c.interactRev.Get()
 		return c.measureVer
+	})
+	c.measureMounted = core.NewMemo(cx, func() bool {
+		c.measureMemo.Get()
+		return c.interact.Measure().Visible
 	})
 	c.overlayUIMemo = core.NewMemo(cx, func() overlayUIMemoKey {
 		c.interactRev.Get()
@@ -187,6 +199,11 @@ func New(cx *core.Scope, options Options) *Chart {
 			key.magY = mag.Screen.Y
 		}
 		return key
+	})
+	c.interactMounted = core.NewMemo(cx, func() bool {
+		ui := c.overlayUIMemo.Get()
+		hv := c.hoverMemo.Get()
+		return ui.boxActive || ui.divY > 0 || ui.magSnapped || hv.kind != interact.HitNone
 	})
 
 	// Watch window/app lifecycle so Alt+Tab clears modifiers and rolls back drags even when unfocused.
@@ -339,6 +356,7 @@ func (c *Chart) clearPanSlab() bool {
 		return false
 	}
 	c.panSlab = nil
+	bump(c.panSlabRev)
 	return true
 }
 
@@ -643,6 +661,7 @@ func (c *Chart) SetTooltipMode(mode TooltipMode) error {
 		return nil
 	}
 	c.tooltipMode = mode
+	c.fixedTipMount.Set(mode == TooltipFixed)
 	c.commit(gfx.DirtyTheme | gfx.DirtyCursor)
 	return nil
 }
@@ -656,6 +675,7 @@ func (c *Chart) SetLastPriceLineVisible(visible bool) {
 		return
 	}
 	c.showLastPrice = visible
+	c.lastPriceMount.Set(visible)
 	c.commit(gfx.DirtyTail)
 }
 
@@ -790,9 +810,12 @@ func (c *Chart) pointerPan(delta float64) {
 			if scalesWidened {
 				bump(c.chromeRev)
 			}
-			bump(c.baseRev)
+			bump(c.panSlabRev)
+			if gfx.Color(c.theme.Background).Alpha() < 255 {
+				bump(c.baseRev)
+			}
 		}
-		// Pure GPU Transform shift on -pan without re-recording -cursor or -tooltip-fixed.
+		// Pure GPU Transform shift on -pan without re-recording -plot, -cursor, or -tooltip-fixed.
 		bump(c.panTransformRev)
 	})
 }

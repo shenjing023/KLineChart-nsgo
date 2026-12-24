@@ -53,11 +53,13 @@ func TestZeroRerecordInvariants(t *testing.T) {
 
 	plotBefore := app.Find("id:zrr-plot").Drawing
 	drawingsBefore := app.Find("id:zrr-drawings").Drawing
-	measureBefore := app.Find("id:zrr-measure").Drawing
+	if app.Query("id:zrr-measure") != nil {
+		t.Fatal("idle -measure should not be mounted until measure ruler is active")
+	}
 	toolReadsBefore := toolReads
 	metaReadsBefore := metaReads
 
-	// 1. Moving crosshair must NOT re-record -plot, -drawings, -measure, or fire toolRev/overlayMetaRev.
+	// 1. Moving crosshair must NOT re-record -plot, -drawings, mount -measure, or fire toolRev/overlayMetaRev.
 	app.HoverAt("id:zrr", core.Point{X: 400, Y: 200})
 	app.HoverAt("id:zrr", core.Point{X: 460, Y: 220})
 	if app.Find("id:zrr-plot").Drawing != plotBefore {
@@ -66,8 +68,8 @@ func TestZeroRerecordInvariants(t *testing.T) {
 	if app.Find("id:zrr-drawings").Drawing != drawingsBefore {
 		t.Fatal("crosshair hover re-recorded -drawings")
 	}
-	if app.Find("id:zrr-measure").Drawing != measureBefore {
-		t.Fatal("crosshair hover re-recorded -measure")
+	if app.Query("id:zrr-measure") != nil {
+		t.Fatal("crosshair hover mounted -measure")
 	}
 	if toolReads != toolReadsBefore || metaReads != metaReadsBefore {
 		t.Fatalf("high-frequency hover triggered low-frequency metadata signals: tool=%d->%d meta=%d->%d",
