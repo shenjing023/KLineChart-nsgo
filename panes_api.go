@@ -2,6 +2,7 @@ package klinechart
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"strings"
 
@@ -51,24 +52,19 @@ func (c *Chart) AddPane(opts PaneOptions) error {
 	}); err != nil {
 		return err
 	}
-	c.syncViewportWidth()
-	c.clearPanSlab()
-	c.commit(gfx.DirtyLayout | gfx.DirtyScale)
+	c.reconcile(gfx.DirtyLayout|gfx.DirtyScale, reconcileViewportWidth|reconcileClearPanSlab)
 	return nil
 }
 
-// RemovePane removes an empty custom pane (rejecting panes still holding series or overlays)
-// and prunes undo history and markers referencing it.
+// RemovePane removes a custom pane (rejecting panes still holding active data series)
+// and cascade-prunes overlays, undo entries, selection, and markers referencing it.
 func (c *Chart) RemovePane(id PaneID) error {
-	if c.interact.Store().HasPane(scene.PaneID(id)) {
-		return ErrPane
-	}
 	if err := c.scene.RemovePane(scene.PaneID(id)); err != nil {
 		return err
 	}
+	flags := reconcileViewportWidth | reconcileClearPanSlab
 	if c.interact.Store().PrunePane(scene.PaneID(id)) {
-		c.interact.SyncSelection()
-		bump(c.overlayMetaRev)
+		flags |= reconcileSelection | reconcileOverlayMeta
 	}
 	if len(c.markers) > 0 {
 		kept := c.markers[:0]
@@ -79,9 +75,7 @@ func (c *Chart) RemovePane(id PaneID) error {
 		}
 		c.markers = kept
 	}
-	c.syncViewportWidth()
-	c.clearPanSlab()
-	c.commit(gfx.DirtyLayout | gfx.DirtyScale | gfx.DirtyDrawings | gfx.DirtyMarkers)
+	c.reconcile(gfx.DirtyLayout|gfx.DirtyScale|gfx.DirtyDrawings|gfx.DirtyMarkers, flags)
 	return nil
 }
 
@@ -90,8 +84,7 @@ func (c *Chart) SetPaneWeight(id PaneID, weight float64) error {
 	if err := c.scene.SetPaneWeight(scene.PaneID(id), weight); err != nil {
 		return err
 	}
-	c.clearPanSlab()
-	c.commit(gfx.DirtyLayout)
+	c.reconcile(gfx.DirtyLayout, reconcileClearPanSlab)
 	return nil
 }
 
@@ -100,9 +93,7 @@ func (c *Chart) SetPaneCollapsed(id PaneID, collapsed bool) error {
 	if err := c.scene.SetPaneCollapsed(scene.PaneID(id), collapsed); err != nil {
 		return err
 	}
-	c.syncViewportWidth()
-	c.clearPanSlab()
-	c.commit(gfx.DirtyLayout | gfx.DirtyScale)
+	c.reconcile(gfx.DirtyLayout|gfx.DirtyScale, reconcileViewportWidth|reconcileClearPanSlab)
 	return nil
 }
 
@@ -111,9 +102,7 @@ func (c *Chart) SetMaximizedPane(id PaneID) error {
 	if err := c.scene.SetMaximizedPane(scene.PaneID(id)); err != nil {
 		return err
 	}
-	c.syncViewportWidth()
-	c.clearPanSlab()
-	c.commit(gfx.DirtyLayout | gfx.DirtyScale)
+	c.reconcile(gfx.DirtyLayout|gfx.DirtyScale, reconcileViewportWidth|reconcileClearPanSlab)
 	return nil
 }
 
@@ -136,28 +125,21 @@ func (c *Chart) AddAxis(pane PaneID, opts AxisOptions) error {
 	}); err != nil {
 		return err
 	}
-	c.syncViewportWidth()
-	c.clearPanSlab()
-	c.commit(gfx.DirtyLayout | gfx.DirtyViewport | gfx.DirtyScale)
+	c.reconcile(gfx.DirtyLayout|gfx.DirtyViewport|gfx.DirtyScale, reconcileViewportWidth|reconcileClearPanSlab)
 	return nil
 }
 
-// RemoveAxis removes an unused non-default axis (rejecting axes still holding series or overlays)
-// and prunes undo entries referencing it.
+// RemoveAxis removes an unused non-default axis (rejecting axes still holding active data series)
+// and cascade-prunes overlays, undo entries, and selection referencing it.
 func (c *Chart) RemoveAxis(pane PaneID, axis AxisID) error {
-	if c.interact.Store().HasAxis(scene.PaneID(pane), scene.AxisID(axis)) {
-		return ErrAxis
-	}
 	if err := c.scene.RemoveAxis(scene.PaneID(pane), scene.AxisID(axis)); err != nil {
 		return err
 	}
+	flags := reconcileViewportWidth | reconcileClearPanSlab
 	if c.interact.Store().PruneAxis(scene.PaneID(pane), scene.AxisID(axis)) {
-		c.interact.SyncSelection()
-		bump(c.overlayMetaRev)
+		flags |= reconcileSelection | reconcileOverlayMeta
 	}
-	c.syncViewportWidth()
-	c.clearPanSlab()
-	c.commit(gfx.DirtyLayout | gfx.DirtyViewport | gfx.DirtyScale | gfx.DirtyDrawings)
+	c.reconcile(gfx.DirtyLayout|gfx.DirtyViewport|gfx.DirtyScale|gfx.DirtyDrawings, flags)
 	return nil
 }
 
@@ -166,8 +148,7 @@ func (c *Chart) SetAxisMode(pane PaneID, axis AxisID, mode ScaleMode) error {
 	if err := c.scene.SetAxisMode(scene.PaneID(pane), scene.AxisID(axis), scene.ScaleMode(mode)); err != nil {
 		return err
 	}
-	c.clearPanSlab()
-	c.commit(gfx.DirtyLayout | gfx.DirtyScale)
+	c.reconcile(gfx.DirtyLayout|gfx.DirtyScale, reconcileClearPanSlab)
 	return nil
 }
 
@@ -181,8 +162,7 @@ func (c *Chart) SetAxisManualScale(pane PaneID, axis AxisID, bounds *Bounds) err
 	if err := c.scene.SetAxisManualScale(scene.PaneID(pane), scene.AxisID(axis), b); err != nil {
 		return err
 	}
-	c.clearPanSlab()
-	c.commit(gfx.DirtyLayout | gfx.DirtyScale)
+	c.reconcile(gfx.DirtyLayout|gfx.DirtyScale, reconcileClearPanSlab)
 	return nil
 }
 
@@ -199,13 +179,13 @@ func (c *Chart) clearAllManualScales() {
 // AddCompareSeries attaches a comparison symbol line series on (pane, axis) with alignment mode.
 func (c *Chart) AddCompareSeries(id SeriesID, pane PaneID, axis AxisID, align AlignMode, color core.Color, label string, bars []Bar) error {
 	if id == "" || strings.HasPrefix(string(id), "__builtin_") {
-		return ErrSeries
+		return fmt.Errorf("%w: reserved or empty series id %q", ErrSeries, id)
 	}
 	if align != AlignExact && align != AlignFloor {
-		return ErrSeries
+		return fmt.Errorf("%w: invalid align mode %d", ErrSeries, align)
 	}
 	if _, dup := c.compareStores[id]; dup {
-		return ErrSeries
+		return fmt.Errorf("%w: duplicate compare series %q", ErrSeries, id)
 	}
 	var st data.Store
 	if err := st.Replace(toDataBars(bars)); err != nil {
@@ -231,8 +211,7 @@ func (c *Chart) AddCompareSeries(id SeriesID, pane PaneID, axis AxisID, align Al
 		LineWidth: 1.4,
 		Label:     label,
 	}
-	c.clearPanSlab()
-	c.commit(gfx.DirtyData | gfx.DirtyScale)
+	c.reconcile(gfx.DirtyData|gfx.DirtyScale, reconcileClearPanSlab)
 	return nil
 }
 
@@ -244,8 +223,7 @@ func (c *Chart) RemoveCompareSeries(id SeriesID) bool {
 	c.scene.RemoveSeries(scene.SeriesID(id))
 	delete(c.compareStores, id)
 	delete(c.seriesStyles, scene.SeriesID(id))
-	c.clearPanSlab()
-	c.commit(gfx.DirtyData | gfx.DirtyScale)
+	c.reconcile(gfx.DirtyData|gfx.DirtyScale, reconcileClearPanSlab)
 	return true
 }
 

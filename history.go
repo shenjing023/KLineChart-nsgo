@@ -1,5 +1,7 @@
 package klinechart
 
+import "fmt"
+
 // HistoryRequest describes an older-history pagination request issued to the host.
 type HistoryRequest struct {
 	RequestID     uint64
@@ -42,7 +44,7 @@ func (c *Chart) SetSeries(meta Series, bars []Bar) (uint64, error) {
 // UpdateSeries applies a live bar update guarded by generation token (rejects stale tokens with ErrSeries).
 func (c *Chart) UpdateSeries(gen uint64, b Bar) error {
 	if gen == 0 || gen != c.generation {
-		return ErrSeries
+		return fmt.Errorf("%w: stale series generation", ErrSeries)
 	}
 	return c.UpdateBar(b)
 }
@@ -50,7 +52,7 @@ func (c *Chart) UpdateSeries(gen uint64, b Bar) error {
 // PrependSeries prepends an older history page guarded by generation token.
 func (c *Chart) PrependSeries(gen uint64, bars []Bar) error {
 	if gen == 0 || gen != c.generation {
-		return ErrSeries
+		return fmt.Errorf("%w: stale series generation", ErrSeries)
 	}
 	return c.PrependHistory(bars)
 }

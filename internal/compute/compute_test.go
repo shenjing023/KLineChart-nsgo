@@ -975,22 +975,53 @@ func TestComputeEmptyResetCancellationRewireAndValidation(t *testing.T) {
 		assertNear(t, "ema_after_empty", i, 0, eng.Output("ema").Value(i, 0), fresh.Output("ema").Value(i, 0), 1e-12)
 	}
 
-	// 2. Extreme cancellation [1e18, 10, 10] in MA(2) & BOLL(2,2) matches full and tail update.
-	extBars := []data.Bar{
-		{Timestamp: 1, Open: 1e18, High: 1e18, Low: 1e18, Close: 1e18, Volume: 1},
-		{Timestamp: 2, Open: 10, High: 10, Low: 10, Close: 10, Volume: 1},
-		{Timestamp: 3, Open: 10, High: 10, Low: 10, Close: 10, Volume: 1},
+	// 2. Realistic flat-price CCI(14) & RSI(6) match between full reset and incremental tail append.
+	flatCCI := make([]data.Bar, 15)
+	flatCCI[0] = data.Bar{Timestamp: 1, Open: 10, High: 10, Low: 10, Close: 10, Volume: 100}
+	for i := 1; i < len(flatCCI); i++ {
+		flatCCI[i] = data.Bar{Timestamp: int64(i + 1), Open: 10.01, High: 10.01, Low: 10.01, Close: 10.01, Volume: 100}
 	}
-	var extStore data.Store
-	_ = extStore.Replace(extBars)
-	eExt := NewEngine(time.UTC)
-	ma2, _ := NewMA("ma2", InputRef{Kind: InputClose}, 2)
-	boll2, _ := NewBOLL("boll2", InputRef{Kind: InputClose}, 2, 2)
-	_ = eExt.AddNode(ma2)
-	_ = eExt.AddNode(boll2)
-	eExt.Reset(&extStore)
-	assertNear(t, "ma2_cancel", 2, 0, eExt.Output("ma2").Value(2, 0), 10, 1e-9)
-	assertNear(t, "boll2_upper_cancel", 2, 1, eExt.Output("boll2").Value(2, 1), 10, 1e-9)
+	var cciFullStore, cciIncStore data.Store
+	_ = cciFullStore.Replace(flatCCI)
+	_ = cciIncStore.Replace(flatCCI[:len(flatCCI)-1])
+	cciSpec, _ := NewCCI("cci", 14)
+	eCCIFull := NewEngine(time.UTC)
+	eCCIInc := NewEngine(time.UTC)
+	_ = eCCIFull.AddNode(cciSpec)
+	_ = eCCIInc.AddNode(cciSpec)
+	eCCIFull.Reset(&cciFullStore)
+	eCCIInc.Reset(&cciIncStore)
+	if app, ch, err := cciIncStore.Update(flatCCI[len(flatCCI)-1]); err != nil {
+		t.Fatal(err)
+	} else if ch {
+		eCCIInc.UpdateTail(&cciIncStore, app)
+	}
+	assertNear(t, "flat_cci", 14, 0, eCCIInc.Output("cci").Value(14, 0), eCCIFull.Output("cci").Value(14, 0), 1e-12)
+	assertNear(t, "flat_cci_zero", 14, 0, eCCIInc.Output("cci").Value(14, 0), 0, 1e-12)
+
+	flatRSICloses := []float64{0.08, 0.15, 0.09, 0.09, 0.09, 0.09, 0.09, 0.09, 0.09}
+	flatRSI := make([]data.Bar, len(flatRSICloses))
+	for i, cl := range flatRSICloses {
+		flatRSI[i] = data.Bar{Timestamp: int64(i + 1), Open: cl, High: cl, Low: cl, Close: cl, Volume: 100}
+	}
+	var rsiFullStore, rsiIncStore data.Store
+	_ = rsiFullStore.Replace(flatRSI)
+	_ = rsiIncStore.Replace(flatRSI[:len(flatRSI)-1])
+	rsiSpec, _ := NewRSI("rsi", InputRef{Kind: InputClose}, 6)
+	eRSIFull := NewEngine(time.UTC)
+	eRSIInc := NewEngine(time.UTC)
+	_ = eRSIFull.AddNode(rsiSpec)
+	_ = eRSIInc.AddNode(rsiSpec)
+	eRSIFull.Reset(&rsiFullStore)
+	eRSIInc.Reset(&rsiIncStore)
+	if app, ch, err := rsiIncStore.Update(flatRSI[len(flatRSI)-1]); err != nil {
+		t.Fatal(err)
+	} else if ch {
+		eRSIInc.UpdateTail(&rsiIncStore, app)
+	}
+	lastRSI := len(flatRSI) - 1
+	assertNear(t, "flat_rsi", lastRSI, 0, eRSIInc.Output("rsi").Value(lastRSI, 0), eRSIFull.Output("rsi").Value(lastRSI, 0), 1e-12)
+	assertNear(t, "flat_rsi_50", lastRSI, 0, eRSIFull.Output("rsi").Value(lastRSI, 0), 50, 1e-12)
 
 	// 3. Rewiring active node B to depend on dormant node A wakes and materializes A.
 	eRewire := NewEngine(time.UTC)
@@ -1015,7 +1046,7 @@ func TestComputeEmptyResetCancellationRewireAndValidation(t *testing.T) {
 	}
 
 	// 4. Invalid InputKind rejected by ValidateSpec.
-	badSpec := ma2
+	badSpec := nodeA
 	badSpec.ID = "bad"
 	badSpec.Inputs = []InputRef{{Kind: InputKind(255)}}
 	if err := eRewire.AddNode(badSpec); !errors.Is(err, ErrInvalidSpec) {

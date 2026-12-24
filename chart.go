@@ -394,9 +394,40 @@ func (c *Chart) syncViewportWidth() {
 	}
 }
 
+type reconcileFlags uint8
+
+const (
+	reconcileViewportWidth reconcileFlags = 1 << iota
+	reconcileClearPanSlab
+	reconcileSyncCursor
+	reconcileSelection
+	reconcileOverlayMeta
+)
+
+// reconcile centralizes derived-state synchronization before committing dirty masks.
+func (c *Chart) reconcile(dirty gfx.DirtyMask, flags reconcileFlags) {
+	if flags&reconcileViewportWidth != 0 {
+		c.syncViewportWidth()
+	}
+	if flags&reconcileClearPanSlab != 0 {
+		c.clearPanSlab()
+	}
+	if flags&reconcileSyncCursor != 0 {
+		c.refreshSyncCursor()
+	}
+	if flags&reconcileSelection != 0 {
+		c.interact.SyncSelection()
+	}
+	if flags&reconcileOverlayMeta != 0 {
+		bump(c.overlayMetaRev)
+	}
+	if dirty != 0 {
+		c.commit(dirty)
+	}
+}
+
 func (c *Chart) invalidateAll() {
-	c.clearPanSlab()
-	c.commit(gfx.DirtyAll)
+	c.reconcile(gfx.DirtyAll, reconcileClearPanSlab)
 }
 
 // ValidateData checks that bars satisfy OHLCV finiteness, bounds, and strictly ascending timestamps.

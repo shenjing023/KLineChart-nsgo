@@ -141,7 +141,8 @@ foreach ($r in $results) {
 
 foreach ($r in $results) {
     $verdict = if ($r.pass_all) { "PASS" } else { "FAIL" }
-    $line = "| $($r.profile) #$($r.run_index) | $($r.scale_percent)% ($($r.dpi) DPI) | $($r.visible_bars) / $($r.drag_start_bars) / $($r.live_start_bars) | $($r.probe_bitblt_ms) | $($r.first_frame_ms) | $($r.drag_and_hover.p50_ms) / $($r.drag_and_hover.p95_ms) | $($r.drag_and_hover.matched_samples)/$($r.drag_and_hover.target_samples) | $($r.live_10hz.p50_ms) / $($r.live_10hz.p95_ms) | $($r.live_10hz.matched_samples)/$($r.live_10hz.target_samples) ($($r.live_10hz.missed_samples)) | $($r.working_set_mb) / $($r.peak_working_set_mb) | **$verdict** |"
+    $firstFrameFmt = "{0:F2}" -f [double]$r.first_frame_ms
+    $line = "| $($r.profile) #$($r.run_index) | $($r.scale_percent)% ($($r.dpi) DPI) | $($r.visible_bars) / $($r.drag_start_bars) / $($r.live_start_bars) | $($r.probe_bitblt_ms) | $firstFrameFmt | $($r.drag_and_hover.p50_ms) / $($r.drag_and_hover.p95_ms) | $($r.drag_and_hover.matched_samples)/$($r.drag_and_hover.target_samples) | $($r.live_10hz.p50_ms) / $($r.live_10hz.p95_ms) | $($r.live_10hz.matched_samples)/$($r.live_10hz.target_samples) ($($r.live_10hz.missed_samples)) | $($r.working_set_mb) / $($r.peak_working_set_mb) | **$verdict** |"
     [void]$sb.AppendLine($line)
 }
 
@@ -151,7 +152,9 @@ foreach ($r in $results) {
 [void]$sb.AppendLine("| 模式 / 轮次 | 拖动 P50 / P95 (ms) | 拖动匹配（漏样） | 悬停 P50 / P95 (ms) | 悬停匹配（漏样） | Go 堆运行末采样 / 回收后保留 (MB) |")
 [void]$sb.AppendLine("| --- | ---: | ---: | ---: | ---: | ---: |")
 foreach ($r in $results) {
-    $line = "| $($r.profile) #$($r.run_index) | $($r.drag.p50_ms) / $($r.drag.p95_ms) | $($r.drag.matched_samples)/$($r.drag.target_samples) ($($r.drag.missed_samples)) | $($r.hover.p50_ms) / $($r.hover.p95_ms) | $($r.hover.matched_samples)/$($r.hover.target_samples) ($($r.hover.missed_samples)) | $($r.go_heap_alloc_mb) / $($r.go_heap_retained_mb) |"
+    $heapAllocFmt = "{0:F2}" -f [double]$r.go_heap_alloc_mb
+    $heapRetFmt = "{0:F2}" -f [double]$r.go_heap_retained_mb
+    $line = "| $($r.profile) #$($r.run_index) | $($r.drag.p50_ms) / $($r.drag.p95_ms) | $($r.drag.matched_samples)/$($r.drag.target_samples) ($($r.drag.missed_samples)) | $($r.hover.p50_ms) / $($r.hover.p95_ms) | $($r.hover.matched_samples)/$($r.hover.target_samples) ($($r.hover.missed_samples)) | $heapAllocFmt / $heapRetFmt |"
     [void]$sb.AppendLine($line)
 }
 

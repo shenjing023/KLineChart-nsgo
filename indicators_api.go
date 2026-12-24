@@ -193,8 +193,7 @@ func (c *Chart) SetDefaultAveragesVisible(visible bool) {
 	} else {
 		_ = c.compute.Release(defaultMANodeID)
 	}
-	c.clearPanSlab()
-	c.commit(gfx.DirtyTheme | gfx.DirtyScale)
+	c.reconcile(gfx.DirtyTheme|gfx.DirtyScale, reconcileClearPanSlab)
 }
 
 // SetAveragePriceLineVisible toggles the intraday timezone-aware VWAP line on PricePane.
@@ -228,8 +227,7 @@ func (c *Chart) SetAveragePriceLineVisible(visible bool) {
 		c.scene.RemoveSeries(sid)
 		_ = c.compute.Release(defaultVWAPNodeID)
 	}
-	c.clearPanSlab()
-	c.commit(gfx.DirtyTheme | gfx.DirtyScale)
+	c.reconcile(gfx.DirtyTheme|gfx.DirtyScale, reconcileClearPanSlab)
 }
 
 // RegisterIndicator registers a named reusable indicator ComputeNodeSpec on this Chart.
@@ -349,8 +347,7 @@ func (c *Chart) AddIndicatorOnAxis(instanceID, name string, pane PaneID, axis Ax
 		series:  seriesIDs,
 		outputs: len(intSpec.Outputs),
 	}
-	c.clearPanSlab()
-	c.commit(gfx.DirtyData | gfx.DirtyScale)
+	c.reconcile(gfx.DirtyData|gfx.DirtyScale, reconcileClearPanSlab)
 	return nil
 }
 
@@ -369,8 +366,7 @@ func (c *Chart) RemoveIndicator(instanceID string) bool {
 		delete(c.seriesStyles, sid)
 	}
 	delete(c.indicators, instanceID)
-	c.clearPanSlab()
-	c.commit(gfx.DirtyData | gfx.DirtyScale)
+	c.reconcile(gfx.DirtyData|gfx.DirtyScale, reconcileClearPanSlab)
 	return true
 }
 

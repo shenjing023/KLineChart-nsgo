@@ -646,33 +646,6 @@ func (s *OverlayStore) CanUndo() bool { return len(s.undoStack) > 0 }
 // CanRedo reports whether Redo has an available entry.
 func (s *OverlayStore) CanRedo() bool { return len(s.redoStack) > 0 }
 
-// HasPane reports whether any stored overlay currently belongs to pane.
-func (s *OverlayStore) HasPane(pane scene.PaneID) bool {
-	for _, ov := range s.items {
-		if ov.Pane == pane {
-			return true
-		}
-	}
-	return false
-}
-
-// HasAxis reports whether any stored overlay currently belongs to (pane, axis).
-func (s *OverlayStore) HasAxis(pane scene.PaneID, axis scene.AxisID) bool {
-	if axis == "" {
-		axis = scene.DefaultAxis
-	}
-	for _, ov := range s.items {
-		ovAx := ov.Axis
-		if ovAx == "" {
-			ovAx = scene.DefaultAxis
-		}
-		if ov.Pane == pane && ovAx == axis {
-			return true
-		}
-	}
-	return false
-}
-
 // PrunePane removes all overlays on pane and prunes undo/redo commands referencing pane
 // while preserving unrelated sub-commands inside batchCmd.
 func (s *OverlayStore) PrunePane(pane scene.PaneID) bool {

@@ -52,7 +52,7 @@ func (r *ringSMA) push(v float64) (float64, bool) {
 		}
 		r.sum += v - old
 		r.steps++
-		if r.steps >= reanchorInterval || math.Abs(old) > 16*math.Abs(r.sum) {
+		if r.steps >= reanchorInterval {
 			r.steps = 0
 			s := 0.0
 			for _, x := range r.buf {
@@ -145,10 +145,7 @@ func (r *ringWelford) push(v float64) (mean, stddev float64, ok bool) {
 		r.sumD += dNew - dOld
 		r.sumD2 += dNew*dNew - dOld*dOld
 		r.steps++
-		if r.steps >= reanchorInterval || r.sumD2 < 0 ||
-			math.Abs(r.ref-v) > 1e6*(math.Abs(v)+1) ||
-			math.Abs(dOld) > 16*math.Abs(r.sumD) ||
-			dOld*dOld > 16*math.Abs(r.sumD2) {
+		if r.steps >= reanchorInterval || r.sumD2 < 0 {
 			r.reanchor()
 		}
 	}

@@ -63,4 +63,4 @@
 1. **单线程引擎契约**：所有 `*Chart` 与 `*SyncGroup` 方法仅在 NSGo 引擎线程调用；后台行情与历史分页通过 `core.Scope.Post` 回投；`PreparePNG` 在引擎线程录制不可变 `gfx.Tape` 后返回的编码闭包可在任意后台 goroutine 并发执行且不持有 `*core.Scope`。
 2. **动态挂载隔离**：在 `core.Dynamic` 中创建/配置子 `*Chart` 时必须包裹 `core.Untracked`。
 3. **6+2 路信号隔离**：高频渲染修订由 6 路画布信号驱动；宿主工具栏与画线列表查询仅订阅低频 `toolRev` 与 `overlayMetaRev`，平移、悬停与十字线移动不触发宿主工具栏重建。
-4. **Version 2 原子恢复与非空窗格保护**：`RestoreOverlays` 仅接受 `Version == 2` 且 `Overlays != nil`（显式空切片 `[]` 清空现有画线，缺失 `overlays` 字段返回 `ErrInvalidDocument`）；跨品种文档整批拒绝，同品种跨周期文档允许共享恢复；任一校验失败整批原子拒绝并保持现有画线不变。存在覆盖层的窗格或轴删除时返回 `ErrPane`/`ErrAxis`。
+4. **Version 2 原子恢复与窗格级联清理**：`RestoreOverlays` 仅接受 `Version == 2` 且 `Overlays != nil`（显式空切片 `[]` 清空现有画线，缺失 `overlays` 字段返回 `ErrInvalidDocument`）；跨品种文档整批拒绝，同品种跨周期文档允许共享恢复；任一校验失败整批原子拒绝并保持现有画线不变。`RemovePane` 与 `RemoveAxis` 在存在活跃数据系列时返回 `ErrPane`/`ErrAxis`，移除成功后级联清理该窗格或轴上的覆盖层、选中态、标记及对应撤销历史。`SyncGroup.Add` 对同一组重复加入保持幂等，跨组加入返回 `ErrSync`。

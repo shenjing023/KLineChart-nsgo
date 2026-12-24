@@ -44,10 +44,13 @@ func NewSyncGroup(opts SyncOptions) *SyncGroup {
 	return &SyncGroup{opts: opts}
 }
 
-// Add registers c in g. A chart may belong to at most one SyncGroup at a time.
+// Add registers c in g. Re-adding c to its current group is idempotent; adding to a different group returns ErrSync.
 func (g *SyncGroup) Add(c *Chart) error {
 	if g == nil || c == nil || c.sync.disposed {
 		return ErrSync
+	}
+	if c.sync.group == g {
+		return nil
 	}
 	if c.sync.group != nil {
 		return ErrSync
@@ -148,23 +151,63 @@ func (c *Chart) SyncedTimestamp() (int64, bool) {
 	return c.sync.syncedTS, true
 }
 
+func parseIntervalMs(interval string) (int64, bool) {
+	if len(interval) < 2 {
+		return 0, false
+	}
+	unit := interval[len(interval)-1]
+	var mult int64
+	switch unit {
+	case 's', 'S':
+		mult = 1_000
+	case 'm':
+		mult = 60_000
+	case 'h', 'H':
+		mult = 3_600_000
+	case 'd', 'D':
+		mult = 86_400_000
+	case 'w', 'W':
+		mult = 604_800_000
+	default:
+		return 0, false
+	}
+	var n int64
+	for i := 0; i < len(interval)-1; i++ {
+		ch := interval[i]
+		if ch < '0' || ch > '9' {
+			return 0, false
+		}
+		n = n*10 + int64(ch-'0')
+		if n > 10_000 {
+			return 0, false
+		}
+	}
+	if n <= 0 {
+		return 0, false
+	}
+	return n * mult, true
+}
+
 func (c *Chart) barIntervalEnd(index int) int64 {
 	n := c.store.Len()
 	if index < 0 || index >= n {
 		return 0
 	}
-	if index+1 < n {
-		return c.store.Timestamp(index + 1)
-	}
 	ts := c.store.Timestamp(index)
+	durMs, hasDur := parseIntervalMs(c.series.Interval)
+	if index+1 < n {
+		nextTS := c.store.Timestamp(index + 1)
+		if hasDur && nextTS-ts > durMs {
+			// Cap historical interval at nominal bar duration so weekend/lunch gaps do not leak into the prior bar.
+			return ts + durMs
+		}
+		return nextTS
+	}
 	if c.sync.latestStart == ts && c.sync.latestEnd > ts {
 		return c.sync.latestEnd
 	}
-	if n >= 2 {
-		step := ts - c.store.Timestamp(index-1)
-		if step > 0 {
-			return ts + step
-		}
+	if hasDur {
+		return ts + durMs
 	}
 	return ts + 1
 }

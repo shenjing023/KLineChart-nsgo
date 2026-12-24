@@ -17,8 +17,8 @@ var (
 	ErrInvalidBar = data.ErrInvalidBar
 	// ErrBarOrder reports bars whose timestamps are not strictly ascending.
 	ErrBarOrder = data.ErrBarOrder
-	// ErrSeries reports a stale or mismatched series generation token.
-	ErrSeries = errors.New("stale series generation")
+	// ErrSeries reports a stale series generation token, reserved or duplicate series ID, or invalid series mode.
+	ErrSeries = errors.New("invalid series operation")
 	// ErrHistoryRequest reports an unknown or superseded history pagination RequestID.
 	ErrHistoryRequest = errors.New("unknown or stale history request")
 	// ErrHistoryPage reports an invalid or overlapping history page.

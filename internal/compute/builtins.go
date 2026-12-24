@@ -503,10 +503,12 @@ func (k *rsiKernel) ComputeRange(_ Context, _ *data.Store, inputs []SeriesView, 
 	scanStart := max(0, from-k.maxP)
 	nan := math.NaN()
 	prev := nan
+	zeroRun := 0
 	for i := scanStart; i < to; i++ {
 		cur := in.At(i)
 		if !data.Finite(cur) {
 			prev = nan
+			zeroRun = 0
 			for rIdx := range rings {
 				rings[rIdx].gain.reset()
 				rings[rIdx].total.reset()
@@ -518,6 +520,7 @@ func (k *rsiKernel) ComputeRange(_ Context, _ *data.Store, inputs []SeriesView, 
 		}
 		if !data.Finite(prev) {
 			prev = cur
+			zeroRun = 0
 			if i >= from {
 				for rIdx := range rings {
 					out.Set(i, rIdx, nan)
@@ -527,11 +530,22 @@ func (k *rsiKernel) ComputeRange(_ Context, _ *data.Store, inputs []SeriesView, 
 		}
 		m := cur - prev
 		prev = cur
+		if m == 0 {
+			zeroRun++
+		} else {
+			zeroRun = 0
+		}
 		g := max(0.0, m)
 		tot := math.Abs(m)
 		for rIdx := range rings {
 			avgG, okG := rings[rIdx].gain.push(g)
 			avgT, okT := rings[rIdx].total.push(tot)
+			if zeroRun >= k.periods[rIdx] {
+				// All deltas in the window are exact zeros; clear floating-point subtraction residual in O(1).
+				rings[rIdx].gain.sum = 0
+				rings[rIdx].total.sum = 0
+				avgG, avgT = 0, 0
+			}
 			if i < from {
 				continue
 			}

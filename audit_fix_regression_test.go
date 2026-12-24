@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"math"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -113,7 +115,7 @@ func TestAuditFixesFocusDeletePinchScreenToDataAndPaneGuard(t *testing.T) {
 		if !ok || back.Axis != "left" || math.Abs(back.Value-3000) > 5 {
 			t.Fatalf("ScreenToDataOnAxis = %+v, %v; want ~3000 on left", back, ok)
 		}
-		// Pane/axis removal is blocked while an overlay resides on it.
+		// Removing an axis cascade-prunes overlays and clears selection on that axis.
 		if err := c.AddOverlay(Overlay{
 			ID:     "left-ov",
 			Kind:   OverlayHorizontalLine,
@@ -123,19 +125,24 @@ func TestAuditFixesFocusDeletePinchScreenToDataAndPaneGuard(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := c.RemoveAxis(PricePane, "left"); !errors.Is(err, ErrAxis) {
-			t.Fatalf("RemoveAxis with overlay err = %v, want ErrAxis", err)
+		c.SelectOverlay("left-ov")
+		if err := c.RemoveAxis(PricePane, "left"); err != nil {
+			t.Fatalf("RemoveAxis cascade prune err = %v", err)
 		}
-		// Built-in series prefix reserved.
-		if err := c.AddCompareSeries("__builtin_vwap", PricePane, DefaultAxis, AlignExact, core.RGBA(0x3366ff, 1), "bad", bars); !errors.Is(err, ErrSeries) {
-			t.Fatalf("reserved compare ID err = %v, want ErrSeries", err)
+		if c.SelectedOverlay() != "" || len(c.SnapshotOverlays().Overlays) != 0 {
+			t.Fatalf("RemoveAxis did not cascade-prune overlay/selection: sel=%q ovs=%+v", c.SelectedOverlay(), c.SnapshotOverlays().Overlays)
+		}
+		// Built-in series prefix reserved with descriptive ErrSeries wrapping.
+		err := c.AddCompareSeries("__builtin_vwap", PricePane, DefaultAxis, AlignExact, core.RGBA(0x3366ff, 1), "bad", bars)
+		if !errors.Is(err, ErrSeries) || strings.Contains(err.Error(), "stale") {
+			t.Fatalf("reserved compare ID err = %v, want wrapped ErrSeries without stale wording", err)
 		}
 		c.SetTool(ToolMeasure, "")
 	})
 	app.Settle()
 }
 
-func TestAuditFixesSyncDuplicateDetachAndSameBarSignal(t *testing.T) {
+func TestAuditFixesSyncIdempotentDetachIntervalCapAndSameBarSignal(t *testing.T) {
 	fine := makeTestBars(120)
 	coarse := make([]Bar, 20)
 	for i := range coarse {
@@ -150,24 +157,47 @@ func TestAuditFixesSyncDuplicateDetachAndSameBarSignal(t *testing.T) {
 		}
 	}
 	var c1, c2 *Chart
-	var sg *SyncGroup
+	var sg, sgOther *SyncGroup
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		c1 = New(cx, Options{TestID: "s1", Height: 300})
 		c2 = New(cx, Options{TestID: "s2", Height: 300})
-		_ = c1.SetData(fine)
-		_ = c2.SetData(coarse)
+		_, _ = c1.SetSeries(Series{Symbol: "TEST", Interval: "1m"}, fine)
+		_, _ = c2.SetSeries(Series{Symbol: "TEST", Interval: "6m"}, coarse)
 		sg = NewSyncGroup(SyncOptions{Crosshair: true})
+		sgOther = NewSyncGroup(SyncOptions{Crosshair: true})
 		if err := sg.Add(c1); err != nil {
 			t.Fatal(err)
 		}
 		if err := sg.Add(c2); err != nil {
 			t.Fatal(err)
 		}
-		if err := sg.Add(c1); !errors.Is(err, ErrSync) {
-			t.Fatalf("duplicate SyncGroup.Add err = %v, want ErrSync", err)
+		// Same-group Add is idempotent; cross-group Add returns ErrSync.
+		if err := sg.Add(c1); err != nil || len(sg.Charts()) != 2 {
+			t.Fatalf("same-group SyncGroup.Add err=%v len=%d, want nil & 2", err, len(sg.Charts()))
+		}
+		if err := sgOther.Add(c1); !errors.Is(err, ErrSync) {
+			t.Fatalf("cross-group SyncGroup.Add err = %v, want ErrSync", err)
 		}
 		return core.View{Children: []core.Node{c1.View(), c2.View()}}
 	}, nsgotest.Size(1000, 600))
+	app.Settle()
+
+	// Interval cap: daily bar on Friday must not leak into Saturday even when next bar is Monday.
+	app.Post(func() {
+		fri := time.Date(2026, time.January, 2, 0, 0, 0, 0, time.UTC)
+		mon := fri.AddDate(0, 0, 3)
+		c2Copy := c2
+		_, _ = c2Copy.SetSeries(Series{Symbol: "GAP", Interval: "1d"}, []Bar{
+			{Timestamp: fri.UnixMilli(), Open: 100, High: 105, Low: 95, Close: 102, Volume: 1000},
+			{Timestamp: mon.UnixMilli(), Open: 103, High: 108, Low: 99, Close: 106, Volume: 1000},
+		})
+		sat := fri.AddDate(0, 0, 1).Add(10 * time.Hour)
+		if idx := c2Copy.resolveSyncedBar(sat.UnixMilli(), sat.Add(time.Hour).UnixMilli()); idx != -1 {
+			t.Fatalf("Saturday timestamp leaked into Friday daily bar: idx=%d", idx)
+		}
+		// Restore coarse series for live hover test below.
+		_, _ = c2Copy.SetSeries(Series{Symbol: "TEST", Interval: "6m"}, coarse)
+	})
 	app.Settle()
 
 	// Hover two distinct fine bars inside the same coarse interval: c2 cursorRev must bump without re-recording plot.

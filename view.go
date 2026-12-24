@@ -334,21 +334,24 @@ func (c *Chart) View() core.Node {
 			layout := c.scene.Layout(float64(b.Size.Width), float64(b.Size.Height), c.vp)
 			resized := c.vp.Resize(layout.PlotWidth)
 			if sizeChanged || resized {
-				c.clearPanSlab()
-				c.commit(gfx.DirtyLayout | gfx.DirtyViewport | gfx.DirtyScale)
-				c.refreshSyncCursor()
+				c.reconcile(gfx.DirtyLayout|gfx.DirtyViewport|gfx.DirtyScale, reconcileClearPanSlab|reconcileSyncCursor)
 			}
 		},
 		OnMouseDown: func(e core.MouseButtonEvent) {
 			if e.Button != core.MouseButtonLeft {
 				return
 			}
-			c.viewRef.Focus()
 			res := c.interact.OnMouseDown(c.interactContext(true), gfx.Point{X: float64(e.Position.X), Y: float64(e.Position.Y)}, interact.Modifiers{
 				Shift: e.Modifiers.Shift,
 				Ctrl:  e.Modifiers.Control,
 				Meta:  e.Modifiers.Platform,
 			})
+			// Focus only on desktop when engaging an overlay or active tool so casual
+			// panning does not steal keyboard focus from host input controls.
+			if (c.env == nil || c.env.Idiom() == core.IdiomDesktop) &&
+				(res.MetaChanged || res.ToolChanged || c.interact.SelectedID() != "" || c.interact.ToolMode() != interact.ToolIdle) {
+				c.viewRef.Focus()
+			}
 			c.applyInteractResult(res)
 		},
 		OnMouseMove: func(e core.MouseEvent) {

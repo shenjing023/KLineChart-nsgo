@@ -426,9 +426,7 @@ func (c *Chart) Undo() bool {
 	if !c.interact.Store().Undo() {
 		return false
 	}
-	c.interact.SyncSelection()
-	bump(c.overlayMetaRev)
-	c.commit(gfx.DirtyDrawings)
+	c.reconcile(gfx.DirtyDrawings, reconcileSelection|reconcileOverlayMeta)
 	return true
 }
 
@@ -437,9 +435,7 @@ func (c *Chart) Redo() bool {
 	if !c.interact.Store().Redo() {
 		return false
 	}
-	c.interact.SyncSelection()
-	bump(c.overlayMetaRev)
-	c.commit(gfx.DirtyDrawings)
+	c.reconcile(gfx.DirtyDrawings, reconcileSelection|reconcileOverlayMeta)
 	return true
 }
 

@@ -62,8 +62,8 @@ func TestOverlayDocumentVersion2AtomicAndRemovePanePrunesUndo(t *testing.T) {
 			t.Fatalf("RestoreOverlays v2 failed: %v", err)
 		}
 
-		// Add overlay on custom pane: RemovePane must reject while overlay exists,
-		// then removing the overlay and pane must prune undo so Undo/Redo cannot resurrect it.
+		// Add overlay on custom pane: RemovePane must cascade-prune the overlay, selection,
+		// and undo history so Undo/Redo cannot resurrect it.
 		if err := c.AddOverlay(Overlay{
 			ID:     "macd-h1",
 			Kind:   OverlayHorizontalLine,
@@ -72,14 +72,12 @@ func TestOverlayDocumentVersion2AtomicAndRemovePanePrunesUndo(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := c.RemovePane("macd"); err == nil {
-			t.Fatal("RemovePane should reject pane still referenced by an overlay")
-		}
-		if !c.RemoveOverlay("macd-h1") {
-			t.Fatal("RemoveOverlay failed")
-		}
+		c.SelectOverlay("macd-h1")
 		if err := c.RemovePane("macd"); err != nil {
 			t.Fatal(err)
+		}
+		if c.SelectedOverlay() != "" {
+			t.Fatalf("RemovePane left stale selection %q", c.SelectedOverlay())
 		}
 		c.Undo()
 		c.Redo()
