@@ -916,7 +916,7 @@ func (pl *Pipeline) drawComputeNormal(p gfx.Painter, req *FrameRequest, spec sce
 		pl.rectsA = pl.rectsA[:0]
 		pl.rectsB = pl.rectsB[:0]
 		for i := barR.From; i < barR.To; i++ {
-			v := out.Value(colIdx, i)
+			v := out.Value(i, colIdx)
 			if !data.Finite(v) {
 				continue
 			}
@@ -943,7 +943,7 @@ func (pl *Pipeline) drawComputeNormal(p gfx.Painter, req *FrameRequest, spec sce
 		dot := max(2.0, min(4.0, g.Time.Space()*0.35))
 		pl.rectsA = pl.rectsA[:0]
 		for i := barR.From; i < barR.To; i++ {
-			v := out.Value(colIdx, i)
+			v := out.Value(i, colIdx)
 			if !data.Finite(v) {
 				continue
 			}
@@ -979,7 +979,7 @@ func (pl *Pipeline) drawComputeNormal(p gfx.Painter, req *FrameRequest, spec sce
 			pl.pts = pl.pts[:0]
 		}
 		for i := connR.From; i < connR.To; i++ {
-			v := out.Value(colIdx, i)
+			v := out.Value(i, colIdx)
 			if !data.Finite(v) {
 				flush()
 				continue

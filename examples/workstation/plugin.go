@@ -70,8 +70,11 @@ func (s riskRewardBoxSpec) Paint(p klinechart.OverlayPainter, ov klinechart.Over
 	}
 	p.RoundRectPanel(klinechart.OverlayRect{X: x0, Y: yTop, W: w, H: rewardH}, 0, core.RGBA(0x38bc95, 0.18), core.RGBA(0x38bc95, 0.9), lw)
 	p.RoundRectPanel(klinechart.OverlayRect{X: x0, Y: entryY, W: w, H: riskH}, 0, core.RGBA(0xf47578, 0.18), core.RGBA(0xf47578, 0.9), lw)
-	p.StrokeSegments(core.RGBA(0xe8effc, 0.85), 1.0, []float64{4, 3}, []klinechart.OverlaySegment{{X1: x0, Y1: entryY, X2: x0 + w, Y2: entryY}})
-	p.DrawText(fmt.Sprintf("盈亏比 %.2f:1", rr), klinechart.PlotPoint{X: x0 + 6, Y: yTop + 10}, 10.5, core.RGBA(0xe8effc, 1))
+	p.StrokeSegments(core.RGBA(0x64748b, 0.9), 1.0, []float64{4, 3}, []klinechart.OverlaySegment{{X1: x0, Y1: entryY, X2: x0 + w, Y2: entryY}})
+	label := fmt.Sprintf("盈亏比 %.2f:1", rr)
+	pillW := max(72.0, f.MeasureTextWidth(label, 10.5)+12)
+	p.RoundRectPanel(klinechart.OverlayRect{X: x0 + 4, Y: yTop + 3, W: pillW, H: 16}, 3, core.RGBA(0x0f172a, 0.86), core.RGBA(0x38bc95, 0.9), 1)
+	p.DrawText(label, klinechart.PlotPoint{X: x0 + 10, Y: yTop + 11}, 10.5, core.RGBA(0xf8fafc, 1))
 
 	if selected || draft {
 		for _, pt := range [2]klinechart.PlotPoint{p0, p1} {

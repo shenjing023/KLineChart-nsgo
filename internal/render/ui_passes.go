@@ -329,7 +329,7 @@ func (pl *Pipeline) passLegends(p gfx.Painter, req *FrameRequest) {
 					continue
 				}
 				if out := req.Compute.Output(spec.Source.Node); out != nil && idx < out.Len() {
-					v := out.Value(spec.Source.Output, idx)
+					v := out.Value(idx, spec.Source.Output)
 					if data.Finite(v) {
 						lbl := style.Label
 						if lbl == "" {

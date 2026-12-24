@@ -91,7 +91,8 @@ func PadBounds(low, high float64, pinZero bool, precision int) (float64, float64
 			pad = max(1.0, math.Pow10(-max(0, min(12, precision))))
 		}
 		if low == 0 {
-			return 0, high + pad
+			// Reserve extra top headroom on zero-pinned panes (e.g. Volume) so pane legends never overlap peak bars.
+			return 0, high + max(pad, span*0.24)
 		}
 		if high == 0 {
 			return low - pad, 0

@@ -254,7 +254,19 @@ func TestNormal250BarsCommandBudget(t *testing.T) {
 	if len(d.Ops) > 2000 {
 		t.Fatalf("250-bar normal core.Drawing.Ops = %d, exceeds 2000 budget", len(d.Ops))
 	}
-	t.Logf("250-bar normal core.Drawing.Ops = %d (budget <= 2000)", len(d.Ops))
+	// Verify all 3 MA lines actually recorded stroke polylines (not silently NaN from swapped row/plot indices).
+	var tape gfx.Tape
+	pl.Execute(&tape, ScopeBasePlot|ScopeLegends, &req)
+	polylines := 0
+	for _, op := range tape.Ops {
+		if op.Kind == gfx.OpStrokePolyline {
+			polylines++
+		}
+	}
+	if polylines < 3 {
+		t.Fatalf("expected >= 3 indicator StrokePolyline batches in normal mode, got %d", polylines)
+	}
+	t.Logf("250-bar normal core.Drawing.Ops = %d (budget <= 2000), polylines = %d", len(d.Ops), polylines)
 }
 
 func TestFitAll100KDualAxisPanoramicBudget(t *testing.T) {
