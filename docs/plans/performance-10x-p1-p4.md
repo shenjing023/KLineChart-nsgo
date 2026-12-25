@@ -83,7 +83,7 @@
 
 1. **先修复基线已复现的 `OverlayStore` 撤销预算缺陷**：
    - 现状中 `retainedHistoryBytes()` 排除当前活动 `s.items`，从空图恢复 300 条 × 16 KiB（4.87 MiB）后执行一次 `Undo` 会使历史字节突破 `MaxUndoBytes(4 MiB)`。
-   - 修订规则：**在 `pushSnapshot`、`Undo`、`Redo`、`Clear` 等所有状态转换后统一校验 `MaxUndoBytes(4 MiB)`**；按先最旧后最新驱逐超限条目，若单步非活动快照本身超过 4 MiB 则不滞留于撤销/重做栈，严格保证非活动历史堆占用永远 `<= 4 MiB`（同步补充边界单测并更新 [API-STABILITY.md](API-STABILITY.md) 说明）。
+   - 修订规则：**在 `pushSnapshot`、`Undo`、`Redo`、`Clear` 等所有状态转换后统一校验 `MaxUndoBytes(4 MiB)`**；按先最旧后最新驱逐超限条目，若单步非活动快照本身超过 4 MiB 则不滞留于撤销/重做栈，严格保证非活动历史堆占用永远 `<= 4 MiB`（同步补充边界单测并更新 [API-STABILITY.md](../API-STABILITY.md) 说明）。
    - 在满足上述契约后，引入增量字节上界 `approxHistoryBytes`，仅当上界超限时执行精确去重扫描。
 2. **区分 `Store.timeRev` 与 `Store.dataRev`**：
    - `Replace`/`Prepend`/`Append` 递增 `timeRev`（时间轴映射变更）；同时间戳末根 `Update` 仅递增 `dataRev`（价格变更），避免 10 Hz 改价使覆盖层锚点时间索引缓存频繁失效。
@@ -215,4 +215,4 @@
    - `scripts/run_winbench.tests.ps1` 全通过。
    - 空闲 Windows 11 桌面干净提交执行 6 轮 `scripts/run_winbench.ps1 -RequireOfficial`（6/6 PASS，满足首帧 ≤ 2000 ms、拖动+十字线与 10 Hz 更新 P95 ≤ 33.3 ms、回收后 Go 堆 ≤ 35 MB）。
    - 四皮肤 × 100%/125%/150% DPI 实机截图视觉回归通过。
-   - 同步归档实测数据至 [PERFORMANCE.md](PERFORMANCE.md)，并新增对应 ADR 记录最终落地决策。
+   - 同步归档实测数据至 [PERFORMANCE.md](../PERFORMANCE.md)，并新增对应 ADR 记录最终落地决策。

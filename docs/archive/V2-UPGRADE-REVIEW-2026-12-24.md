@@ -23,7 +23,7 @@
 
 ### P0-2　全景柱距下限与目标窗口冲突
 
-规划第 21、302、344、446 行给出 1280×720 逻辑点窗口、最小柱距 0.02 逻辑点和 10 万根全景目标。沿用 [当前视窗的柱距钳制方式](../../internal/chartcore/viewport.go#L139)，10 万根需要 2000 逻辑点。1280 逻辑点即使不扣两侧坐标轴，也仅能容纳 64000 根。
+规划第 21、302、344、446 行给出 1280×720 逻辑点窗口、最小柱距 0.02 逻辑点和 10 万根全景目标。沿用 [当前视窗的柱距钳制方式](https://github.com/shenjing023/KLineChart-nsgo/blob/161eaa9cb1157443270c3758e3102092d56a25b0/internal/chartcore/viewport.go#L139)，10 万根需要 2000 逻辑点。1280 逻辑点即使不扣两侧坐标轴，也仅能容纳 64000 根。
 
 建议保留普通缩放的柱距限制，增加独立的 `FitAll` 模式。数据非空时按净绘图区宽度除以总根数确定柱距。窗口调整、双轴显隐和历史前插后重新计算。手动缩放或平移时明确退出规则。
 
@@ -36,7 +36,7 @@
 
 ### P0-3　组合指标前插后可能保留旧值
 
-规划第 181、205、214、306 行将单个滑窗节点的重算范围定为 `[0, added + Lookback - 1)`。[现有实现](../../internal/chartcore/indicator.go#L164)对直接读取行情的滑窗做局部重算，对递推指标执行完整重算。引入计算依赖图后，下一层还要处理上游旧行的变化。
+规划第 181、205、214、306 行将单个滑窗节点的重算范围定为 `[0, added + Lookback - 1)`。[现有实现](https://github.com/shenjing023/KLineChart-nsgo/blob/161eaa9cb1157443270c3758e3102092d56a25b0/internal/chartcore/indicator.go#L164)对直接读取行情的滑窗做局部重算，对递推指标执行完整重算。引入计算依赖图后，下一层还要处理上游旧行的变化。
 
 以收盘价序列 `[2, 3]` 前插 `1` 为例，窗口不足时输出 `NaN`。
 
@@ -58,19 +58,19 @@
 
 | 场景 | 需要更新的内容 | 当前行为依据 |
 | --- | --- | --- |
-| 同量程末根变化 | 尾区、最新价线、价格浮标 | [最新价](../../last_price.go#L26)、[尾区回归](../../chart_history_test.go#L125) |
-| 光标或图例读取末根 | 提示框、顶部 OHLCV 和指标值 | [光标](../../crosshair.go#L87)、[图例](../../legends.go#L71)、[图例测试](../../legends_test.go#L10) |
-| 测距覆盖末根 | 测距统计及显示文本 | [测距逻辑](../../measure.go#L186)、[刷新测试](../../measure_test.go#L151) |
-| 可见标记依附末根 | 受影响标记的位置和样式 | [标记依赖](../../render_overlays.go#L448) |
+| 同量程末根变化 | 尾区、最新价线、价格浮标 | [最新价](https://github.com/shenjing023/KLineChart-nsgo/blob/161eaa9cb1157443270c3758e3102092d56a25b0/last_price.go#L26)、[尾区回归](https://github.com/shenjing023/KLineChart-nsgo/blob/161eaa9cb1157443270c3758e3102092d56a25b0/chart_history_test.go#L125) |
+| 光标或图例读取末根 | 提示框、顶部 OHLCV 和指标值 | [光标](https://github.com/shenjing023/KLineChart-nsgo/blob/161eaa9cb1157443270c3758e3102092d56a25b0/crosshair.go#L87)、[图例](https://github.com/shenjing023/KLineChart-nsgo/blob/161eaa9cb1157443270c3758e3102092d56a25b0/legends.go#L71)、[图例测试](https://github.com/shenjing023/KLineChart-nsgo/blob/161eaa9cb1157443270c3758e3102092d56a25b0/legends_test.go#L10) |
+| 测距覆盖末根 | 测距统计及显示文本 | [测距逻辑](https://github.com/shenjing023/KLineChart-nsgo/blob/161eaa9cb1157443270c3758e3102092d56a25b0/measure.go#L186)、[刷新测试](https://github.com/shenjing023/KLineChart-nsgo/blob/161eaa9cb1157443270c3758e3102092d56a25b0/measure_test.go#L151) |
+| 可见标记依附末根 | 受影响标记的位置和样式 | [标记依赖](https://github.com/shenjing023/KLineChart-nsgo/blob/161eaa9cb1157443270c3758e3102092d56a25b0/render_overlays.go#L448) |
 | 全景模式末根变化 | 最后一个聚合桶、与相邻桶的接线及相关读数 | v2 新增用例，逐帧对照全量绘制结果 |
 
-测试同时断言读数正确和无关层零重录。有效可见量程发生变化时允许重建底图，保留[折叠轴和隐藏轴回归](../../chart_history_test.go#L490)。移动本地或联动光标时，底图始终保持原记录。
+测试同时断言读数正确和无关层零重录。有效可见量程发生变化时允许重建底图，保留[折叠轴和隐藏轴回归](https://github.com/shenjing023/KLineChart-nsgo/blob/161eaa9cb1157443270c3758e3102092d56a25b0/chart_history_test.go#L490)。移动本地或联动光标时，底图始终保持原记录。
 
 ### P0-5　首次正式压测和外部插件验证缺少前置接口
 
 规划第 88、89、433 至 448 行要求 M3 完成第一次正式六轮压测及插件生命周期验证，将公开 API 和宿主迁移集中安排在 M4。当前 WinBench 仍调用 [AddIndicator](../../cmd/winbench/main_windows.go#L393)、[SetData](../../cmd/winbench/main_windows.go#L589) 和 [UpdateBar](../../cmd/winbench/main_windows.go#L856)。
 
-规划中的 `OverlaySpec` 还要求宿主命名 `scene.Snapshot`、`gfx.Painter` 等内部类型。建议通过根包公开必要的值类型、只读视图和绘制接口，隔离内部可变状态。可参考现有 [Bar 类型别名](../../chart.go#L12) 和 [IndicatorInput](../../indicator.go#L18)。
+规划中的 `OverlaySpec` 还要求宿主命名 `scene.Snapshot`、`gfx.Painter` 等内部类型。建议通过根包公开必要的值类型、只读视图和绘制接口，隔离内部可变状态。可参考现有 [Bar 类型别名](../../chart.go#L12) 和 [IndicatorInput](https://github.com/shenjing023/KLineChart-nsgo/blob/161eaa9cb1157443270c3758e3102092d56a25b0/indicator.go#L18)。
 
 M1 让独立宿主注册计算节点并读取结果。M2 接通基本示例和 WinBench。M3 由独立宿主实现自定义画线并验证注册、绘制、命中、拖拽、撤销、恢复和导出。M4 负责冻结接口和最终复验。每次正式压测归档候选提交和二进制信息，确认实际运行的是 v2。
 
@@ -126,7 +126,7 @@ M1 让独立宿主注册计算节点并读取结果。M2 接通基本示例和 W
 
 ### 可沿用的现有行为
 
-[当前修复记录](../PERFORMANCE.md#L297)已覆盖动态 Memo 作用域、测距图层隔离、递推指标尾部检查点、时间轴和量柱对齐、双窗格权重、画线工具状态查询。优先保留这些行为的回归用例，尤其是[指标检查点](../../internal/chartcore/indicator_test.go#L106)和[末根量程](../../chart_history_test.go#L262)测试。
+[当前修复记录](../PERFORMANCE.md#L297)已覆盖动态 Memo 作用域、测距图层隔离、递推指标尾部检查点、时间轴和量柱对齐、双窗格权重、画线工具状态查询。优先保留这些行为的回归用例，尤其是[指标检查点](https://github.com/shenjing023/KLineChart-nsgo/blob/161eaa9cb1157443270c3758e3102092d56a25b0/internal/chartcore/indicator_test.go#L106)和[末根量程](https://github.com/shenjing023/KLineChart-nsgo/blob/161eaa9cb1157443270c3758e3102092d56a25b0/chart_history_test.go#L262)测试。
 
 ### 需要补齐的验收依据
 

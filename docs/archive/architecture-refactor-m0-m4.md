@@ -8,8 +8,8 @@
 
 ### 0.1 模块路径、版本与依赖策略
 
-* **模块路径与发布口径**：[go.mod](../go.mod) 保持 `module github.com/shenjing023/KLineChart-nsgo` 不加 `/v2`；**不发布 `v2.0.0` Git 标签**，不对外承诺 Go Modules 语义导入版本（SIV）大版本，外部宿主以主干目标提交 SHA、伪版本或本地 `replace` 消费。仓库既有的 `v0.1.0`、`v1.0.0`、`v1.0.1` 标签保持不动。[examples/external-host/go.mod](../examples/external-host/go.mod) 与 [boundary_test.go](../boundary_test.go) 沿用原模块路径前缀。
-* **画线持久化版本策略**：新内核启用新版覆盖层文档 Schema，不提供 `v1` JSON 导入器。M0 阶段新增 ADR 界定 [ADR-0005](adr/0005-zero-cgo-offscreen-export-and-v1-json.md) 的 JSON `v1` 兼容承诺仅适用于 `v1.0.x` 基线；新解析器遇到旧版 `v1` 文档、未知版本、跨品种、缺轴或畸形内容时整批原子拒绝，保持当前内存画线与原文件不变。
+* **模块路径与发布口径**：[go.mod](../../go.mod) 保持 `module github.com/shenjing023/KLineChart-nsgo` 不加 `/v2`；**不发布 `v2.0.0` Git 标签**，不对外承诺 Go Modules 语义导入版本（SIV）大版本，外部宿主以主干目标提交 SHA、伪版本或本地 `replace` 消费。仓库既有的 `v0.1.0`、`v1.0.0`、`v1.0.1` 标签保持不动。[examples/external-host/go.mod](../../examples/external-host/go.mod) 与 [boundary_test.go](../../boundary_test.go) 沿用原模块路径前缀。
+* **画线持久化版本策略**：新内核启用新版覆盖层文档 Schema，不提供 `v1` JSON 导入器。M0 阶段新增 ADR 界定 [ADR-0005](../adr/0005-zero-cgo-offscreen-export-and-v1-json.md) 的 JSON `v1` 兼容承诺仅适用于 `v1.0.x` 基线；新解析器遇到旧版 `v1` 文档、未知版本、跨品种、缺轴或畸形内容时整批原子拒绝，保持当前内存画线与原文件不变。
 * **依赖与工具链基线**：维持零 WebView、零 CGO（`CGO_ENABLED=0`），直接外部依赖限定为 `github.com/nsgo-dev/nsgo v0.7.0` 与 `golang.org/x/image v0.49.0`；Go `1.27.5`、`golangci-lint v2.16.0`。
 
 ### 0.2 范围边界与后置项
@@ -22,12 +22,12 @@
 
 ### 0.3 不可违背的架构红线与既有资产继承
 
-* **纯 Go 内核隔离**：底层原语、数据、计算、场景与交互包严禁导入 `nsgo` 与 `golang.org/x/image`，由 [boundary_test.go](../boundary_test.go) 的 AST 检查机械锁死。
+* **纯 Go 内核隔离**：底层原语、数据、计算、场景与交互包严禁导入 `nsgo` 与 `golang.org/x/image`，由 [boundary_test.go](../../boundary_test.go) 的 AST 检查机械锁死。
 * **单线程引擎契约**：所有数据、计算、布局与交互状态变更在 NSGo 引擎线程同步执行，热路径零锁；后台行情与历史 I/O 经 `core.Scope.Post` 与代次令牌回投；`core.Dynamic` 内创建子图必须包裹 `core.Untracked`，且其内部 `core.Memo` 绑定到当前子 `Scope`。
 * **防膨胀边界**：不内置行情网络、券商交易、除权复权、交易日历、周期合成与复杂配置弹窗 UI。
 * **数据原子性**：所有批次写入先完整校验再原子发布，失败保持旧快照。
-* **继承 `v1.0.1` 既有修复**：动态层 `Memo` 作用域隔离、测距不触发画线层重录、递推指标 2 行尾部检查点、时间轴 48h 阈值与自定义量柱像素对齐、双窗格连续权重及工具状态查询均已在 `v1.0.1` 落地（见 [PERFORMANCE.md](PERFORMANCE.md)），重构实现须完整保留对应行为与回归用例。
-* **Windows 11 实机性能红线**（150% DPI / 60 Hz / 1280×720 逻辑点 / 100,000 根历史 / 250 根真实可见，沿用 [stats.go](../cmd/winbench/stats.go) 与 [testing-and-release.md](rules/testing-and-release.md) 全部口径）：首帧 $\le 2000\text{ ms}$，拖动、悬停、合并及 10 Hz 未舍入 P95 $\le 33.3\text{ ms}$，全部目标中按时比例 $\ge 95\%$（漏样计入分母），回收后 Go 堆 $\le 35\text{ MB}$。
+* **继承 `v1.0.1` 既有修复**：动态层 `Memo` 作用域隔离、测距不触发画线层重录、递推指标 2 行尾部检查点、时间轴 48h 阈值与自定义量柱像素对齐、双窗格连续权重及工具状态查询均已在 `v1.0.1` 落地（见 [PERFORMANCE.md](../PERFORMANCE.md)），重构实现须完整保留对应行为与回归用例。
+* **Windows 11 实机性能红线**（150% DPI / 60 Hz / 1280×720 逻辑点 / 100,000 根历史 / 250 根真实可见，沿用 [stats.go](../../cmd/winbench/stats.go) 与 [testing-and-release.md](../rules/testing-and-release.md) 全部口径）：首帧 $\le 2000\text{ ms}$，拖动、悬停、合并及 10 Hz 未舍入 P95 $\le 33.3\text{ ms}$，全部目标中按时比例 $\ge 95\%$（漏样计入分母），回收后 Go 堆 $\le 35\text{ MB}$。
 
 ## 1. 目标架构与严格无环包拓扑
 
@@ -357,10 +357,10 @@ type AxisSpec struct {
 ### 6.3 四项合入主干验收门禁
 
 1. **托管 CI 与独立模块消费全绿**：`gofmt -l .`、`golangci-lint run ./...`（主模块与 `external-host`）、`go test -race ./...`、`go vet ./...`、9 包 `boundary_test.go`、Fuzz 种子回放、Windows x64 `CGO_ENABLED=0` 四入口构建，并在合入前使用去掉本地 `replace` 的独立宿主按候选提交 SHA（或伪版本）经临时模块代理解析并构建通过。
-2. **Windows 11 实机视觉与交互核验**：在干净候选上用 [capture_workstation.ps1](../scripts/capture_workstation.ps1) 采集四皮肤 × 100% / 125% / 150% 物理截图，另附人工操作记录验证双轴切换、未来区拖拽、`FitAll` 全景缩放、Alt+Tab 失焦后继续交互与长标签无遮挡。
+2. **Windows 11 实机视觉与交互核验**：在干净候选上用 [capture_workstation.ps1](../../scripts/capture_workstation.ps1) 采集四皮肤 × 100% / 125% / 150% 物理截图，另附人工操作记录验证双轴切换、未来区拖拽、`FitAll` 全景缩放、Alt+Tab 失焦后继续交互与长标签无遮挡。
 3. **第二次正式六轮压测与独立诊断 Profile**：
    * `cmd/winbench` 跑通 10 万根 / 250 根真实可见 / `baseline` & `features` 各 3 轮 `-RequireOfficial` 严格口径（全部 PASS）；
-   * 另以独立诊断入口运行 `panoramic_100k`、`heavy_dag_100k`、`overlays_512` 三个诊断 Profile，不修改 [winbench_official.ps1](../scripts/winbench_official.ps1) 的 6 记录硬校验与 [run_winbench.tests.ps1](../scripts/run_winbench.tests.ps1) 夹具。
+   * 另以独立诊断入口运行 `panoramic_100k`、`heavy_dag_100k`、`overlays_512` 三个诊断 Profile，不修改 [winbench_official.ps1](../../scripts/winbench_official.ps1) 的 6 记录硬校验与 [run_winbench.tests.ps1](../../scripts/run_winbench.tests.ps1) 夹具。
 4. **独立生产宿主回归**：接入真实历史分页 + 实盘行情（含 `Asia/Shanghai`、品种/周期切换与迟到请求拒绝），归档全部实测证据后合入 `main`（不发布 `v2.0.0` 标签，以主干目标提交 SHA 作为交付基线）。
 
 ## 7. 关键风险登记册与缓释措施
@@ -379,5 +379,5 @@ type AxisSpec struct {
 1. 从当前 `main`（`161eaa9`）切出 `refactor/m0-m4` 开发分支，`go.mod` 保持 `module github.com/shenjing023/KLineChart-nsgo` 不变。
 2. 新增 `docs/adr/0008-refactor-scope-and-overlay-document-schema.md`，明确不兼容 `v1.0.x` API、不提供旧版 `v1` JSON 导入器、不发布 `v2.0.0` 标签及 M5 后置清单。
 3. 在 `v1.0.1` 代码上补测并记录 `BenchmarkExport1080p`（固定字体 `gomono.TTF`、1920×1080，分别记录录制/光栅/编码耗时与分配），并在空闲 Windows 11 实机复跑归档一份干净的 `v1.0.1` 正式六轮对照结果。
-4. 在 `refactor/m0-m4` 分支扩展 [boundary_test.go](../boundary_test.go) 的 9 包 AST 依赖矩阵，建立最小根包公开入口，将 `examples/workstation` 暂降为最小可编译占位，确保全仓 `go test -race ./...` 与 `examples/external-host` 通过。
+4. 在 `refactor/m0-m4` 分支扩展 [boundary_test.go](../../boundary_test.go) 的 9 包 AST 依赖矩阵，建立最小根包公开入口，将 `examples/workstation` 暂降为最小可编译占位，确保全仓 `go test -race ./...` 与 `examples/external-host` 通过。
 5. 启动 M1.1（`internal/gfx` 最小集 + `internal/data` 分块存储与边界测试），后续按 M1.1–M1.6 逐批验证推进。

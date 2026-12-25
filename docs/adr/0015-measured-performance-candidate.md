@@ -23,7 +23,7 @@
 
 ## 代码落点（References）
 
-`internal/interact/`、`internal/data/`、`internal/compute/`、`internal/scene/`、`internal/render/`、`internal/raster/`、`export.go`、`docs/PERFORMANCE.md`、`docs/performance-10x-p1-p4.md`；候选代码 22bef4d。
+`internal/interact/`、`internal/data/`、`internal/compute/`、`internal/scene/`、`internal/render/`、`internal/raster/`、`export.go`、`docs/PERFORMANCE.md`、`docs/plans/performance-10x-p1-p4.md`；候选代码 22bef4d。
 
 ### 第二轮复验补记（2026-12-25）
 
