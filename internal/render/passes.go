@@ -166,6 +166,14 @@ func (pl *Pipeline) Execute(p gfx.Painter, scope Scope, req *FrameRequest) {
 	if scope.Has(ScopeGrid) {
 		pl.passGrid(p, req)
 	}
+	// Live axis text lives outside the plot clip. Record it before paths,
+	// avoiding Drawing.FillText's replay of the accumulated path history.
+	// Preserve the export/PanSlab pass order, including overlay labels.
+	earlyAxes := scope == ScopeBasePlot
+	if earlyAxes {
+		pl.passAxisLabels(p, req, true, true)
+		pl.passTimeAxis(p, req)
+	}
 	if scope.Has(ScopeSeries) {
 		pl.passSeries(p, req)
 	}
@@ -182,9 +190,10 @@ func (pl *Pipeline) Execute(p gfx.Painter, scope Scope, req *FrameRequest) {
 		PaintMeasure(p, *req.Measure, req.Pixel, req.Measurer)
 	}
 	if scope.Has(ScopeAxes) {
-		pl.passAxes(p, req)
+		pl.passAxisDividers(p, req)
+		pl.passAxisLabels(p, req, false, !earlyAxes)
 	}
-	if scope.Has(ScopeTimeAxis) {
+	if scope.Has(ScopeTimeAxis) && !earlyAxes {
 		pl.passTimeAxis(p, req)
 	}
 	if scope.Has(ScopeLegends) && req.ShowLegends {
@@ -282,7 +291,7 @@ func primaryAxisForPane(pane scene.PaneLayout) (scene.AxisLayout, bool) {
 	return scene.AxisLayout{}, false
 }
 
-func (pl *Pipeline) passAxes(p gfx.Painter, req *FrameRequest) {
+func (pl *Pipeline) passAxisDividers(p gfx.Painter, req *FrameRequest) {
 	g := req.Layout
 	px := req.Pixel
 	t := req.Theme
@@ -302,9 +311,17 @@ func (pl *Pipeline) passAxes(p gfx.Painter, req *FrameRequest) {
 		p.StrokeSegments(t.Grid, px.Width(), nil, pl.segs)
 	}
 
+}
+
+func (pl *Pipeline) passAxisLabels(p gfx.Painter, req *FrameRequest, skipTitles, drawAxisValues bool) {
+	g, px, t := req.Layout, req.Pixel, req.Theme
+
 	for _, pane := range g.Panes {
-		if !req.ShowLegends && pane.ID != scene.PricePane && pane.Label != "" {
+		if !skipTitles && !req.ShowLegends && pane.ID != scene.PricePane && pane.Label != "" {
 			p.DrawText(pane.Label, gfx.Point{X: g.PlotLeft + 8, Y: pane.Top + 8}, FontSmall, t.Muted, gfx.AlignLeft, gfx.BaselineMiddle)
+		}
+		if !drawAxisValues {
+			continue
 		}
 		for _, ax := range pane.Axes {
 			if ax.Spec.Side == scene.AxisOverlay {
@@ -1242,9 +1259,11 @@ func (pl *Pipeline) passMarkers(p gfx.Painter, req *FrameRequest) {
 			case gfx.MarkerCircle:
 				p.RoundRectPanel(gfx.Rect{X: x - 3, Y: y - 3, W: 6, H: 6}, 3, col, 0, 0)
 			case gfx.MarkerArrowUp:
-				p.FillPolygon(col, []gfx.Point{{X: x, Y: y - 4}, {X: x - 4, Y: y + 3}, {X: x + 4, Y: y + 3}})
+				pl.poly = append(pl.poly[:0], gfx.Point{X: x, Y: y - 4}, gfx.Point{X: x - 4, Y: y + 3}, gfx.Point{X: x + 4, Y: y + 3})
+				p.FillPolygon(col, pl.poly)
 			case gfx.MarkerArrowDown:
-				p.FillPolygon(col, []gfx.Point{{X: x, Y: y + 4}, {X: x - 4, Y: y - 3}, {X: x + 4, Y: y - 3}})
+				pl.poly = append(pl.poly[:0], gfx.Point{X: x, Y: y + 4}, gfx.Point{X: x - 4, Y: y - 3}, gfx.Point{X: x + 4, Y: y - 3})
+				p.FillPolygon(col, pl.poly)
 			case gfx.MarkerText:
 			}
 			if m.Text != "" {

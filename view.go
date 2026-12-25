@@ -446,7 +446,7 @@ func (c *Chart) View() core.Node {
 							req.Tail.BaseTailClipX = tile.Left
 						}
 					}
-					c.pipeline.Execute(render.NewNSGoPainter(d), scope, &req)
+					c.pipeline.Execute(c.recordingPainter(d), scope, &req)
 				}},
 			}},
 
@@ -497,7 +497,7 @@ func (c *Chart) View() core.Node {
 						ConnectRange: scene.Range{From: max(vis.From, last-1), To: last + 1},
 						OffsetX:      tile.Left,
 					}
-					c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopeTail, &req)
+					c.pipeline.Execute(c.recordingPainter(d), render.ScopeTail, &req)
 				}},
 			}},
 
@@ -536,7 +536,7 @@ func (c *Chart) View() core.Node {
 					slabLayout.PlotLeft = 0
 					px := gfx.NewPixelAlign(c.pixelRatio(), c.panSlab.Layout.PlotLeft)
 					req := c.makeFrameRequest(render.ScopePanSlab, slabLayout, c.panSlab.Scales, px, measurer, false)
-					c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopePanSlab, &req)
+					c.pipeline.Execute(c.recordingPainter(d), render.ScopePanSlab, &req)
 				}},
 			}},
 
@@ -557,7 +557,7 @@ func (c *Chart) View() core.Node {
 						}
 						px := gfx.NewPixelAlign(c.pixelRatio(), 0)
 						req := c.makeFrameRequest(render.ScopeLegends, *snap.Layout, c.activeScales(snap), px, measurer, false)
-						c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopeLegends, &req)
+						c.pipeline.Execute(c.recordingPainter(d), render.ScopeLegends, &req)
 					}},
 				}}
 			}),
@@ -579,7 +579,7 @@ func (c *Chart) View() core.Node {
 						}
 						px := gfx.NewPixelAlign(c.pixelRatio(), 0)
 						req := c.makeFrameRequest(render.ScopeLastPrice, *snap.Layout, c.activeScales(snap), px, measurer, false)
-						c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopeLastPrice, &req)
+						c.pipeline.Execute(c.recordingPainter(d), render.ScopeLastPrice, &req)
 					}},
 				}}
 			}),
@@ -610,7 +610,7 @@ func (c *Chart) View() core.Node {
 						px := gfx.NewPixelAlign(c.pixelRatio(), 0)
 						scope := render.ScopeMarkers | render.ScopeDrawings
 						req := c.makeFrameRequest(scope, *snap.Layout, snap.Scales.Scales, px, measurer, false)
-						c.pipeline.Execute(render.NewNSGoPainter(d), scope, &req)
+						c.pipeline.Execute(c.recordingPainter(d), scope, &req)
 					}},
 				}}
 			}),
@@ -639,7 +639,7 @@ func (c *Chart) View() core.Node {
 						}
 						px := gfx.NewPixelAlign(c.pixelRatio(), 0)
 						req := c.makeFrameRequest(render.ScopeMeasure, *snap.Layout, snap.Scales.Scales, px, measurer, false)
-						c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopeMeasure, &req)
+						c.pipeline.Execute(c.recordingPainter(d), render.ScopeMeasure, &req)
 					}},
 				}}
 			}),
@@ -658,7 +658,7 @@ func (c *Chart) View() core.Node {
 						}
 						px := gfx.NewPixelAlign(c.pixelRatio(), 0)
 						scales := c.activeScales(snap)
-						np := render.NewNSGoPainter(d)
+						np := c.recordingPainter(d)
 						req := c.makeFrameRequest(render.ScopeHover, *snap.Layout, scales, px, measurer, false)
 						c.pipeline.Execute(np, render.ScopeHover, &req)
 						if hv := c.interact.Hover(); hv.Kind == interact.HitOverlayBody || hv.Kind == interact.HitOverlayHandle {
@@ -682,7 +682,7 @@ func (c *Chart) View() core.Node {
 						}
 						px := gfx.NewPixelAlign(c.pixelRatio(), 0)
 						req := c.makeFrameRequest(render.ScopeTooltip, *snap.Layout, c.activeScales(snap), px, measurer, false)
-						c.pipeline.Execute(render.NewNSGoPainter(d), render.ScopeTooltip, &req)
+						c.pipeline.Execute(c.recordingPainter(d), render.ScopeTooltip, &req)
 					}},
 				}}
 			}),
@@ -707,9 +707,15 @@ func (c *Chart) View() core.Node {
 						scope |= render.ScopeBadges
 					}
 					req := c.makeFrameRequest(scope, *snap.Layout, c.activeScales(snap), px, measurer, false)
-					c.pipeline.Execute(render.NewNSGoPainter(d), scope, &req)
+					c.pipeline.Execute(c.recordingPainter(d), scope, &req)
 				}},
 			}},
 		},
 	}
+}
+
+// recordingPainter is engine-thread confined, like the rendering pipeline.
+func (c *Chart) recordingPainter(d *core.Drawing) *render.NSGoPainter {
+	c.painter.Reset(d)
+	return &c.painter
 }

@@ -40,6 +40,7 @@ type Chart struct {
 	interact *interact.Controller
 	frame    render.FrameState
 	pipeline render.Pipeline
+	painter  render.NSGoPainter
 
 	// Visual & series metadata.
 	precision           int
