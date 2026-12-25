@@ -7,6 +7,8 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+	"github.com/shenjing023/KLineChart-nsgo/internal/gfx"
+	"github.com/shenjing023/KLineChart-nsgo/internal/interact"
 )
 
 func TestOverlayDocumentVersion2AtomicAndRemovePanePrunesUndo(t *testing.T) {
@@ -116,4 +118,54 @@ func TestFutureWhitespaceDataScreenRoundTrip(t *testing.T) {
 		}
 	})
 	app.Settle()
+}
+
+func TestChartPairedPointerAndBlurScaleRollback(t *testing.T) {
+	bars := makeTestBars(300)
+	var c *Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = New(cx, Options{Height: 400, TestID: "paired"})
+		if err := c.SetData(bars); err != nil {
+			t.Fatal(err)
+		}
+		return core.View{Children: []core.Node{c.View(), core.View{TestID: "outside", Style: core.Style{Height: core.Pt(70), Width: core.Pct(100)}, OnMouseDown: func(core.MouseButtonEvent) {}}}}
+	}, nsgotest.Size(1000, 480))
+	app.Settle()
+	app.Post(func() { c.PanBars(-30) })
+	app.Settle()
+	p := core.Point{X: 300, Y: 160}
+	app.MouseDownAt("id:paired", p, core.MouseButtonLeft)
+	app.MouseUpAt("id:paired", p, core.MouseButtonLeft)
+	vr := c.VisibleRange()
+	app.MouseDownAt("id:outside", core.Point{X: 100, Y: 20}, core.MouseButtonLeft)
+	app.HoverAt("id:paired", core.Point{X: 400, Y: 160})
+	app.MouseUpAt("id:outside", core.Point{X: 100, Y: 20}, core.MouseButtonLeft)
+	if c.VisibleRange() != vr {
+		t.Fatal("press in other view moved chart")
+	}
+	// The driver synthesizes mouse-up on relayout; execute the same
+	// event-result path on the mounted chart in one engine turn.
+	app.Post(func() {
+		ctx := c.interactContext(true)
+		pt := gfx.Point{X: ctx.Layout.PlotRight() + 12, Y: 160}
+		c.applyInteractResult(c.interact.OnMouseDown(ctx, pt, interact.Modifiers{}))
+		pt.Y += 40
+		c.applyInteractResult(c.interact.OnMouseMove(ctx, pt, true, interact.Modifiers{}))
+		pane, _ := c.frame.Snapshot().Layout.PaneByID(PricePane)
+		if pane.Axes[0].Spec.ManualScale == nil || c.interact.Gesture() != interact.GestureAxisDrag {
+			t.Fatal("fixture did not pin scale")
+		}
+		c.handleBlur()
+		pane, _ = c.frame.Snapshot().Layout.PaneByID(PricePane)
+		if pane.Axes[0].Spec.ManualScale != nil {
+			t.Fatal("blur failed to restore auto scale")
+		}
+	})
+	app.Settle()
+	app.MouseDownAt("id:paired", p, core.MouseButtonLeft)
+	app.HoverAt("id:paired", core.Point{X: 400, Y: 160})
+	app.MouseUpAt("id:paired", core.Point{X: 400, Y: 160}, core.MouseButtonLeft)
+	if c.VisibleRange() == vr {
+		t.Fatal("next normal paired drag was dropped")
+	}
 }

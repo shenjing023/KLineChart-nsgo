@@ -723,3 +723,97 @@ func TestUpdateOverlayRejectsKindChange(t *testing.T) {
 		t.Fatal("rejected update modified overlay/history")
 	}
 }
+
+func TestPointerGestureRequiresPairedLeftPress(t *testing.T) {
+	_, _, _, ctx := makeInteractFixture(t, 200)
+	ctrl := NewController(nil, nil)
+	p := gfx.Point{X: 300, Y: 200}
+	ctrl.OnMouseDown(ctx, p, Modifiers{})
+	ctrl.OnMouseUp(ctx, p, Modifiers{})
+	if got := ctrl.OnMouseMove(ctx, gfx.Point{X: 350, Y: 200}, true, Modifiers{}); got.PanDeltaBars != 0 || ctrl.Gesture() != GestureNone {
+		t.Fatalf("external press entering chart started pan: %+v", got)
+	}
+	ctrl.SetTool(ToolDrawing, KindTrendLine)
+	ctrl.OnMouseUp(ctx, p, Modifiers{})
+	if _, ok := ctrl.Draft(); ok {
+		t.Fatal("unpaired release created drawing")
+	}
+	ctrl.OnMouseDown(ctx, p, Modifiers{})
+	ctrl.OnMouseMove(ctx, gfx.Point{X: p.X + 2, Y: p.Y}, false, Modifiers{})
+	ctrl.OnMouseUp(ctx, p, Modifiers{})
+	if _, ok := ctrl.Draft(); ok {
+		t.Fatal("lost button below threshold placed anchor")
+	}
+	ctrl.OnMouseDown(ctx, p, Modifiers{})
+	ctrl.OnMouseUp(ctx, p, Modifiers{})
+	if _, ok := ctrl.Draft(); !ok {
+		t.Fatal("normal paired click stopped working")
+	}
+}
+func TestLostButtonRollsBackEveryGesture(t *testing.T) {
+	for _, kind := range []GestureKind{GestureViewportPan, GestureOverlayDrag, GestureAxisDrag, GestureDividerDrag, GestureBoxZoomDrag} {
+		for _, blur := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d/blur=%t", kind, blur), func(t *testing.T) {
+				store, _, _, ctx := makeInteractFixture(t, 200)
+				ctrl := NewController(nil, nil)
+				pt := gfx.Point{X: 300, Y: 200}
+				var before Overlay
+				switch kind {
+				case GestureOverlayDrag:
+					ov := Overlay{ID: "one", Kind: KindTrendLine, Pane: scene.PricePane, Axis: scene.DefaultAxis, Points: []scene.Anchor{{Timestamp: store.Timestamp(175), Value: 100}, {Timestamp: store.Timestamp(180), Value: 102}}}
+					if err := ctrl.Store().Add(ov, ctrl.Registry(), ctx.HasPaneAxis); err != nil {
+						t.Fatal(err)
+					}
+					before, _ = ctrl.Store().Get("one")
+					frame, _ := ctrl.frameFor(ctx, ov.Pane, ov.Axis)
+					pt, _ = frame.AnchorToScreen(ov.Points[0])
+				case GestureAxisDrag:
+					pt.X = ctx.Layout.PlotRight() + 12
+				case GestureDividerDrag:
+					pt.Y = (ctx.Layout.Panes[0].Bottom + ctx.Layout.Panes[1].Top) / 2
+				case GestureBoxZoomDrag:
+					ctrl.SetTool(ToolBoxZoom, "")
+				case GestureViewportPan, GestureNone, GestureConsumed:
+				}
+				ctrl.OnMouseDown(ctx, pt, Modifiers{})
+				moved := gfx.Point{X: pt.X + 40, Y: pt.Y + 25}
+				ctrl.OnMouseMove(ctx, moved, true, Modifiers{})
+				if ctrl.Gesture() != kind {
+					t.Fatalf("fixture gesture=%v want %v", ctrl.Gesture(), kind)
+				}
+				var dropped EventResult
+				if blur {
+					dropped = ctrl.OnBlur()
+				} else {
+					dropped = ctrl.OnMouseMove(ctx, moved, false, Modifiers{})
+				}
+				if ctrl.Gesture() != GestureNone || ctrl.pointerDown || ctrl.pressHit.Kind != HitNone || ctrl.BoxZoom().Active || ctrl.DividerGuideY() != 0 || ctrl.MagnetSnap() != nil {
+					t.Fatalf("lost button left stale gesture %v, result %+v", ctrl.Gesture(), dropped)
+				}
+				if kind == GestureViewportPan && !dropped.PanFinished {
+					t.Fatal("pan did not finish")
+				}
+				if kind == GestureAxisDrag && dropped.ResetManualScale == nil {
+					t.Fatal("manual scale not restored")
+				}
+				if kind == GestureOverlayDrag {
+					got, _ := ctrl.Store().Get("one")
+					if !reflect.DeepEqual(got, before) || len(ctrl.Store().undoStack) != 1 {
+						t.Fatal("overlay preview not rolled back")
+					}
+				}
+				late := ctrl.OnMouseUp(ctx, moved, Modifiers{})
+				if late.PanFinished || late.FocusRange != nil || late.ResizePanes != nil || late.MetaChanged || late.SetManualScale != nil {
+					t.Fatalf("late release acted: %+v", late)
+				}
+				ctrl.SetTool(ToolDrawing, KindTrendLine)
+				click := gfx.Point{X: 500, Y: 150}
+				ctrl.OnMouseDown(ctx, click, Modifiers{})
+				ctrl.OnMouseUp(ctx, click, Modifiers{})
+				if _, ok := ctrl.Draft(); !ok {
+					t.Fatal("next paired press/release failed")
+				}
+			})
+		}
+	}
+}

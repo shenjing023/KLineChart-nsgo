@@ -845,11 +845,7 @@ func (c *Chart) finishPan() {
 }
 
 func (c *Chart) handleBlur() {
-	res := c.interact.OnBlur()
-	if res.PanFinished {
-		c.finishPan()
-	}
-	if res.Dirty != 0 {
-		c.commit(res.Dirty)
-	}
+	// Restore any pending manual-axis change through the same path as
+	// pointer/key interruption, not just its dirty bit.
+	c.applyInteractResult(c.interact.OnBlur())
 }

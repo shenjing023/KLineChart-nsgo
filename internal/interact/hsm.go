@@ -349,6 +349,10 @@ func (c *Controller) SetTool(mode ToolMode, drawingKind string) EventResult {
 		c.suppressClick = true
 	}
 	changed := c.tool != mode || (mode == ToolDrawing && c.drawingKind != drawingKind)
+	if changed && c.pointerDown && c.gesture == GestureNone {
+		c.gesture = GestureConsumed
+		c.suppressClick = true
+	}
 	c.tool = mode
 	if mode == ToolDrawing {
 		c.drawingKind = drawingKind
@@ -465,6 +469,15 @@ func (c *Controller) OnSeriesReset(clearOverlays bool) EventResult {
 	return res
 }
 
+// clearPress discards the matched-down state, so an unrelated or late
+// MouseUp cannot be interpreted as a fresh click.
+func (c *Controller) clearPress() {
+	c.pointerDown = false
+	c.pressHit = HitResult{}
+	c.pressPt = gfx.Point{}
+	c.suppressClick = false
+}
+
 // OnBlur handles window focus loss or App lifecycle inactivation (Alt+Tab),
 // clearing held modifiers, hover, magnet snap, and rolling back active drags.
 func (c *Controller) OnBlur() EventResult {
@@ -473,11 +486,11 @@ func (c *Controller) OnBlur() EventResult {
 		c.rollbackGestureInto(&res)
 		c.gesture = GestureNone
 	}
-	c.pointerDown = false
+	c.clearPress()
+	c.lastAxisClickAt = time.Time{}
 	c.cursorVisible = false
 	c.shiftHeld = false
 	c.ctrlHeld = false
-	c.suppressClick = false
 	if c.hover.Kind != HitNone {
 		c.hover = HitResult{}
 		res.Dirty |= gfx.DirtyHover
@@ -581,6 +594,14 @@ func (c *Controller) effectiveMagnet() MagnetMode {
 // OnMouseDown handles primary pointer press and initiates the appropriate orthogonal gesture.
 func (c *Controller) OnMouseDown(ctx FrameContext, pt gfx.Point, mods Modifiers) EventResult {
 	var res EventResult
+	// A new physical press supersedes an interrupted session whose release
+	// may have been delivered outside this chart.
+	if c.gesture != GestureNone {
+		c.rollbackGestureInto(&res)
+		c.gesture = GestureNone
+		c.lastAxisClickAt = time.Time{}
+	}
+	c.clearPress()
 	c.pointerDown = true
 	c.setMods(mods)
 	c.pressPt = pt
@@ -670,12 +691,23 @@ func (c *Controller) OnMouseMove(ctx FrameContext, pt gfx.Point, buttonDown bool
 	c.setMods(mods)
 
 	if c.gesture == GestureConsumed {
+		if !buttonDown {
+			c.gesture = GestureNone
+			c.clearPress()
+		}
+		return res
+	}
+	if c.pointerDown && !buttonDown {
+		c.rollbackGestureInto(&res)
+		c.gesture = GestureNone
+		c.clearPress()
+		c.lastAxisClickAt = time.Time{}
 		return res
 	}
 
 	// Start viewport pan once pointer moves >= panActivationPt while button is down
 	// (allowed even mid-draft during ToolDrawing or ToolMeasure so user can scroll to find point 2).
-	if buttonDown && c.gesture == GestureNone && c.pressHit.Kind == HitPlotArea {
+	if c.pointerDown && buttonDown && c.gesture == GestureNone && c.pressHit.Kind == HitPlotArea {
 		if math.Hypot(pt.X-c.pressPt.X, pt.Y-c.pressPt.Y) >= panActivationPt {
 			c.gesture = GestureViewportPan
 			c.suppressClick = true
@@ -694,10 +726,11 @@ func (c *Controller) OnMouseMove(ctx FrameContext, pt gfx.Point, buttonDown bool
 
 	case GestureAxisDrag:
 		dy := pt.Y - c.pressPt.Y
-		if math.Abs(dy) >= 2 {
-			c.drag.axisMoved = true
-			c.lastAxisDragged = true
+		if math.Abs(dy) < 2 && !c.drag.axisMoved {
+			return res
 		}
+		c.drag.axisMoved = true
+		c.lastAxisDragged = true
 		factor := min(8.0, max(0.125, math.Exp(dy*0.008)))
 		sc := c.drag.axisScale
 		mid := (sc.Low + sc.High) / 2
@@ -837,8 +870,14 @@ func (c *Controller) OnMouseMove(ctx FrameContext, pt gfx.Point, buttonDown bool
 // OnMouseUp finalizes an active drag or processes a clean click (placement/selection).
 func (c *Controller) OnMouseUp(ctx FrameContext, pt gfx.Point, mods Modifiers) EventResult {
 	var res EventResult
-	c.pointerDown = false
 	c.setMods(mods)
+	if !c.pointerDown {
+		if c.gesture == GestureConsumed {
+			c.gesture = GestureNone
+		}
+		return res
+	}
+	defer c.clearPress()
 
 	switch c.gesture {
 	case GestureConsumed:
@@ -920,8 +959,7 @@ func (c *Controller) OnMouseUp(ctx FrameContext, pt gfx.Point, mods Modifiers) E
 	case GestureNone:
 	}
 
-	if c.suppressClick {
-		c.suppressClick = false
+	if c.suppressClick || c.pressHit.Kind == HitNone {
 		return res
 	}
 
@@ -1128,6 +1166,10 @@ func (c *Controller) OnKeyDown(key string, mods Modifiers) EventResult {
 				res.ToolChanged = true
 			}
 			return res
+		}
+		if c.pointerDown && c.gesture == GestureNone {
+			c.gesture = GestureConsumed
+			c.suppressClick = true
 		}
 		if c.draft != nil {
 			c.draft = nil
