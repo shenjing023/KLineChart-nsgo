@@ -231,7 +231,7 @@ func (riskRewardSpec) HitTest(ov chart.Overlay, f chart.OverlayFrame, pt chart.P
 	return -1, false
 }
 
-func (riskRewardSpec) ApplyDrag(ov chart.Overlay, f chart.OverlayFrame, handle int, startOv chart.Overlay, _, curPt chart.PlotPoint) (chart.Overlay, chart.SnapResult) {
+func (riskRewardSpec) ApplyDrag(ov chart.Overlay, f chart.OverlayFrame, handle int, startOv chart.Overlay, startPt, curPt chart.PlotPoint) (chart.Overlay, chart.SnapResult) {
 	out := ov
 	out.Points = append([]chart.Anchor(nil), ov.Points...)
 	if handle >= 0 && handle < len(out.Points) {
@@ -240,7 +240,7 @@ func (riskRewardSpec) ApplyDrag(ov chart.Overlay, f chart.OverlayFrame, handle i
 		return out, snap
 	}
 	for i := range out.Points {
-		out.Points[i] = f.ShiftAnchor(startOv.Points[i], 2, 1.0)
+		out.Points[i] = f.ShiftAnchor(startOv.Points[i], f.DeltaBars(startPt, curPt), 1.0)
 	}
 	return out, chart.SnapResult{}
 }
@@ -410,5 +410,337 @@ func TestThemeCompatibility(t *testing.T) {
 	app.Settle()
 	if app.Find("id:klinechart-plot").Drawing != after {
 		t.Fatal("setting the same theme twice re-recorded the plot")
+	}
+}
+
+// boundaryRiskRewardSpec uses only public plugin APIs and deliberately returns
+// a different coordinate space after one valid preview.
+type boundaryRiskRewardSpec struct {
+	riskRewardSpec
+	change func(*chart.Overlay)
+}
+
+func (*boundaryRiskRewardSpec) Kind() string { return "host_drag_boundary" }
+func (s *boundaryRiskRewardSpec) ApplyDrag(ov chart.Overlay, f chart.OverlayFrame, handle int, start chart.Overlay, startPt, curPt chart.PlotPoint) (chart.Overlay, chart.SnapResult) {
+	out, snap := s.riskRewardSpec.ApplyDrag(ov, f, handle, start, startPt, curPt)
+	if s.change != nil && curPt.X-startPt.X > 10 {
+		s.change(&out)
+	}
+	return out, snap
+}
+func TestExternalHostPluginDragCannotMigrate(t *testing.T) {
+	bars := generateBars(time.Date(2026, time.January, 5, 0, 0, 0, 0, shanghaiLocation()), 100, 0, 100)
+	spec := &boundaryRiskRewardSpec{}
+	var c *chart.Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = chart.New(cx, chart.Options{Height: 600, TestID: "boundary-plugin"})
+		if err := c.SetData(bars); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.AddAxis(chart.PricePane, chart.AxisOptions{ID: "left", Side: chart.AxisLeft, Mode: chart.ScaleLinear}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.RegisterOverlay(spec); err != nil {
+			t.Fatal(err)
+		}
+		return c.View()
+	}, nsgotest.Size(1000, 600))
+	app.Settle()
+	var p chart.PlotPoint
+	var before []byte
+	app.Post(func() {
+		ov := chart.Overlay{ID: "one", Kind: spec.Kind(), Pane: chart.PricePane, Points: []chart.Anchor{{Timestamp: bars[65].Timestamp, Value: bars[65].Low}, {Timestamp: bars[80].Timestamp, Value: bars[80].High}}}
+		if err := c.AddOverlay(ov); err != nil {
+			t.Fatal(err)
+		}
+		p, _ = c.DataToScreen(chart.DataPoint{Pane: chart.PricePane, Timestamp: ov.Points[0].Timestamp, Value: ov.Points[0].Value})
+		before, _ = json.Marshal(c.SnapshotOverlays())
+	})
+	app.Settle()
+	pt := func(dx float64) core.Point { return core.Point{X: core.Points(p.X + dx), Y: core.Points(p.Y)} }
+	for _, tc := range []struct {
+		name   string
+		change func(*chart.Overlay)
+	}{
+		{"pane", func(ov *chart.Overlay) { ov.Pane = chart.VolumePane }},
+		{"axis", func(ov *chart.Overlay) { ov.Axis = "left" }},
+		{"id", func(ov *chart.Overlay) { ov.ID = "illegal" }},
+		{"kind", func(ov *chart.Overlay) { ov.Kind = chart.OverlayTrendLine }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app.Post(func() { spec.change = tc.change })
+			app.MouseDownAt("id:boundary-plugin", pt(0), core.MouseButtonLeft)
+			app.HoverAt("id:boundary-plugin", pt(5))
+			app.HoverAt("id:boundary-plugin", pt(20))
+			app.Post(func() {
+				got, _ := json.Marshal(c.SnapshotOverlays())
+				if !bytes.Equal(got, before) {
+					t.Fatalf("illegal preview changed document: %s", got)
+				}
+			})
+			app.HoverAt("id:boundary-plugin", pt(8))
+			app.MouseUpAt("id:boundary-plugin", pt(20), core.MouseButtonLeft)
+			app.Post(func() {
+				got, _ := json.Marshal(c.SnapshotOverlays())
+				if !bytes.Equal(got, before) {
+					t.Fatalf("illegal commit changed document: %s", got)
+				}
+			})
+		})
+	}
+	app.Post(func() {
+		if !c.Undo() || c.CanUndo() || len(c.SnapshotOverlays().Overlays) != 0 {
+			t.Fatal("invalid drag recorded history")
+		}
+		if !c.Redo() {
+			t.Fatal("redo add failed")
+		}
+		spec.change = nil
+	})
+	app.MouseDownAt("id:boundary-plugin", pt(0), core.MouseButtonLeft)
+	app.HoverAt("id:boundary-plugin", pt(30))
+	app.MouseUpAt("id:boundary-plugin", pt(30), core.MouseButtonLeft)
+	app.Post(func() {
+		if !c.Undo() {
+			t.Fatal("legal drag not undoable")
+		}
+		got, _ := json.Marshal(c.SnapshotOverlays())
+		if !bytes.Equal(got, before) {
+			t.Fatalf("legal drag undo mismatch: %s", got)
+		}
+		if !c.Redo() {
+			t.Fatal("legal drag redo failed")
+		}
+		doc := c.SnapshotOverlays()
+		if len(doc.Overlays) != 1 || doc.Overlays[0].Pane != chart.PricePane || doc.Overlays[0].Axis != chart.DefaultAxis {
+			t.Fatal("legal drag migrated")
+		}
+		if err := c.RestoreOverlays(doc); err != nil {
+			t.Fatal(err)
+		}
+	})
+	app.Settle()
+}
+
+func TestExternalHostBodyDragMatchesBuiltinSlots(t *testing.T) {
+	bars := generateBars(time.Date(2026, 1, 5, 0, 0, 0, 0, shanghaiLocation()), 100, 0, 100)
+	var c *chart.Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = chart.New(cx, chart.Options{Height: 600, TestID: "body-chart"})
+		if err := c.SetData(bars); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.RegisterOverlay(riskRewardSpec{}); err != nil {
+			t.Fatal(err)
+		}
+		return c.View()
+	}, nsgotest.Size(1000, 600))
+	app.Settle()
+	var start, end core.Point
+	for _, kind := range []string{"host_risk_reward", chart.OverlayRectangle} {
+		app.Post(func() {
+			c.ClearOverlays()
+			c.ZoomAt(60, 1)
+			ov := chart.Overlay{ID: "body", Kind: kind, Pane: chart.PricePane, Points: []chart.Anchor{{Timestamp: bars[60].Timestamp, Value: bars[60].Low}, {Timestamp: bars[80].Timestamp, Value: bars[80].High}}}
+			if err := c.AddOverlay(ov); err != nil {
+				t.Fatal(err)
+			}
+			p0, ok0 := c.DataToScreen(chart.DataPoint{Pane: chart.PricePane, Timestamp: bars[60].Timestamp, Value: ov.Points[0].Value})
+			p1, ok1 := c.DataToScreen(chart.DataPoint{Pane: chart.PricePane, Timestamp: bars[80].Timestamp, Value: ov.Points[1].Value})
+			if !ok0 || !ok1 {
+				t.Fatal("no points")
+			}
+			start = core.Point{X: core.Points((p0.X + p1.X) / 2), Y: core.Points((p0.Y + p1.Y) / 2)}
+			end = core.Point{X: start.X + core.Points((p1.X-p0.X)*3/20), Y: start.Y}
+		})
+		app.Settle()
+		app.MouseDownAt("id:body-chart", start, core.MouseButtonLeft)
+		app.HoverAt("id:body-chart", end)
+		app.MouseUpAt("id:body-chart", end, core.MouseButtonLeft)
+		app.Post(func() {
+			doc := c.SnapshotOverlays()
+			pts := doc.Overlays[0].Points
+			if pts[0].Timestamp != bars[63].Timestamp || pts[1].Timestamp != bars[83].Timestamp {
+				t.Fatalf("%s drag got %v", kind, pts)
+			}
+			c.Undo()
+			pts = c.SnapshotOverlays().Overlays[0].Points
+			if pts[0].Timestamp != bars[60].Timestamp || pts[1].Timestamp != bars[80].Timestamp {
+				t.Fatalf("%s undo got %v", kind, pts)
+			}
+			c.Redo()
+			pts = c.SnapshotOverlays().Overlays[0].Points
+			if pts[0].Timestamp != bars[63].Timestamp || pts[1].Timestamp != bars[83].Timestamp {
+				t.Fatalf("%s redo got %v", kind, pts)
+			}
+		})
+		app.Settle()
+	}
+}
+
+// TestDocumentedHostWorkflow executes the current public guide's loading,
+// indicator, dual-axis, tool, custom plugin, persistence, removal and export
+// recipes in an independent module with the real NSGo headless driver.
+func TestDocumentedHostWorkflow(t *testing.T) {
+	bars := generateBars(time.Date(2026, 1, 5, 0, 0, 0, 0, shanghaiLocation()), 120, 0, 100)
+	var primary *chart.Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		primary = chart.New(cx, chart.Options{Height: 650, TestID: "docs-flow", Timezone: shanghaiLocation()})
+		must := func(err error) {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		epoch, err := primary.SetSeries(chart.Series{Symbol: "SAMPLE", Interval: "1d"}, bars)
+		must(err)
+		// Current guide's distinct definition and instance IDs.
+		def, err := chart.NewEMA(12, 26)
+		must(err)
+		must(primary.RegisterIndicator("EMA-HOST", def))
+		must(primary.AddPane(chart.PaneOptions{ID: "study", Label: "Study"}))
+		must(primary.AddIndicator("ema-host", "EMA-HOST", "study"))
+		// Independent Y axis for the comparison series.
+		must(primary.AddAxis(chart.PricePane, chart.AxisOptions{ID: "left", Side: chart.AxisLeft, Mode: chart.ScaleLinear}))
+		compare := append([]chart.Bar(nil), bars...)
+		for i := range compare {
+			compare[i].Open *= 40
+			compare[i].High *= 40
+			compare[i].Low *= 40
+			compare[i].Close *= 40
+		}
+		must(primary.AddCompareSeries("compare", chart.PricePane, "left", chart.AlignExact, core.RGBA(0x38bc95, 1), "Index", compare))
+		must(primary.SetAxisMode(chart.PricePane, "left", chart.ScalePercent))
+		must(primary.SetAxisManualScale(chart.PricePane, "left", nil))
+		must(primary.SetTooltipMode(chart.TooltipNone))
+		must(primary.RegisterOverlay(riskRewardSpec{}))
+		last := bars[len(bars)-1]
+		must(primary.UpdateSeries(epoch, last))
+		return primary.View()
+	}, nsgotest.Size(1280, 720))
+	app.Settle()
+	var start, end core.Point
+	app.Post(func() {
+		primary.ZoomAt(60, 1)
+		if _, ok := primary.IndicatorValue("ema-host", bars[119].Timestamp, 0); !ok {
+			t.Fatal("indicator missing")
+		}
+		if err := primary.RemovePane("study"); !errors.Is(err, chart.ErrPane) {
+			t.Fatalf("active series deletion should fail, got %v", err)
+		}
+		if err := primary.RemoveAxis(chart.PricePane, "left"); !errors.Is(err, chart.ErrAxis) {
+			t.Fatalf("active compare deletion should fail, got %v", err)
+		}
+		primary.SetTool(chart.ToolDrawing, chart.OverlayTrendLine)
+		if primary.ActiveDrawingKind() != chart.OverlayTrendLine {
+			t.Fatal("documented SetTool failed")
+		}
+		primary.SetTool(chart.ToolIdle, "")
+		points := []chart.Anchor{{Timestamp: bars[80].Timestamp, Value: bars[80].Low}, {Timestamp: bars[100].Timestamp, Value: bars[100].High}}
+		if err := primary.AddOverlay(chart.Overlay{ID: "rr", Kind: "host_risk_reward", Pane: chart.PricePane, Points: points, Props: json.RawMessage(`{"ratio":2}`)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := primary.AddOverlay(chart.Overlay{ID: "study-line", Kind: chart.OverlayHorizontalLine, Pane: "study", Points: []chart.Anchor{{Timestamp: bars[100].Timestamp, Value: bars[100].Close}}}); err != nil {
+			t.Fatal(err)
+		}
+		p0, ok0 := primary.DataToScreen(chart.DataPoint{Pane: chart.PricePane, Timestamp: points[0].Timestamp, Value: points[0].Value})
+		p1, ok1 := primary.DataToScreen(chart.DataPoint{Pane: chart.PricePane, Timestamp: points[1].Timestamp, Value: points[1].Value})
+		if !ok0 || !ok1 {
+			t.Fatal("missing coordinate")
+		}
+		start = core.Point{X: core.Points((p0.X + p1.X) / 2), Y: core.Points((p0.Y + p1.Y) / 2)}
+		end = core.Point{X: start.X + core.Points((p1.X-p0.X)*3/20), Y: start.Y}
+	})
+	app.Settle()
+	app.MouseDownAt("id:docs-flow", start, core.MouseButtonLeft)
+	app.HoverAt("id:docs-flow", end)
+	app.MouseUpAt("id:docs-flow", end, core.MouseButtonLeft)
+	app.Post(func() {
+		doc := primary.SnapshotOverlays()
+		if got := doc.Overlays[0].Points[0].Timestamp; got != bars[83].Timestamp {
+			t.Fatalf("plugin drag timestamp=%d want %d", got, bars[83].Timestamp)
+		}
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		primary.ClearOverlays()
+		var restored chart.OverlayDocument
+		if err := json.Unmarshal(raw, &restored); err != nil {
+			t.Fatal(err)
+		}
+		if err := primary.RestoreOverlays(restored); err != nil {
+			t.Fatal(err)
+		}
+		legacy := restored
+		legacy.Version = 1
+		if err := primary.RestoreOverlays(legacy); !errors.Is(err, chart.ErrInvalidDocument) {
+			t.Fatalf("version 1: %v", err)
+		}
+		if err := primary.RestoreOverlays(chart.OverlayDocument{Version: 2}); !errors.Is(err, chart.ErrInvalidDocument) {
+			t.Fatalf("missing overlays: %v", err)
+		}
+		actual, err := json.Marshal(primary.SnapshotOverlays())
+		if err != nil || !bytes.Equal(raw, actual) {
+			t.Fatal("restore and reject operations did not preserve valid v2 data")
+		}
+		if !primary.RemoveIndicator("ema-host") {
+			t.Fatal("indicator removal failed")
+		}
+		if err := primary.RemovePane("study"); err != nil {
+			t.Fatal(err)
+		}
+		after := primary.SnapshotOverlays()
+		if len(after.Overlays) != 1 || after.Overlays[0].ID != "rr" {
+			t.Fatalf("pane removal did not cascade: %+v", after)
+		}
+		if !primary.RemoveCompareSeries("compare") {
+			t.Fatal("compare removal failed")
+		}
+		if err := primary.RemoveAxis(chart.PricePane, "left"); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		if err := primary.ExportPNG(&out, chart.ExportOptions{Width: 800, Height: 500, PixelRatio: 1.5}); err != nil {
+			t.Fatal(err)
+		}
+		im, err := png.Decode(&out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if im.Bounds().Dx() != 1200 || im.Bounds().Dy() != 750 {
+			t.Fatalf("PNG dims=%v", im.Bounds())
+		}
+	})
+	app.Settle()
+}
+
+// Compile the actual README snippet rather than a second, potentially stale
+// copy. The external module supplies the public dependency via its replace.
+func TestReadmeMinimalExampleCompiles(t *testing.T) {
+	raw, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := bytes.Cut(raw, []byte("## 最小可运行示例"))
+	if !ok {
+		t.Fatal("README minimal example heading missing")
+	}
+	_, rest, ok = bytes.Cut(rest, []byte("```go\n"))
+	if !ok {
+		t.Fatal("README example opening fence missing")
+	}
+	src, _, ok := bytes.Cut(rest, []byte("\n```"))
+	if !ok {
+		t.Fatal("README example closing fence missing")
+	}
+	temp := t.TempDir()
+	path := filepath.Join(temp, "main.go")
+	if err := os.WriteFile(path, src, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("go", "build", "-o", filepath.Join(temp, "example.exe"), path)
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("documented minimal program failed to compile: %v\n%s", err, out)
 	}
 }

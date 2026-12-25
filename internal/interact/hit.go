@@ -10,7 +10,7 @@ import (
 
 // HitTest resolves the top-most target at pt in strict priority order:
 // Axis > PaneDivider > OverlayHandle > OverlayBody > PlotArea.
-// Skips raw [minTS, maxTS] pre-filtering for overlays with UnboundedTime or future OffsetBars > 0.
+// Hit eligibility follows projected geometry, not the visible anchor timestamps.
 func (c *Controller) HitTest(ctx FrameContext, pt gfx.Point) HitResult {
 	return c.hitTest(ctx, pt, true)
 }
@@ -59,14 +59,6 @@ func (c *Controller) hitTest(ctx FrameContext, pt gfx.Point, cached bool) HitRes
 	}
 
 	// 3 & 4. Overlays (reverse draw order; handle > body; hidden skipped; locked stops penetration)
-	vis := g.Time.Visible()
-	var minTS, maxTS int64
-	hasVisTS := ctx.Primary != nil && vis.From < vis.To
-	if hasVisTS {
-		minTS = ctx.Primary.Timestamp(vis.From)
-		maxTS = ctx.Primary.Timestamp(vis.To - 1)
-	}
-
 	var bodyHit HitResult
 	// One isolated click should not have to allocate/project an entire
 	// overlay document. A normal PaintAll already warms the cache; otherwise
@@ -94,22 +86,9 @@ func (c *Controller) hitTest(ctx FrameContext, pt gfx.Point, cached bool) HitRes
 		if !ok {
 			continue
 		}
-		if hasVisTS && !spec.UnboundedTime() && !ov.HasFutureAnchor() && len(ov.Points) > 0 {
-			ovMin, ovMax := ov.Points[0].Timestamp, ov.Points[0].Timestamp
-			for _, a := range ov.Points[1:] {
-				ovMin = min(ovMin, a.Timestamp)
-				ovMax = max(ovMax, a.Timestamp)
-			}
-			if ovMax < minTS || ovMin > maxTS {
-				continue
-			}
-		}
 		var frame OverlayFrame
 		if cached && c.hitCache.entries[i].ready {
 			entry := &c.hitCache.entries[i]
-			if entry.skip || (entry.bounded && !entry.bounds.Contains(pt)) {
-				continue
-			}
 			frame, ok = c.hitCache.entryFrame(entry), true
 		} else {
 			frame, ok = c.frameFor(ctx, ov.Pane, ov.Axis)
@@ -187,6 +166,30 @@ func ComputeMeasureStats(store *data.Store, m MeasureState) (MeasureStats, bool)
 	}, true
 }
 
+// NeedsHoverRefresh is checked only when the overlay collection changed;
+// ordinary cursor motion and marker updates do not traverse the store again.
+func (c *Controller) NeedsHoverRefresh() bool {
+	return (c.hover.Kind == HitOverlayBody || c.hover.Kind == HitOverlayHandle) && c.hoverStoreRev != c.store.rev
+}
+
+// RefreshHover revalidates the old pointer target on the current immutable
+// frame. Return DirtyHover even if identity is unchanged: geometry/style may
+// have changed, and the transient canvas must not retain the old command list.
+func (c *Controller) RefreshHover(ctx FrameContext) gfx.DirtyMask {
+	if !c.NeedsHoverRefresh() {
+		return 0
+	}
+	c.hover = HitResult{}
+	if c.tool == ToolIdle && c.gesture == GestureNone {
+		next := c.HitTest(ctx, c.lastPt)
+		if next.Kind != HitPlotArea {
+			c.hover = next
+		}
+	}
+	c.hoverStoreRev = c.store.rev
+	return gfx.DirtyHover
+}
+
 // PaintHoveredOverlay draws the currently hovered overlay highlight onto the transient
 // -interact layer without re-recording -plot or -drawings.
 func (c *Controller) PaintHoveredOverlay(p gfx.Painter, ctx FrameContext, offsetX float64) {
@@ -208,7 +211,14 @@ func (c *Controller) PaintHoveredOverlay(p gfx.Painter, ctx FrameContext, offset
 	frame.OffsetX = offsetX
 	p.Save()
 	p.ClipRect(gfx.Rect{X: ctx.Layout.PlotLeft - offsetX, Y: frame.Pane.Top, W: ctx.Layout.PlotWidth, H: frame.Pane.Bottom - frame.Pane.Top})
-	spec.Paint(p, ov, frame, ov.ID == c.selectedID, true, false)
+	// Built-in persistent handles already live in -drawings. Plugin
+	// callbacks retain their original selected/hovered flags.
+	selected := ov.ID == c.selectedID
+	switch spec.(type) {
+	case axisLineSpec, trendLineSpec, rectangleSpec, parallelChannelSpec, fibSpec, textAnnotationSpec:
+		selected = false
+	}
+	spec.Paint(p, ov, frame, selected, true, false)
 	p.Restore()
 }
 
@@ -254,11 +264,12 @@ func (c *Controller) PaintAll(p gfx.Painter, ctx FrameContext, offsetX float64, 
 			}
 			frame.OffsetX = offsetX
 			selected := !forExport && ov.ID == c.selectedID
-			hovered := !forExport && (c.hover.Kind == HitOverlayBody || c.hover.Kind == HitOverlayHandle) && c.hover.OverlayID == ov.ID
-			if !selected && !hovered && c.paintSingleLine(p, spec, *ov, frame) {
+			if !selected && c.paintSingleLine(p, spec, *ov, frame) {
 				continue
 			}
-			spec.Paint(p, *ov, frame, selected, hovered, false)
+			// Persistent rendering never bakes a transient hover into the
+			// recorded frame, even when an unrelated marker is refreshed.
+			spec.Paint(p, *ov, frame, selected, false, false)
 		}
 		if !forExport && c.draft != nil && c.draft.Pane == pane.ID {
 			if spec, ok := c.reg.Get(c.draft.Kind); ok {

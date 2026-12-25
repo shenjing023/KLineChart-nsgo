@@ -216,6 +216,9 @@ func (c *Chart) commit(mask gfx.DirtyMask) {
 	}
 	prevCursor := c.frame.Snapshot().Cursor
 	c.frame.Commit(mask, c.commitInput())
+	if mask.Has(gfx.DirtyDrawings) && c.interact.NeedsHoverRefresh() {
+		mask |= c.interact.RefreshHover(c.interactContext(true))
+	}
 	c.scope.Batch(func() {
 		// 1. Base plot (never touched by DirtyCursor, DirtyHover, DirtyMeasure, DirtyDrawings, DirtyLastPrice, or same-range DirtyTail).
 		if mask.Has(gfx.DirtyData | gfx.DirtyViewport | gfx.DirtyScale | gfx.DirtyLayout | gfx.DirtyTheme) {
@@ -399,9 +402,7 @@ func (c *Chart) replaceData(meta Series, bars []Bar) error {
 			c.markers = nil
 		}
 		c.cursor = render.CursorSnapshot{}
-		c.sync.hasSyncedTS = false
-		c.sync.syncedTS = 0
-		c.sync.remoteSource = nil
+		c.clearSyncedCursor()
 		c.broadcastCursor()
 		if res.MetaChanged {
 			bump(c.overlayMetaRev)
@@ -496,8 +497,19 @@ func (c *Chart) UpdateBar(b Bar) error {
 	}
 
 	if !c.vp.Following() && !c.vp.FitAll() && beforeSnap.Layout != nil {
-		afterVis := c.vp.Projection(beforeSnap.Layout.PlotWidth).Visible()
+		afterProjection := c.vp.Projection(beforeSnap.Layout.PlotWidth)
+		afterVis := afterProjection.Visible()
 		if afterVis.From < afterVis.To && c.store.Len()-1 >= afterVis.To {
+			// An append may move the old tail into the base plot without changing the visible range.
+			afterLayout := *beforeSnap.Layout
+			if appended {
+				afterLayout.Time = afterProjection
+				if render.ComputeTailRegion(*beforeSnap.Layout, nBefore).Valid && !render.ComputeTailRegion(afterLayout, c.store.Len()).Valid {
+					c.clearPanSlab()
+					c.commit(gfx.DirtyData | gfx.DirtyViewport | gfx.DirtyScale)
+					return nil
+				}
+			}
 			// Off-screen append or replacement while browsing history leaves the visible plot untouched,
 			// while still synchronizing latest-bar readouts (last price, legends, fixed tooltip).
 			if c.showLastPrice || c.showLegends || c.tooltipMode == TooltipFixed {
@@ -836,11 +848,7 @@ func (c *Chart) finishPan() {
 }
 
 func (c *Chart) handleBlur() {
-	res := c.interact.OnBlur()
-	if res.PanFinished {
-		c.finishPan()
-	}
-	if res.Dirty != 0 {
-		c.commit(res.Dirty)
-	}
+	// Restore any pending manual-axis change through the same path as
+	// pointer/key interruption, not just its dirty bit.
+	c.applyInteractResult(c.interact.OnBlur())
 }

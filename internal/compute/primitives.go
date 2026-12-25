@@ -2,6 +2,7 @@ package compute
 
 import (
 	"math"
+	"math/big"
 	"math/bits"
 
 	"github.com/shenjing023/KLineChart-nsgo/internal/data"
@@ -12,25 +13,24 @@ const reanchorInterval = 4096
 // ringSMA computes rolling simple moving averages in amortized O(1) per step
 // during batch scans (ComputeRange). It periodically re-anchors to suppress drift.
 type ringSMA struct {
-	period int
-	buf    []float64
-	pos    int
-	count  int
-	sum    float64
-	steps  int
+	period     int
+	periodF    float64
+	buf        []float64
+	pos, count int
+	sum        windowSum
+	exact      *exactWindowSum
+	steps      int
 }
 
 func newRingSMA(period int) ringSMA {
-	return ringSMA{period: period, buf: make([]float64, period)}
+	return ringSMA{period: period, periodF: float64(period), buf: make([]float64, period)}
 }
-
 func (r *ringSMA) reset() {
 	r.pos = 0
 	r.count = 0
-	r.sum = 0
+	r.clearSum()
 	r.steps = 0
 }
-
 func (r *ringSMA) push(v float64) (float64, bool) {
 	if !data.Finite(v) {
 		r.reset()
@@ -43,7 +43,7 @@ func (r *ringSMA) push(v float64) (float64, bool) {
 			r.pos = 0
 		}
 		r.count++
-		r.sum += v
+		r.sum.add(v)
 	} else {
 		old := r.buf[r.pos]
 		r.buf[r.pos] = v
@@ -51,21 +51,155 @@ func (r *ringSMA) push(v float64) (float64, bool) {
 		if r.pos == r.period {
 			r.pos = 0
 		}
-		r.sum += v - old
+		if r.exact != nil {
+			r.exact.add(-old)
+			r.exact.add(v)
+		} else {
+			// Both differencing and addition residuals must be preserved.
+			// Keep the two-component common path local.
+			delta, dr := twoSum(v, -old)
+			hi, hr := twoSum(r.sum.hi, delta)
+			r.sum.hi = hi
+			if hr != 0 {
+				lo, lr := twoSum(r.sum.lo, hr)
+				r.sum.lo = lo
+				if lr != 0 {
+					r.sum.addTiny(lr)
+				}
+			}
+			if dr != 0 {
+				r.sum.addLow(dr)
+			}
+		}
 		r.steps++
 		if r.steps >= reanchorInterval {
 			r.steps = 0
-			s := 0.0
-			for _, x := range r.buf {
-				s += x
-			}
-			r.sum = s
+			r.reanchor()
 		}
 	}
 	if r.count < r.period {
 		return math.NaN(), false
 	}
-	return r.sum / float64(r.period), true
+	if r.exact != nil {
+		return r.exact.mean(r.period), true
+	}
+	if r.sum.lost != 0 || !data.Finite(r.sum.hi) {
+		if r.sum.uncertain() {
+			r.reanchor()
+			if r.sum.uncertain() {
+				r.exact = new(exactWindowSum)
+				for _, x := range r.buf {
+					r.exact.add(x)
+				}
+				return r.exact.mean(r.period), true
+			}
+		}
+	}
+	if r.sum.tiny == 0 {
+		return (r.sum.hi + r.sum.lo) / r.periodF, true
+	}
+	return r.sum.value() / r.periodF, true
+}
+func (r *ringSMA) clearSum() { r.sum = windowSum{}; r.exact = nil }
+func (r *ringSMA) reanchor() {
+	r.clearSum()
+	for _, x := range r.buf {
+		r.sum.add(x)
+	}
+	r.steps = 0
+}
+
+// exactWindowSum is a rare fallback when three floating components cannot
+// describe the window. Binary64 values are exact integer multiples of 2^-1074;
+// maintain that integer incrementally, so even a persistently ill-conditioned
+// long window need not rescan all of its values on every step.
+type exactWindowSum struct {
+	total, term    big.Int
+	value, divisor big.Float
+}
+
+func (s *exactWindowSum) add(v float64) {
+	u := math.Float64bits(v)
+	shift := int((u >> 52) & 0x7ff)
+	mantissa := u & ((1 << 52) - 1)
+	if shift > 0 {
+		mantissa |= 1 << 52
+		shift--
+	}
+	s.term.SetUint64(mantissa)
+	s.term.Lsh(&s.term, uint(shift))
+	if u>>63 != 0 {
+		s.term.Neg(&s.term)
+	}
+	s.total.Add(&s.total, &s.term)
+}
+func (s *exactWindowSum) mean(period int) float64 {
+	// 2098 bits cover binary64 plus window count; 2304 leaves additional room
+	// for division and correctly rounded final Float64 conversion.
+	s.value.SetPrec(2304).SetInt(&s.total)
+	s.value.SetMantExp(&s.value, -1074)
+	s.divisor.SetInt64(int64(period))
+	s.value.Quo(&s.value, &s.divisor)
+	v, _ := s.value.Float64()
+	return v
+}
+
+// windowSum retains low residuals instead of rounding the outgoing and
+// incoming values together. A third limb preserves consecutive cancellations;
+// if still insufficient, the discarded-error bound triggers a stable scan.
+type windowSum struct{ hi, lo, tiny, lost float64 }
+
+func twoSum(a, b float64) (float64, float64) {
+	s := a + b
+	z := s - a
+	return s, (a - (s - z)) + (b - z)
+}
+func (s *windowSum) add(x float64) {
+	var err float64
+	s.hi, err = twoSum(s.hi, x)
+	if err != 0 {
+		s.addLow(err)
+	}
+}
+func (s *windowSum) addLow(x float64) {
+	var err float64
+	s.lo, err = twoSum(s.lo, x)
+	if err != 0 {
+		s.addTiny(err)
+	}
+}
+func (s *windowSum) addTiny(x float64) {
+	var err float64
+	s.tiny, err = twoSum(s.tiny, x)
+	s.lost += math.Abs(err)
+}
+func (s windowSum) value() float64 {
+	if s.tiny == 0 {
+		return s.hi + s.lo
+	}
+	a, b := twoSum(s.hi, s.lo)
+	a, c := twoSum(a, s.tiny)
+	return a + (b + c)
+}
+func (s windowSum) uncertain() bool {
+	if s.lost == 0 {
+		return !data.Finite(s.hi)
+	}
+	v := s.value()
+	return !data.Finite(v) || !data.Finite(s.lost) || s.lost >= math.Abs(v)*0x1p-54
+}
+func (s windowSum) mean(n int, at func(int) float64) float64 {
+	if !s.uncertain() {
+		return s.value() / float64(n)
+	}
+	// Rare ill-conditioned input: compute the mean of actual binary64 values.
+	var sum, term big.Rat
+	for i := 0; i < n; i++ {
+		sum.Add(&sum, term.SetFloat64(at(i)))
+	}
+	sum.Quo(&sum, term.SetInt64(int64(n)))
+	result, _ := sum.Float64()
+	return result
 }
 
 // ringWelford computes rolling mean and population variance with shifted

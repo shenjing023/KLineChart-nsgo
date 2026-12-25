@@ -91,3 +91,59 @@ func TestScanOutputAggExactNonfiniteAndFirstTie(t *testing.T) {
 		}
 	}
 }
+
+var ringMeanSink float64
+
+func BenchmarkRingSMA2000(b *testing.B) {
+	for _, tc := range []struct {
+		name    string
+		pattern []float64
+	}{
+		{"ordinary", []float64{99.125, 101.25, 104.75, 97.875, 99.5}},
+		{"cancellation", []float64{1e100, 1e75, 1e50, 1e25, 1, -1e100, -1e75, -1e50, -1e25, 0}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			r := newRingSMA(2000)
+			for i := range r.period {
+				r.push(tc.pattern[i%len(tc.pattern)])
+			}
+			b.ReportAllocs()
+			count, reanchors := 0, 0
+			for b.Loop() {
+				before := r.steps
+				ringMeanSink, _ = r.push(tc.pattern[count%len(tc.pattern)])
+				if before+1 != r.steps {
+					reanchors++
+				}
+				count++
+			}
+			b.ReportMetric(float64(reanchors)/float64(b.N), "reanchors/op")
+		})
+	}
+}
+
+func BenchmarkUpdateNode100K(b *testing.B) {
+	var store data.Store
+	if err := store.Replace(testBars(1_700_000_000_000, 100_000, 60_000, 2026)); err != nil {
+		b.Fatal(err)
+	}
+	var rootCalls, childCalls int
+	root := countingNode("root", &rootCalls, 0, InputRef{Kind: InputClose})
+	child := countingNode("child", &childCalls, 0, InputRef{Kind: InputNodeOutput, Node: "root"})
+	eng := NewEngine(time.UTC)
+	for _, s := range []NodeSpec{root, child} {
+		if err := eng.AddNode(s); err != nil {
+			b.Fatal(err)
+		}
+	}
+	eng.Reset(&store)
+	rootCalls, childCalls = 0, 0
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := eng.UpdateNode(root); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportMetric(float64(rootCalls)/float64(b.N), "root_calls/op")
+	b.ReportMetric(float64(childCalls)/float64(b.N), "child_calls/op")
+}

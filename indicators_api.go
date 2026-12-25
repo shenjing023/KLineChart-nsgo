@@ -310,13 +310,18 @@ func (c *Chart) IndicatorValue(instanceID string, timestamp int64, plot int) (fl
 }
 
 // AddComputeNode registers a custom or composite compute DAG node directly on Chart.
+// The ID must be nonempty and must not use the reserved ind: or __builtin_ prefixes.
+// Dependencies may reference existing nodes with these prefixes.
 func (c *Chart) AddComputeNode(spec ComputeNodeSpec) error {
-	if strings.HasPrefix(spec.ID, "__builtin_") {
+	if spec.ID == "" {
 		return ErrIndicator
 	}
 	s, err := toInternalNodeSpec(spec)
 	if err != nil {
 		return mapComputeError(err)
+	}
+	if s.ID == "" || strings.HasPrefix(string(s.ID), "ind:") || strings.HasPrefix(string(s.ID), "__builtin_") {
+		return ErrIndicator
 	}
 	return mapComputeError(c.compute.AddNode(s))
 }

@@ -343,6 +343,7 @@ func (a *workstationApp) toggleVWAP() {
 }
 
 func (a *workstationApp) toggleBoxZoom() {
+	a.focusMainChart()
 	if a.c.ActiveTool() == chart.ToolBoxZoom {
 		a.c.SetTool(chart.ToolIdle, "")
 		a.status.Set("已取消框选放大")
@@ -468,6 +469,7 @@ func (a *workstationApp) isToolActive(kind string) bool {
 }
 
 func (a *workstationApp) armDrawing(kind string, msg string) {
+	a.focusMainChart()
 	if a.isToolActive(kind) {
 		a.c.SetTool(chart.ToolIdle, "")
 		a.status.Set("已取消画线")
@@ -523,6 +525,7 @@ func (a *workstationApp) restoreDrawings() {
 }
 
 func (a *workstationApp) toggleMeasure() {
+	a.focusMainChart()
 	if a.c.ActiveTool() == chart.ToolMeasure {
 		a.c.CancelMeasure()
 		a.c.SetTool(chart.ToolIdle, "")

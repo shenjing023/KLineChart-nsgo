@@ -164,3 +164,30 @@ func TestWorkstationAuditFixesSaveLimitLockedDeleteAndCompareStability(t *testin
 	})
 	app.Settle()
 }
+
+func TestMainChartShortcutsYieldToEditing(t *testing.T) {
+	var host *workstationApp
+	var typed string
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		var node core.Node
+		host, node = newWorkstation(cx, demoBars(), demoDataID, "", hostOptions{})
+		root := node.(core.View)
+		// A host extension inside the scoped chart container must keep normal
+		// text editing keys. The production workstation has no text input.
+		stage := root.Children[0].(core.View)
+		stage.Children = append(stage.Children, core.Input{TestID: "focus-edit", Style: core.Style{Position: core.Absolute, Width: core.Pt(120), Height: core.Pt(24)}, OnChange: func(s string) { typed = s }})
+		root.Children[0] = stage
+		return root
+	}, nsgotest.Size(1190, 760), nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}))
+	app.Focus("id:focus-edit")
+	app.Key("h")
+	app.Key("t")
+	if typed != "ht" || host.c.ActiveTool() != chart.ToolIdle {
+		t.Fatalf("text editing hijacked: typed=%q active=%v", typed, host.c.ActiveTool())
+	}
+	app.Press("id:trend")
+	app.Key("escape")
+	if host.c.ActiveTool() != chart.ToolIdle {
+		t.Fatal("toolbar failed after editing")
+	}
+}

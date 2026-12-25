@@ -186,6 +186,9 @@ func (h *overlayHitCache) prepare(c *Controller, ctx FrameContext) {
 	}
 }
 
+// Conservative screen bounds include handles and derived geometry regardless of
+// whether the anchor timestamps fall in the current viewport. Text and plugin
+// specs bypass this geometry cache and use their real hit/measurement paths.
 func conservativeBounds(spec OverlaySpec, ov Overlay, f OverlayFrame) (gfx.Rect, bool) {
 	var pts [3]gfx.Point
 	n := resolvePoints(ov, f, pts[:])

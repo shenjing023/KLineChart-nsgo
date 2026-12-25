@@ -292,7 +292,8 @@ func (pl *Pipeline) passLegends(p gfx.Painter, req *FrameRequest) {
 	if req.Cursor.Shown && req.Cursor.Index >= 0 && req.Cursor.Index < req.Primary.Len() {
 		idx = req.Cursor.Index
 	}
-	series := req.Model.Series()
+	pl.seriesBuf = req.Model.SeriesInto(pl.seriesBuf)
+	series := pl.seriesBuf
 	for _, pane := range g.Panes {
 		if pane.Bottom <= pane.Top+14 {
 			continue

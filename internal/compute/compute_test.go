@@ -3,6 +3,7 @@ package compute
 import (
 	"errors"
 	"math"
+	"math/big"
 	"math/rand/v2"
 	"runtime"
 	"testing"
@@ -1203,4 +1204,369 @@ func TestParallelBuiltinsResetPrependTailAndHostGaps(t *testing.T) {
 		t.Fatal(err)
 	}
 	reset()
+}
+
+func TestMAExtremeFourPaths(t *testing.T) {
+	cases := []struct {
+		p      int
+		values []float64
+	}{
+		{2, []float64{1e18, 10, 10}},
+		{2, []float64{1e18, 1, 1e12}},
+		{3, []float64{1e18, 1, -1e18}},
+		{3, []float64{1e100, 1e50, 1, 0, 0}},
+		{5, []float64{1e100, 1e75, 1e50, 1e25, 1, -1e100, -1e75, -1e50, -1e25}},
+	}
+	for _, c := range cases {
+		bars := make([]data.Bar, len(c.values))
+		for i, x := range c.values {
+			bars[i] = data.Bar{Timestamp: int64(i+1) * 1000, Open: x, High: x, Low: x, Close: x, Volume: math.Abs(x)}
+		}
+		reference := func(end int, volume bool) float64 {
+			if end+1 < c.p {
+				return math.NaN()
+			}
+			var sum, part big.Rat
+			for _, x := range c.values[end+1-c.p : end+1] {
+				if volume {
+					x = math.Abs(x)
+				}
+				sum.Add(&sum, part.SetFloat64(x))
+			}
+			sum.Quo(&sum, part.SetInt64(int64(c.p)))
+			v, _ := sum.Float64()
+			return v
+		}
+		for _, mode := range []string{"full", "prepend", "append", "replace"} {
+			var store data.Store
+			eng := NewEngine(time.UTC)
+			ma, _ := NewMA("ma", InputRef{Kind: InputClose}, c.p)
+			vol, _ := NewVOLMA("vol", c.p)
+			maMulti, _ := NewMA("ma_multi", InputRef{Kind: InputClose}, c.p, c.p+1)
+			volMulti, _ := NewVOLMA("vol_multi", c.p, c.p+1)
+			for _, spec := range []NodeSpec{ma, vol, maMulti, volMulti} {
+				if err := eng.AddNode(spec); err != nil {
+					t.Fatal(err)
+				}
+			}
+			load := func(b []data.Bar) {
+				if err := store.Replace(b); err != nil {
+					t.Fatal(err)
+				}
+				eng.Reset(&store)
+			}
+			update := func(b data.Bar) {
+				a, ch, err := store.Update(b)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ch {
+					eng.UpdateTail(&store, a)
+				}
+			}
+			switch mode {
+			case "full":
+				load(bars)
+			case "prepend":
+				load(bars[1:])
+				if err := store.Prepend(bars[:1]); err != nil {
+					t.Fatal(err)
+				}
+				eng.Prepend(&store, 1)
+			case "append":
+				load(bars[:1])
+				for _, b := range bars[1:] {
+					update(b)
+				}
+			case "replace":
+				initial := append([]data.Bar(nil), bars...)
+				last := &initial[len(initial)-1]
+				last.Open = 0
+				last.High = 0
+				last.Low = 0
+				last.Close = 0
+				last.Volume = 0
+				if bars[len(bars)-1].Close == 0 {
+					last.Open = 1
+					last.High = 1
+					last.Low = 1
+					last.Close = 1
+					last.Volume = 1
+				}
+				load(initial)
+				update(bars[len(bars)-1])
+			}
+			for i := range bars {
+				for _, id := range []NodeID{"ma", "vol", "ma_multi", "vol_multi"} {
+					got, ok := eng.Value(id, i, 0)
+					want := reference(i, id == "vol" || id == "vol_multi")
+					if math.IsNaN(want) {
+						if ok {
+							t.Errorf("%v %s %s row %d: unexpected %g", c.values, mode, id, i, got)
+						}
+						continue
+					}
+					if !ok || got != want {
+						t.Errorf("%v %s %s row %d: got %g want %g", c.values, mode, id, i, got, want)
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestRingSMAResetAndReanchorExtreme(t *testing.T) {
+	r := newRingSMA(3)
+	for i := 0; i < reanchorInterval+2; i++ {
+		r.push(10)
+	}
+	for _, x := range []float64{math.NaN(), math.NaN(), 1e100, 1e50} {
+		if v, ok := r.push(x); ok || !math.IsNaN(v) {
+			t.Fatalf("warmup: %g %v", v, ok)
+		}
+	}
+	for _, tc := range []struct{ x, want float64 }{{1, 1e100 / 3}, {0, 3.333333333333334e49}, {0, 1.0 / 3}, {0, 0}} {
+		v, ok := r.push(tc.x)
+		if !ok || v != tc.want {
+			t.Fatalf("post reset %g got %g want %g", tc.x, v, tc.want)
+		}
+	}
+}
+
+func TestRingSMAFallbackAvoidsRepeatedRescan(t *testing.T) {
+	pattern := []float64{1e100, 1e75, 1e50, 1e25, 1, -1e100, -1e75, -1e50, -1e25, 0}
+	r := newRingSMA(20)
+	values := make([]float64, 120)
+	for i := range values {
+		values[i] = pattern[i%len(pattern)]
+	}
+	exactObserved := false
+	for i, x := range values {
+		got, ok := r.push(x)
+		if i+1 < r.period {
+			if ok {
+				t.Fatal("invalid warmup")
+			}
+			continue
+		}
+		var sum, term big.Rat
+		for _, v := range values[i+1-r.period : i+1] {
+			sum.Add(&sum, term.SetFloat64(v))
+		}
+		sum.Quo(&sum, term.SetInt64(int64(r.period)))
+		want, _ := sum.Float64()
+		if !ok || got != want {
+			t.Fatalf("row %d got %.17g want %.17g", i, got, want)
+		}
+		exactObserved = exactObserved || r.exact != nil
+	}
+	if !exactObserved || r.steps < 90 {
+		t.Fatalf("exact fallback not sustained without re-scan, steps=%d", r.steps)
+	}
+	r.reset()
+	if r.exact != nil {
+		t.Fatal("reset retained exact accumulator")
+	}
+}
+
+func TestSharedMAPrefixNaNGapsPartialAndExtreme(t *testing.T) {
+	values := make([]float64, reanchorInterval+40)
+	for i := range values {
+		values[i] = float64(i%41-20) / 2
+	}
+	values[3], values[4] = math.NaN(), math.NaN()
+	copy(values[reanchorInterval:], []float64{1e100, 1e50, 1, 0, 0, math.NaN(), math.NaN(), 1e18, 1, -1e18})
+	src := NewOutputStore(1)
+	src.Reset(len(values))
+	for i, v := range values {
+		src.Set(i, 0, v)
+	}
+	input := []SeriesView{{kind: InputNodeOutput, out: src}}
+	periods := []int{2, 3, 20}
+	spec, err := NewMA("prefix", InputRef{Kind: InputClose}, periods...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, from := range []int{0, 7, reanchorInterval - 7, reanchorInterval + 8} {
+		out := NewOutputStore(len(periods))
+		out.Reset(len(values))
+		spec.Factory().ComputeRange(Context{}, nil, input, out, from, len(values), true)
+		for row := from; row < len(values); row++ {
+			for slot, p := range periods {
+				want := math.NaN()
+				if row+1 >= p {
+					var sum, part big.Rat
+					valid := true
+					for _, x := range values[row+1-p : row+1] {
+						if math.IsNaN(x) {
+							valid = false
+							break
+						}
+						sum.Add(&sum, part.SetFloat64(x))
+					}
+					if valid {
+						sum.Quo(&sum, part.SetInt64(int64(p)))
+						want, _ = sum.Float64()
+					}
+				}
+				got := out.Value(row, slot)
+				if got != want && !(math.IsNaN(got) && math.IsNaN(want)) {
+					t.Fatalf("from %d row %d period %d: got %.17g want %.17g", from, row, p, got, want)
+				}
+			}
+		}
+	}
+}
+
+// updateCountingKernel consumes real resolved input columns; reset count measures
+// computation, not construction or graph bookkeeping.
+type updateCountingKernel struct {
+	calls *int
+	bias  float64
+}
+
+func (k updateCountingKernel) ComputeRange(_ Context, _ *data.Store, in []SeriesView, out *OutputStore, from, to int, full bool) {
+	if full {
+		*k.calls++
+	}
+	for i := from; i < to; i++ {
+		v := k.bias
+		for _, input := range in {
+			v += input.At(i)
+		}
+		for j := 0; j < out.Plots(); j++ {
+			out.Set(i, j, v+float64(j))
+		}
+	}
+}
+func (k updateCountingKernel) UpdateTail(ctx Context, s *data.Store, in []SeriesView, out *OutputStore, _ bool) {
+	k.ComputeRange(ctx, s, in, out, s.Len()-1, s.Len(), false)
+}
+
+func countingNode(id NodeID, calls *int, bias float64, inputs ...InputRef) NodeSpec {
+	return NodeSpec{ID: id, Lookback: 1, Inputs: inputs, Outputs: lineOutputs("value"), IncrementalPrepend: true, Factory: func() Kernel { return updateCountingKernel{calls, bias} }}
+}
+
+func TestUpdateNodeSingleTopologicalPass(t *testing.T) {
+	var store data.Store
+	bars := testBars(1000, 12, 1000, 42)
+	if err := store.Replace(bars); err != nil {
+		t.Fatal(err)
+	}
+	parent := func(id NodeID) InputRef { return InputRef{Kind: InputNodeOutput, Node: id} }
+	var wake, a, b, c, d, other, asleep int
+	root := countingNode("a", &a, 0, InputRef{Kind: InputClose})
+	root.Outputs = lineOutputs("value", "other")
+	specs := []NodeSpec{
+		countingNode("wake", &wake, 10, InputRef{Kind: InputClose}),
+		root,
+		countingNode("b", &b, 1, parent("a")),
+		countingNode("c", &c, 2, parent("a")),
+		countingNode("d", &d, 3, parent("b"), parent("c"), InputRef{Kind: InputNodeOutput, Node: "a", Output: 1}),
+		countingNode("other", &other, 0, InputRef{Kind: InputClose}),
+		countingNode("asleep", &asleep, 0, parent("a")),
+	}
+	eng := NewEngine(time.UTC)
+	for _, spec := range specs {
+		if err := eng.AddNode(spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eng.Reset(&store)
+	for _, id := range []NodeID{"wake", "asleep"} {
+		if err := eng.Release(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wake, a, b, c, d, other, asleep = 0, 0, 0, 0, 0, 0, 0
+	root.Inputs = []InputRef{parent("wake")}
+	if err := eng.UpdateNode(root); err != nil {
+		t.Fatal(err)
+	}
+	if wake != 1 || a != 1 || b != 1 || c != 1 || d != 1 || other != 0 || asleep != 0 {
+		t.Errorf("full callbacks wake=%d a=%d b=%d c=%d d=%d other=%d asleep=%d", wake, a, b, c, d, other, asleep)
+	}
+	fresh := NewEngine(time.UTC)
+	specs[1] = root
+	for _, spec := range specs {
+		if err := fresh.AddNode(spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fresh.Reset(&store)
+	for _, id := range []NodeID{"wake", "a", "b", "c", "d", "other"} {
+		for i := range bars {
+			if got, want := eng.Output(id).Value(i, 0), fresh.Output(id).Value(i, 0); got != want {
+				t.Fatalf("%s[%d]=%v want %v", id, i, got, want)
+			}
+		}
+	}
+	if eng.nodes["asleep"].ready || eng.Output("asleep") != nil {
+		t.Fatal("dormant dependent materialized")
+	}
+	wake, a, b, c, d, other, asleep = 0, 0, 0, 0, 0, 0, 0
+	saved := eng.Output("d").Value(11, 0)
+	reduced := root
+	reduced.Outputs = lineOutputs("value")
+	if err := eng.UpdateNode(reduced); !errors.Is(err, ErrNodeInUse) {
+		t.Fatalf("reduced outputs: %v", err)
+	}
+	cyclic := root
+	cyclic.Inputs = []InputRef{parent("d")}
+	if err := eng.UpdateNode(cyclic); !errors.Is(err, ErrCycle) {
+		t.Fatalf("cycle: %v", err)
+	}
+	if a+b+c+d+wake+other+asleep != 0 || eng.Output("d").Value(11, 0) != saved {
+		t.Fatal("invalid replacement changed old outputs")
+	}
+	eng.Reset(nil)
+	wake, a, b, c, d, other, asleep = 0, 0, 0, 0, 0, 0, 0
+	if err := eng.UpdateNode(root); err != nil {
+		t.Fatal(err)
+	}
+	if a+b+c+d+wake+other+asleep != 0 || eng.nodes["a"].ready || eng.Output("a").Len() != 0 {
+		t.Fatal("empty graph computed output")
+	}
+}
+
+// Exercise the optimized common two-limb path and the third-residual
+// replay path at every requested period, including gaps and partial warmup.
+func TestMATailSharedExactPrefixAllSlots(t *testing.T) {
+	sequences := [][]float64{
+		{10.5, 12.5, 10, 0, 1, 2, 3, 4, math.NaN(), math.NaN(), 1, 2, 3, 4},
+		{1e18, 10, 10},
+		{1e18, 1, 1e12},
+		{1e18, 1, -1e18},
+		{1e100, 1e50, 1, 0, 0},
+		{1e100, 1e75, 1e50, 1e25, 1, -1e100, -1e75, -1e50, -1e25},
+	}
+	for _, values := range sequences {
+		periods := []int{2, 3, 5}
+		spec, err := NewMA("tail_shared", InputRef{Kind: InputClose}, periods...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kernel := spec.Factory().(*maKernel)
+		for row := range values {
+			src := NewOutputStore(1)
+			src.Reset(row + 1)
+			for i, x := range values[:row+1] {
+				src.Set(i, 0, x)
+			}
+			input := []SeriesView{{kind: InputNodeOutput, out: src}}
+			out := NewOutputStore(len(periods))
+			out.Reset(row + 1)
+			wantOut := NewOutputStore(len(periods))
+			wantOut.Reset(row + 1)
+			kernel.UpdateTail(Context{}, nil, input, out, false)
+			kernel.updateTailCompensated(Context{}, nil, input, wantOut, false)
+			for slot, p := range periods {
+				want := wantOut.Value(row, slot)
+				got := out.Value(row, slot)
+				if got != want && !(math.IsNaN(got) && math.IsNaN(want)) {
+					t.Fatalf("%v row=%d period=%d got %.17g reference %.17g", values, row, p, got, want)
+				}
+			}
+		}
+	}
 }

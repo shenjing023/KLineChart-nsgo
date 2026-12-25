@@ -494,3 +494,46 @@ func TestDiagnosticOverlayHits512(t *testing.T) {
 	})
 	app.Settle()
 }
+
+// Exercise the real chart and text measurement: click a label whose anchor is
+// one candle to the left of the viewport but whose visible portion is in plot.
+func TestDiagnosticVisibleTextHit(t *testing.T) {
+	bars := makeDiagBars(1000)
+	var c *Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = New(cx, Options{Height: 720, TestID: "edge-text"})
+		if err := c.SetData(bars); err != nil {
+			t.Fatal(err)
+		}
+		return c.View()
+	}, nsgotest.Size(1280, 720))
+	app.Settle()
+	var click core.Point
+	app.Post(func() {
+		c.ZoomAt(300, 1)
+		ctx := c.interactContext(true)
+		vis := ctx.Layout.Time.Visible()
+		if vis.From < 1 {
+			t.Fatal("fixture requires hidden history")
+		}
+		pane := ctx.Layout.Panes[0]
+		axis := pane.Axes[0]
+		scale := ctx.Scales[scene.AxisKey{Pane: PricePane, Axis: DefaultAxis}]
+		y := (axis.Top + axis.Bottom) / 2
+		ov := Overlay{ID: "edge-label", Kind: OverlayTextAnnotation, Pane: PricePane, Text: "Visible annotation", Points: []Anchor{{Timestamp: bars[vis.From-1].Timestamp, Value: scale.ValueAt(y, axis.Top, axis.Bottom)}}}
+		if err := c.AddOverlay(ov); err != nil {
+			t.Fatal(err)
+		}
+		click = core.Point{X: core.Points(ctx.Layout.PlotLeft + 20), Y: core.Points(y)}
+	})
+	app.Settle()
+	app.MouseDownAt("id:edge-text", click, core.MouseButtonLeft)
+	app.MouseUpAt("id:edge-text", click, core.MouseButtonLeft)
+	app.Settle()
+	app.Post(func() {
+		if got := c.SelectedOverlay(); got != "edge-label" {
+			t.Errorf("click on visible label selected %q", got)
+		}
+	})
+	app.Settle()
+}

@@ -121,10 +121,17 @@ type FrameRequest struct {
 
 type markerLODKey struct {
 	pane   scene.PaneID
+	axis   scene.AxisID
 	above  bool
 	glyph  gfx.MarkerGlyph
 	color  gfx.Color
 	column int
+}
+
+type markerStackKey struct {
+	axis  scene.AxisID
+	index int
+	above bool
 }
 
 // Pipeline executes the single-track pass sequence selected by Scope while
@@ -147,7 +154,7 @@ type Pipeline struct {
 	seriesBuf     []scene.SeriesSpec
 	markerSeen    map[markerLODKey]struct{}
 	markerRects   map[gfx.Color][]gfx.Rect
-	markerStack   map[uint64]int
+	markerStack   map[markerStackKey]float64
 	markerColors  []gfx.Color
 	markerPrimary *data.Store
 	markerTimeRev uint64
@@ -585,6 +592,20 @@ func (pl *Pipeline) passSeries(p gfx.Painter, req *FrameRequest) {
 	}
 }
 
+// hollowStrokeRect aligns stroke centers within the snapped body. With no
+// interior physical pixel left, use a solid body rather than double-stroking.
+func hollowStrokeRect(r gfx.Rect, pw float64) (gfx.Rect, bool) {
+	limit := 2*pw + 1e-9*pw
+	if r.W <= limit || r.H <= limit {
+		return r, false
+	}
+	r.X += pw / 2
+	r.Y += pw / 2
+	r.W -= pw
+	r.H -= pw
+	return r, true
+}
+
 func (pl *Pipeline) drawPrimaryOHLC(p gfx.Painter, req *FrameRequest, top, bottom float64, scale scene.PriceScale, barR, connR scene.Range, originX float64) {
 	project := scale.ProjectY(top, bottom)
 	g := req.Layout
@@ -672,11 +693,27 @@ func (pl *Pipeline) drawPrimaryOHLC(p gfx.Painter, req *FrameRequest, top, botto
 		// separation; the export Tape and overlapping/transparent paths
 		// retain individual rectangle strokes and the same Z order.
 		hollow := pl.bodies[toneRising]
+		pl.rectsA = pl.rectsA[:0]
 		if np, ok := p.(*NSGoPainter); ok && colors[toneRising].Alpha() == 255 && disjointStrokeRects(hollow, pw) {
-			np.strokeRects(colors[toneRising], pw, hollow)
-		} else {
 			for _, r := range hollow {
-				p.RoundRectPanel(r, 0, 0, colors[toneRising], pw)
+				inner, stroke := hollowStrokeRect(r, pw)
+				if !stroke {
+					break
+				}
+				pl.rectsA = append(pl.rectsA, inner)
+			}
+			if len(pl.rectsA) == len(hollow) {
+				np.strokeRects(colors[toneRising], pw, pl.rectsA)
+			}
+		}
+		if len(pl.rectsA) != len(hollow) {
+			for _, r := range hollow {
+				inner, stroke := hollowStrokeRect(r, pw)
+				if stroke {
+					p.RoundRectPanel(inner, 0, 0, colors[toneRising], pw)
+				} else {
+					p.FillRects(colors[toneRising], []gfx.Rect{r})
+				}
 			}
 		}
 		if len(pl.segs) > 0 {
@@ -891,11 +928,14 @@ func (pl *Pipeline) drawPrimaryVolume(p gfx.Painter, req *FrameRequest, top, bot
 		}
 		lx, w := px.SpanX(originX+g.Time.Center(i)-bodyW/2, bodyW)
 		ty, h := px.SpanY(y, zeroY)
+		r := gfx.Rect{X: lx, Y: ty, W: w, H: h}
 		if hollow {
-			p.RoundRectPanel(gfx.Rect{X: lx, Y: ty, W: w, H: h}, 0, 0, col, pw)
-		} else {
-			p.FillRects(col, []gfx.Rect{{X: lx, Y: ty, W: w, H: h}})
+			if inner, stroke := hollowStrokeRect(r, pw); stroke {
+				p.RoundRectPanel(inner, 0, 0, col, pw)
+				continue
+			}
 		}
+		p.FillRects(col, []gfx.Rect{r})
 	}
 }
 
@@ -1211,7 +1251,7 @@ func (pl *Pipeline) passMarkers(p gfx.Painter, req *FrameRequest) {
 		pl.markerRects = make(map[gfx.Color][]gfx.Rect, 4)
 	}
 	if pl.markerStack == nil {
-		pl.markerStack = make(map[uint64]int, 32)
+		pl.markerStack = make(map[markerStackKey]float64, 32)
 	}
 	firstTS := store.Timestamp(vis.From)
 	lastTS := store.Timestamp(vis.To - 1)
@@ -1230,6 +1270,11 @@ func (pl *Pipeline) passMarkers(p gfx.Painter, req *FrameRequest) {
 			pl.markerRects[col] = s[:0]
 		}
 		pl.markerColors = pl.markerColors[:0]
+		// Dense, time-ordered markers often repeat the exact same LOD
+		// key in consecutive entries. Avoid rehashing that key; the map
+		// still handles arbitrary interleaving and nonadjacent duplicates.
+		var previousLOD markerLODKey
+		hasPreviousLOD := false
 		for mi, m := range req.Markers {
 			if m.Pane != pane.ID || m.Timestamp < firstTS || m.Timestamp > lastTS {
 				continue
@@ -1247,22 +1292,27 @@ func (pl *Pipeline) passMarkers(p gfx.Painter, req *FrameRequest) {
 					col = req.Theme.Rising
 				}
 			}
+			axisID := m.Axis
+			if axisID == "" {
+				axisID = scene.DefaultAxis
+			}
 			if lodActive {
 				mk := markerLODKey{
 					pane:   pane.ID,
+					axis:   axisID,
 					above:  m.Above,
 					glyph:  m.Glyph,
 					color:  col,
 					column: int(math.Floor(x / 6.0)),
 				}
+				if hasPreviousLOD && mk == previousLOD {
+					continue
+				}
+				previousLOD, hasPreviousLOD = mk, true
 				if _, dup := pl.markerSeen[mk]; dup {
 					continue
 				}
 				pl.markerSeen[mk] = struct{}{}
-			}
-			axisID := m.Axis
-			if axisID == "" {
-				axisID = scene.DefaultAxis
 			}
 			aTop, aBot, ok := pane.AxisRect(axisID)
 			if !ok {
@@ -1272,20 +1322,91 @@ func (pl *Pipeline) passMarkers(p gfx.Painter, req *FrameRequest) {
 			if !ok {
 				continue
 			}
-			b := store.Bar(idx)
-			stackKey := uint64(idx) << 1
-			if m.Above {
-				stackKey |= 1
+			// OHLC values only belong to the primary price axis. Volume
+			// markers use the volume pillar and zero baseline. Other axes
+			// have no marker-specific numeric value, so pack inward from
+			// their corresponding edges instead of projecting OHLC.
+			anchored := axisID == scene.DefaultAxis && (pane.ID == scene.PricePane || pane.ID == scene.VolumePane)
+			direction := 1.0
+			if m.Above == anchored {
+				direction = -1
 			}
-			slot := pl.markerStack[stackKey]
-			pl.markerStack[stackKey] = slot + 1
-			stackOff := float64(slot) * 14.0
-
-			var y float64
-			if m.Above {
-				y = max(aTop+8, scale.Y(b.High, aTop, aBot)-10-stackOff)
+			anchor := aTop
+			if !m.Above {
+				anchor = aBot
+			}
+			if anchored {
+				b := store.Bar(idx)
+				value := b.Low
+				if pane.ID == scene.VolumePane {
+					value = 0
+					if m.Above {
+						value = b.Volume
+					}
+				} else if m.Above {
+					value = b.High
+				}
+				anchor = scale.Y(value, aTop, aBot) + direction*10
+			}
+			// Reserve the total vertical extent of the glyph and its
+			// optional label. Omit overflowing labels before dropping
+			// glyphs; do not clamp multiple stacked centers together.
+			glyphHalf := 4.0
+			showText := m.Text != "" && !lodActive
+			textOnly := m.Glyph == gfx.MarkerText && !lodActive
+			if textOnly && !showText {
+				continue
+			}
+			if textOnly {
+				glyphHalf = 0
+			}
+			key := markerStackKey{axis: axisID, index: idx, above: m.Above}
+			edge, stacked := pl.markerStack[key]
+			var y, low, high float64
+			for {
+				low, high = glyphHalf, glyphHalf
+				if showText {
+					switch {
+					case textOnly:
+						low, high = 6, 6
+					case m.Above:
+						low = 15
+					default:
+						high = 15
+					}
+				}
+				y = anchor
+				switch {
+				case stacked:
+					if direction > 0 {
+						y = edge + low + 2
+					} else {
+						y = edge - high - 2
+					}
+				case !anchored:
+					if direction > 0 {
+						y = aTop + low
+					} else {
+						y = aBot - high
+					}
+				case aBot-aTop >= low+high:
+					y = min(max(y, aTop+low), aBot-high)
+				}
+				if y-low >= aTop && y+high <= aBot {
+					break
+				}
+				if !showText || textOnly {
+					break
+				}
+				showText = false
+			}
+			if y-low < aTop || y+high > aBot {
+				continue
+			}
+			if direction > 0 {
+				pl.markerStack[key] = y + high
 			} else {
-				y = min(aBot-8, scale.Y(b.Low, aTop, aBot)+10+stackOff)
+				pl.markerStack[key] = y - low
 			}
 
 			if lodActive {
@@ -1312,10 +1433,13 @@ func (pl *Pipeline) passMarkers(p gfx.Painter, req *FrameRequest) {
 				p.FillPolygon(col, pl.poly)
 			case gfx.MarkerText:
 			}
-			if m.Text != "" {
+			if showText {
 				ty := y - 9
 				if !m.Above {
 					ty = y + 9
+				}
+				if textOnly {
+					ty = y
 				}
 				p.DrawText(m.Text, gfx.Point{X: x, Y: ty}, FontSmall, col, gfx.AlignCenter, gfx.BaselineMiddle)
 			}

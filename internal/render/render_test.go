@@ -4,6 +4,7 @@ import (
 	"image/png"
 	"io"
 	"math"
+	"reflect"
 	"testing"
 	"time"
 
@@ -556,5 +557,161 @@ func BenchmarkHollowRectRecording(b *testing.B) {
 			}
 			b.ReportMetric(float64(len(d.Ops)), "commands/op")
 		})
+	}
+}
+
+func TestMarkersUseTargetAxisAndNonoverlappingStack(t *testing.T) {
+	store, eng, model, vp, _, _ := setupFixture(t, 300, true, false, true, 0)
+	var fs FrameState
+	snap := fs.Commit(gfx.DirtyAll, CommitInput{Width: 1280, Height: 720, Model: model, VP: vp, Primary: store, Compute: eng})
+	ts := store.Timestamp(299)
+	req := FrameRequest{Layout: *snap.Layout, Scales: snap.Scales.Scales, Model: model, Primary: store, Compute: eng, Theme: DarkTheme(), Pixel: gfx.NewPixelAlign(1, 0)}
+	for _, pane := range req.Layout.Panes {
+		axis := scene.DefaultAxis
+		if pane.ID == scene.PricePane {
+			axis = "left"
+		}
+		top, bottom, ok := pane.AxisRect(axis)
+		if !ok || bottom-top < 28 {
+			continue
+		}
+		req.Markers = nil
+		for i := 0; i < 3; i++ {
+			req.Markers = append(req.Markers, MarkerItem{Pane: pane.ID, Axis: axis, Timestamp: ts, Above: true, Glyph: gfx.MarkerSquare, Text: "M"})
+		}
+		var tape gfx.Tape
+		var pl Pipeline
+		pl.Execute(&tape, ScopeMarkers, &req)
+		if len(tape.Rects) == 0 {
+			t.Fatalf("%s: missing markers", pane.ID)
+		}
+		for i, rect := range tape.Rects {
+			if rect.Y < top || rect.Y+rect.H > bottom {
+				t.Fatalf("%s#%d: glyph outside axis %v [%g,%g]", pane.ID, i, rect, top, bottom)
+			}
+			for _, prev := range tape.Rects[:i] {
+				if math.Abs(rect.Y-prev.Y) < rect.H {
+					t.Fatalf("%s: overlapping stack %v and %v", pane.ID, prev, rect)
+				}
+			}
+		}
+		for _, op := range tape.Ops {
+			if op.Kind == gfx.OpDrawText && (op.Y-6 < top || op.Y+6 > bottom) {
+				t.Fatalf("%s: text outside axis: %g [%g,%g]", pane.ID, op.Y, top, bottom)
+			}
+		}
+	}
+}
+
+func TestHollowCandleStrokeAlignsToPixelCenters(t *testing.T) {
+	store, eng, model, vp, _, _ := setupFixture(t, 300, false, false, false, 0)
+	var fs FrameState
+	snap := fs.Commit(gfx.DirtyAll, CommitInput{Width: 1280, Height: 720, Model: model, VP: vp, Primary: store, Compute: eng})
+	idx := 299 // rising
+	if store.Close(idx) <= store.Open(idx) {
+		t.Fatal("fixture needs rising candle")
+	}
+	r := scene.Range{From: idx, To: idx + 1}
+	for _, dpi := range []float64{1, 1.25, 1.5} {
+		px := gfx.NewPixelAlign(dpi, 0)
+		req := FrameRequest{Layout: *snap.Layout, Primary: store, Theme: DarkTheme(), Pixel: px, PriceStyle: PriceHollow}
+		var pl Pipeline
+		var tape gfx.Tape
+		scale := scene.PriceScale{Low: store.Open(idx) - 1, High: store.Close(idx) + 1}
+		pl.drawPrimaryOHLC(&tape, &req, 100, 200, scale, r, r, 0)
+		x := req.Layout.Time.Center(idx)
+		lx, w := px.SpanX(x-CandleWidth(req.Layout.Time.Space())/2, CandleWidth(req.Layout.Time.Space()))
+		ty, h := px.SpanY(scale.Y(store.Open(idx), 100, 200), scale.Y(store.Close(idx), 100, 200))
+		if w <= 2*px.Width() || h <= 2*px.Width() {
+			t.Fatal("fixture needs wide tall candle")
+		}
+		img := raster.Rasterize(&tape, int(1280*dpi), int(720*dpi), dpi, nil)
+		left := int(math.Round(lx * dpi))
+		row := int(math.Round((ty + h/2) * dpi))
+		if got := img.RGBAAt(left, row).A; got < 250 {
+			t.Fatalf("dpi=%g inner column alpha=%d", dpi, got)
+		}
+		if got := img.RGBAAt(left-1, row).A; got != 0 {
+			t.Fatalf("dpi=%g outer column alpha=%d", dpi, got)
+		}
+	}
+}
+
+func TestCustomHollowVolumeStrokeAndNarrowFill(t *testing.T) {
+	store, eng, model, vp, _, _ := setupFixture(t, 300, false, false, false, 0)
+	var fs FrameState
+	snap := fs.Commit(gfx.DirtyAll, CommitInput{Width: 1280, Height: 720, Model: model, VP: vp, Primary: store, Compute: eng})
+	idx := 299
+	r := scene.Range{From: idx, To: idx + 1}
+	for _, dpi := range []float64{1, 1.25, 1.5} {
+		px := gfx.NewPixelAlign(dpi, 20/dpi)
+		req := FrameRequest{Layout: *snap.Layout, Primary: store, Theme: DarkTheme(), Pixel: px, VolumeStyleFn: func(data.Bar, int) (gfx.Color, bool, bool) { return gfx.RGB(255, 80, 40), true, true }}
+		var pl Pipeline
+		var tape gfx.Tape
+		scale := scene.PriceScale{Low: 0, High: store.Volume(idx) * 2}
+		origin := -20 / dpi
+		pl.drawPrimaryVolume(&tape, &req, 100, 200, scale, r, origin)
+		x := origin + req.Layout.Time.Center(idx)
+		lx, w := px.SpanX(x-CandleWidth(req.Layout.Time.Space())/2, CandleWidth(req.Layout.Time.Space()))
+		ty, h := px.SpanY(scale.Y(store.Volume(idx), 100, 200), 200)
+		if w <= 2*px.Width() || h <= 2*px.Width() {
+			t.Fatal("fixture needs wide tall volume pillar")
+		}
+		img := raster.Rasterize(&tape, int(1280*dpi), int(720*dpi), dpi, nil)
+		left := int(math.Round(lx * dpi))
+		row := int(math.Round((ty + h/2) * dpi))
+		if got := img.RGBAAt(left, row).A; got < 250 {
+			t.Fatalf("dpi=%g inner column alpha=%d", dpi, got)
+		}
+		if got := img.RGBAAt(left-1, row).A; got != 0 {
+			t.Fatalf("dpi=%g outer column alpha=%d", dpi, got)
+		}
+		tape.Reset()
+		pl.drawPrimaryVolume(&tape, &req, 100, 100+px.Width(), scale, r, origin)
+		if len(tape.Rects) != 1 || tape.Ops[0].Kind != gfx.OpFillRects {
+			t.Fatal("narrow hollow pillar not filled")
+		}
+	}
+}
+
+func legendFixture(t testing.TB) FrameRequest {
+	store, eng, model, vp, styles, _ := setupFixture(t, 300, true, false, true, 0)
+	var fs FrameState
+	snap := fs.Commit(gfx.DirtyAll, CommitInput{Width: 1280, Height: 720, Model: model, VP: vp, Primary: store, Compute: eng})
+	return FrameRequest{Layout: *snap.Layout, Scales: snap.Scales.Scales, Model: model, Primary: store, Compute: eng, SeriesStyles: styles, Theme: DarkTheme(), Pixel: gfx.NewPixelAlign(1, 0), Timezone: time.UTC, ShowLegends: true}
+}
+func TestLegendsRefreshModelOrderAndReleaseRemovedSeries(t *testing.T) {
+	req := legendFixture(t)
+	var pl Pipeline
+	var direct, after, base gfx.Tape
+	pl.Execute(&direct, ScopeLegends, &req)
+	pl.Execute(&base, ScopeBasePlot, &req)
+	pl.Execute(&after, ScopeLegends, &req)
+	if !reflect.DeepEqual(direct, after) {
+		t.Fatal("legend order/color/content changed after base recording")
+	}
+	if !reflect.DeepEqual(pl.seriesBuf, req.Model.Series()) {
+		t.Fatal("legend scratch order not restored to model order")
+	}
+	if !req.Model.RemoveSeries("cmp-index") {
+		t.Fatal("missing compare series")
+	}
+	after.Reset()
+	pl.Execute(&after, ScopeLegends, &req)
+	for _, s := range pl.seriesBuf[:cap(pl.seriesBuf)] {
+		if s.ID == "cmp-index" || s.Source.Store != nil {
+			t.Fatal("retained removed compare reference")
+		}
+	}
+}
+func BenchmarkLegends(b *testing.B) {
+	req := legendFixture(b)
+	var tape gfx.Tape
+	var pl Pipeline
+	pl.Execute(&tape, ScopeLegends, &req)
+	b.ReportAllocs()
+	for b.Loop() {
+		tape.Reset()
+		pl.Execute(&tape, ScopeLegends, &req)
 	}
 }

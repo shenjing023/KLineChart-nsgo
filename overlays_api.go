@@ -107,6 +107,12 @@ func (f OverlayFrame) ScreenToAnchor(pt PlotPoint) (Anchor, bool) {
 	return f.inner.ScreenToAnchor(pt)
 }
 
+// DeltaBars returns the difference in ordinal bar slots between two logical
+// screen points, including future whitespace. Invalid coordinates return zero.
+func (f OverlayFrame) DeltaBars(startPt, curPt PlotPoint) int {
+	return f.inner.DeltaBars(startPt, curPt)
+}
+
 // ShiftAnchor translates anchor a across real bars and future whitespace.
 func (f OverlayFrame) ShiftAnchor(a Anchor, deltaBars int, deltaValue float64) Anchor {
 	return f.inner.ShiftAnchor(a, deltaBars, deltaValue)

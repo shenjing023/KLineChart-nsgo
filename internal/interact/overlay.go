@@ -208,6 +208,31 @@ func (f OverlayFrame) ScreenToAnchor(pt gfx.Point) (scene.Anchor, bool) {
 	return scene.NormalizeAnchor(f.Primary, slot, val)
 }
 
+// DeltaBars returns the difference between ordinal slots for two logical
+// points, including future whitespace. Invalid or unrepresentable coordinates
+// return zero. Both points use the same projection and pan-slab offset.
+func (f OverlayFrame) DeltaBars(startPt, curPt gfx.Point) int {
+	p := f.Layout.Time
+	if f.Layout.PlotWidth <= 0 || p.Space() <= 0 ||
+		!data.Finite(startPt.X) || !data.Finite(startPt.Y) ||
+		!data.Finite(curPt.X) || !data.Finite(curPt.Y) {
+		return 0
+	}
+	origin := f.Layout.PlotLeft - f.OffsetX
+	x0, x1 := startPt.X-origin, curPt.X-origin
+	u0, u1 := p.U(x0), p.U(x1)
+	limit := float64(int(^uint(0) >> 1))
+	if !data.Finite(u0) || !data.Finite(u1) || u0 >= limit || u1 >= limit || u0 <= -limit || u1 <= -limit {
+		return 0
+	}
+	s0, ok0 := p.SlotAt(x0)
+	s1, ok1 := p.SlotAt(x1)
+	if !ok0 || !ok1 {
+		return 0
+	}
+	return s1 - s0
+}
+
 // ShiftAnchor translates anchor a by deltaBars along the ordinal timeline and
 // deltaVal along the vertical axis, normalizing back to (realTS, 0) when landing
 // on a real bar or (lastTS, offset) when landing in future whitespace.
@@ -524,6 +549,20 @@ func ValidateOverlay(ov Overlay, reg *Registry, hasPaneAxis func(scene.PaneID, s
 	return ov.Clone(), nil
 }
 
+// validateOverlayReplacement allows an existing drawing to change its contents,
+// never its identity or normalized coordinate space. Drag preview and commit
+// use the same invariant as the public Update operation.
+func validateOverlayReplacement(ov, existing Overlay, reg *Registry, hasPaneAxis func(scene.PaneID, scene.AxisID) bool) (Overlay, error) {
+	clean, err := ValidateOverlay(ov, reg, hasPaneAxis)
+	if err != nil {
+		return Overlay{}, err
+	}
+	if clean.ID != existing.ID || clean.Kind != existing.Kind || clean.Pane != existing.Pane || clean.Axis != existing.Axis {
+		return Overlay{}, ErrOverlay
+	}
+	return clean, nil
+}
+
 // Add validates and appends ov, recording the prior immutable snapshot on the undo stack.
 func (s *OverlayStore) Add(ov Overlay, reg *Registry, hasPaneAxis func(scene.PaneID, scene.AxisID) bool) error {
 	if len(s.items) >= MaxOverlays {
@@ -545,19 +584,16 @@ func (s *OverlayStore) Add(ov Overlay, reg *Registry, hasPaneAxis func(scene.Pan
 	return nil
 }
 
-// Update validates and replaces an existing overlay by ID. Rejects changing Pane or Axis.
+// Update validates and replaces an existing overlay by ID, preserving kind, pane and axis.
 func (s *OverlayStore) Update(ov Overlay, reg *Registry, hasPaneAxis func(scene.PaneID, scene.AxisID) bool) error {
 	idx := s.indexByID(ov.ID)
 	if idx < 0 {
 		return ErrOverlay
 	}
-	clean, err := ValidateOverlay(ov, reg, hasPaneAxis)
+	existing := s.items[idx]
+	clean, err := validateOverlayReplacement(ov, *existing, reg, hasPaneAxis)
 	if err != nil {
 		return err
-	}
-	existing := s.items[idx]
-	if existing.Pane != clean.Pane || existing.Axis != clean.Axis {
-		return ErrOverlay
 	}
 	// Share unchanged Props backing slice across CoW snapshots to keep retained heap bounded.
 	if len(existing.Props) > 0 && bytes.Equal(existing.Props, clean.Props) {

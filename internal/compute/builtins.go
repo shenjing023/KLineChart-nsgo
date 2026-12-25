@@ -155,7 +155,83 @@ type maKernel struct {
 	maxP    int
 }
 
-func (k *maKernel) ComputeRange(_ Context, _ *data.Store, inputs []SeriesView, out *OutputStore, from, to int, _ bool) {
+// ComputeRange shares a compensated prefix for multiple periods of the
+// same source. Each snapshot carries both limbs of the exact prefix; output
+// uses their difference. If a prefix requires more than two limbs, leave
+// the optional fast path and use independently anchored rings.
+func (k *maKernel) ComputeRange(ctx Context, src *data.Store, inputs []SeriesView, out *OutputStore, from, to int, fresh bool) {
+	if len(k.periods) < 2 {
+		k.computeRingRange(ctx, src, inputs, out, from, to, fresh)
+		return
+	}
+	in := inputs[0]
+	from = max(0, from)
+	to = min(in.Len(), to)
+	if from >= to {
+		return
+	}
+	type prefix struct{ hi, lo float64 }
+	hist := make([]prefix, k.maxP+1)
+	var sumHi, sumLo float64
+	count, pos := 0, 0
+	cursor := in.cursor()
+	nan := math.NaN()
+	for i := max(0, from-k.maxP+1); i < to; i++ {
+		x := cursor.at(i)
+		if !data.Finite(x) {
+			sumHi, sumLo = 0, 0
+			count, pos = 0, 0
+			hist[0] = prefix{}
+			if i >= from {
+				for pIdx := range k.periods {
+					out.Set(i, pIdx, nan)
+				}
+			}
+			continue
+		}
+		var highResidual, lowResidual float64
+		sumHi, highResidual = twoSum(sumHi, x)
+		sumLo, lowResidual = twoSum(sumLo, highResidual)
+		if lowResidual != 0 || !data.Finite(sumHi) {
+			k.computeRingRange(ctx, src, inputs, out, max(i, from), to, fresh)
+			return
+		}
+		count++
+		pos++
+		if pos == len(hist) {
+			pos = 0
+		}
+		hist[pos] = prefix{sumHi, sumLo}
+		if i < from {
+			continue
+		}
+		for idx, p := range k.periods {
+			if count < p {
+				out.Set(i, idx, nan)
+				continue
+			}
+			prev := pos - p
+			if prev < 0 {
+				prev += len(hist)
+			}
+			old := hist[prev]
+			hi, hr := twoSum(sumHi, -old.hi)
+			lo, lr := twoSum(sumLo, -old.lo)
+			if hr != 0 || lr != 0 {
+				var d windowSum
+				d.add(hi)
+				d.add(lo)
+				d.add(hr)
+				d.add(lr)
+				out.Set(i, idx, d.mean(p, func(j int) float64 { return in.At(i - p + 1 + j) }))
+			} else {
+				out.Set(i, idx, (hi+lo)/float64(p))
+			}
+		}
+	}
+}
+
+func (k *maKernel) computeRingRange(_ Context, _ *data.Store, inputs []SeriesView, out *OutputStore, from, to int, _ bool) {
 	in := inputs[0]
 	cursor := in.cursor()
 	n := in.Len()
@@ -193,23 +269,54 @@ func (k *maKernel) ComputeRange(_ Context, _ *data.Store, inputs []SeriesView, o
 	}
 }
 
-func (k *maKernel) UpdateTail(_ Context, _ *data.Store, inputs []SeriesView, out *OutputStore, _ bool) {
+// UpdateTail uses the same two-limb exact-prefix criterion as the batch
+// scan. An unrepresentable low residual restarts the unchanged compensated
+// scan; it does not discard low bits or adjust the precision standard.
+func (k *maKernel) UpdateTail(ctx Context, src *data.Store, inputs []SeriesView, out *OutputStore, appended bool) {
 	in := inputs[0]
 	n := in.Len()
 	if n == 0 {
 		return
 	}
 	limit := min(n, k.maxP)
-	sum := 0.0
+	var hi, lo float64
 	j := 0
 	for step := 1; step <= limit && j < len(k.slots); step++ {
 		x := in.At(n - step)
 		if !data.Finite(x) {
 			return
 		}
-		sum += x
+		var hr, lr float64
+		hi, hr = twoSum(hi, x)
+		lo, lr = twoSum(lo, hr)
+		if lr != 0 || !data.Finite(hi) {
+			k.updateTailCompensated(ctx, src, inputs, out, appended)
+			return
+		}
 		if k.slots[j].period == step {
-			out.Set(n-1, k.slots[j].slot, sum/float64(step))
+			out.Set(n-1, k.slots[j].slot, (hi+lo)/float64(step))
+			j++
+		}
+	}
+}
+
+func (k *maKernel) updateTailCompensated(_ Context, _ *data.Store, inputs []SeriesView, out *OutputStore, _ bool) {
+	in := inputs[0]
+	n := in.Len()
+	if n == 0 {
+		return
+	}
+	limit := min(n, k.maxP)
+	var sum windowSum
+	j := 0
+	for step := 1; step <= limit && j < len(k.slots); step++ {
+		x := in.At(n - step)
+		if !data.Finite(x) {
+			return
+		}
+		sum.add(x)
+		if k.slots[j].period == step {
+			out.Set(n-1, k.slots[j].slot, sum.mean(step, func(i int) float64 { return in.At(n - 1 - i) }))
 			j++
 		}
 	}
@@ -563,8 +670,8 @@ func (k *rsiKernel) ComputeRange(_ Context, _ *data.Store, inputs []SeriesView, 
 			avgT, okT := rings[rIdx].total.push(tot)
 			if zeroRun >= k.periods[rIdx] {
 				// All deltas in the window are exact zeros; clear floating-point subtraction residual in O(1).
-				rings[rIdx].gain.sum = 0
-				rings[rIdx].total.sum = 0
+				rings[rIdx].gain.clearSum()
+				rings[rIdx].total.clearSum()
 				avgG, avgT = 0, 0
 			}
 			if i < from {
@@ -594,7 +701,7 @@ func (k *rsiKernel) UpdateTail(_ Context, _ *data.Store, inputs []SeriesView, ou
 		return
 	}
 	limit := min(n-1, k.maxP)
-	gain, total := 0.0, 0.0
+	var gain, total windowSum
 	j := 0
 	for step := 1; step <= limit && j < len(k.slots); step++ {
 		prev := in.At(n - 1 - step)
@@ -602,12 +709,12 @@ func (k *rsiKernel) UpdateTail(_ Context, _ *data.Store, inputs []SeriesView, ou
 			return
 		}
 		m := cur - prev
-		gain += max(0.0, m)
-		total += math.Abs(m)
+		gain.add(max(0.0, m))
+		total.add(math.Abs(m))
 		cur = prev
 		if k.slots[j].period == step {
-			if total > 0 {
-				out.Set(n-1, k.slots[j].slot, 100*(gain/total))
+			if total.value() > 0 {
+				out.Set(n-1, k.slots[j].slot, 100*(gain.value()/total.value()))
 			} else {
 				out.Set(n-1, k.slots[j].slot, 50)
 			}

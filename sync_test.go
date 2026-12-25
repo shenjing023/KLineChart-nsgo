@@ -1,6 +1,7 @@
 package klinechart
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -55,5 +56,172 @@ func TestSyncGroupZeroBaseRerecordAndCrossIntervalClamp(t *testing.T) {
 	}
 	if c2.FitAll() {
 		t.Fatal("cross-interval chart c2 should clamp rather than entering FitAll")
+	}
+}
+
+func TestSyncRangeOutsideTargetHistory(t *testing.T) {
+	bars := makeTestBars(300)
+	var c *Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = New(cx, Options{Height: 400, TestID: "sync-edge"})
+		if _, err := c.SetSeries(Series{Symbol: "TEST", Interval: "1m"}, bars); err != nil {
+			t.Fatal(err)
+		}
+		return c.View()
+	}, nsgotest.Size(900, 400))
+	app.Settle()
+	first, last := bars[0].Timestamp, bars[299].Timestamp
+	count := c.VisibleRange().To - c.VisibleRange().From
+	for _, interval := range []string{"1m", "1d"} {
+		for _, edge := range []struct {
+			start, end int64
+			left       bool
+		}{{first - 120000, first - 60000, true}, {last + 60000, last + 120000, false}, {first - 60000, first, true}, {last, last + 60000, false}} {
+			app.Post(func() { c.applySyncedTimeRange(edge.start, edge.end, edge.start, false, interval) })
+			app.Settle()
+			got := c.VisibleRange()
+			if edge.left && got.From != 0 || !edge.left && got.To != len(bars) || absInt(got.To-got.From-count) > 1 || c.FitAll() {
+				t.Fatalf("%s [%d,%d]: got %v, want edge with %d bars", interval, edge.start, edge.end, got, count)
+			}
+			plot := app.Find("id:sync-edge-plot").Drawing
+			app.Post(func() { c.applySyncedTimeRange(edge.start, edge.end, edge.start, false, interval) })
+			app.Settle()
+			if app.Find("id:sync-edge-plot").Drawing != plot {
+				t.Fatal("identical range re-recorded base")
+			}
+		}
+	}
+	app.Post(func() { c.applySyncedTimeRange(first-60000, bars[40].Timestamp, first, false, "1m") })
+	app.Settle()
+	if got := c.VisibleRange(); got.From != 0 || got.To < 40 || got.To > 42 {
+		t.Fatalf("partial overlap got %v", got)
+	}
+	app.Post(func() { c.applySyncedTimeRange(first-60000, last+60000, first, true, "1m") })
+	app.Settle()
+	if !c.FitAll() {
+		t.Fatal("same interval FitAll not preserved")
+	}
+	app.Post(func() { _ = c.SetData(nil); c.applySyncedTimeRange(first, last, first, false, "1m") })
+	app.Settle()
+}
+func absInt(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
+}
+
+func TestSyncRemoteIntervalSurvivesRefresh(t *testing.T) {
+	start := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC).UnixMilli()
+	day := int64(24 * time.Hour / time.Millisecond)
+	hour := day / 24
+	daily := makeTestBars(2)
+	for i := range daily {
+		daily[i].Timestamp = start + int64(i)*day
+	}
+	fine := makeTestBars(5)
+	for i := range fine {
+		fine[i].Timestamp = start + 9*hour + hour/2 + int64(i)*hour
+	}
+	var source, target *Chart
+	var g *SyncGroup
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		source = New(cx, Options{Height: 250, TestID: "src"})
+		target = New(cx, Options{Height: 250, TestID: "dst"})
+		_, _ = source.SetSeries(Series{Symbol: "A", Interval: "1d"}, daily[:1])
+		_, _ = target.SetSeries(Series{Symbol: "A", Interval: "1h"}, fine[1:3])
+		g = NewSyncGroup(SyncOptions{Crosshair: true})
+		_ = g.Add(source)
+		_ = g.Add(target)
+		return core.View{Children: []core.Node{source.View(), target.View()}}
+	}, nsgotest.Size(900, 520))
+	app.Settle()
+	check := func(want int64) {
+		t.Helper()
+		if ts, ok := target.SyncedTimestamp(); !ok || ts != start || !target.cursor.Shown || !target.cursor.Remote || target.store.Timestamp(target.cursor.Index) != want {
+			t.Fatalf("remote timestamp %d %v, cursor %+v; want target bar %d", ts, ok, target.cursor, want)
+		}
+	}
+	app.Post(func() { target.applySyncedCursor(source, true, start, start+day) })
+	app.Settle()
+	check(fine[1].Timestamp)
+	app.Post(func() {
+		if err := target.UpdateBar(fine[3]); err != nil {
+			t.Fatal(err)
+		}
+	})
+	app.Settle()
+	check(fine[1].Timestamp)
+	app.Post(func() {
+		if err := target.PrependHistory(fine[:1]); err != nil {
+			t.Fatal(err)
+		}
+	})
+	app.Settle()
+	check(fine[0].Timestamp)
+	app.Post(func() { target.SetHeight(300) })
+	app.Settle()
+	check(fine[0].Timestamp)
+	app.Post(func() {
+		target.applySyncedCursor(source, true, start, fine[0].Timestamp+1)
+		target.refreshSyncCursor()
+	})
+	app.Settle()
+	check(fine[0].Timestamp)
+	app.Post(func() { target.applySyncedCursor(source, true, start, fine[0].Timestamp) })
+	app.Settle()
+	if _, ok := target.SyncedTimestamp(); ok {
+		t.Fatal("right-open boundary incorrectly matched")
+	}
+	app.Post(func() { target.applySyncedCursor(source, true, start, start+day); g.Remove(source) })
+	app.Settle()
+	if _, ok := target.SyncedTimestamp(); ok {
+		t.Fatal("source removal did not clear synced cursor")
+	}
+	app.Post(func() {
+		_ = g.Add(source)
+		target.applySyncedCursor(source, true, start, start+day)
+		g.SetSyncCrosshair(false)
+	})
+	app.Settle()
+	if _, ok := target.SyncedTimestamp(); ok {
+		t.Fatal("disable did not clear synced cursor")
+	}
+}
+
+func TestEightChartCursorBroadcastDoesNotRerecordBase(t *testing.T) {
+	bars := makeTestBars(300)
+	charts := make([]*Chart, 8)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		group := NewSyncGroup(SyncOptions{Crosshair: true})
+		children := make([]core.Node, 0, len(charts))
+		for i := range charts {
+			c := New(cx, Options{Height: 200, TestID: fmt.Sprintf("eight-%d", i)})
+			if err := c.SetData(bars); err != nil {
+				t.Fatal(err)
+			}
+			if err := group.Add(c); err != nil {
+				t.Fatal(err)
+			}
+			charts[i] = c
+			children = append(children, c.View())
+		}
+		return core.View{Children: children}
+	}, nsgotest.Size(900, 1600))
+	app.Settle()
+	base := make([]any, len(charts))
+	for i := range charts {
+		base[i] = app.Find(fmt.Sprintf("id:eight-%d-plot", i)).Drawing
+	}
+	for _, x := range []float32{300, 350, 400} {
+		app.HoverAt("id:eight-0", core.Point{X: core.Points(x), Y: 80})
+		for i := 1; i < len(charts); i++ {
+			if _, ok := charts[i].SyncedTimestamp(); !ok {
+				t.Fatalf("chart %d missing synced cursor", i)
+			}
+			if app.Find(fmt.Sprintf("id:eight-%d-plot", i)).Drawing != base[i] {
+				t.Fatalf("chart %d rerecorded base on remote hover", i)
+			}
+		}
 	}
 }

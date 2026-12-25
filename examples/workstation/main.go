@@ -106,13 +106,14 @@ type hostOptions struct {
 }
 
 type workstationApp struct {
-	cx          *core.Scope
-	c           *chart.Chart
-	subChart    *chart.Chart
-	syncGroup   *chart.SyncGroup
-	o           hostOptions
-	meta        chart.Series
-	drawingPath string
+	cx           *core.Scope
+	mainChartRef core.Ref
+	c            *chart.Chart
+	subChart     *chart.Chart
+	syncGroup    *chart.SyncGroup
+	o            hostOptions
+	meta         chart.Series
+	drawingPath  string
 
 	curBars     []chart.Bar
 	compareBars []chart.Bar
@@ -377,5 +378,6 @@ func newWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawing
 		c.SetHistoryHandler(trigger, a.historyProvider)
 	}
 
+	a.bindChartShortcuts()
 	return a, a.rootView()
 }
