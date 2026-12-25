@@ -424,3 +424,52 @@ func TestRangeOHLCMatchesFullAggregation(t *testing.T) {
 		}
 	}
 }
+
+func TestPrimaryLODCacheExactInvalidationAndRelease(t *testing.T) {
+	bars := makeBars(1_700_000_000_000, 10000, 60_000)
+	var a, b Store
+	if err := a.Replace(bars[100:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Replace(bars); err != nil {
+		t.Fatal(err)
+	}
+	var cache LODCache
+	check := func(s *Store, from, to, count int) []OHLCVBucket {
+		got, want := cache.Query(s, from, to, count), s.QueryLOD(from, to, count)
+		if len(got) != len(want) {
+			t.Fatal("cached length mismatch")
+		}
+		for i, v := range got {
+			if v != want[i] {
+				t.Fatalf("bucket %d cache=%+v reference=%+v", i, v, want[i])
+			}
+		}
+		return got
+	}
+	p := check(&a, 0, a.Len(), 300)
+	if q := check(&a, 0, a.Len(), 300); &p[0] != &q[0] {
+		t.Fatal("same generation did not reuse buffer")
+	}
+	last := a.Bar(a.Len() - 1)
+	last.Volume += 123
+	if _, _, err := a.Update(last); err != nil {
+		t.Fatal(err)
+	}
+	check(&a, 0, a.Len(), 300)
+	if err := a.Prepend(bars[:100]); err != nil {
+		t.Fatal(err)
+	}
+	check(&a, 0, a.Len(), 300)
+	check(&a, 10, a.Len()-5, 199)
+	check(&b, 0, b.Len(), 300)
+	bars[17].Volume += 100
+	if err := b.Replace(bars); err != nil {
+		t.Fatal(err)
+	}
+	check(&b, 0, b.Len(), 300)
+	cache.Clear()
+	if cache.store != nil || cache.valid || len(cache.buckets) != 0 {
+		t.Fatal("cache retained stale store")
+	}
+}

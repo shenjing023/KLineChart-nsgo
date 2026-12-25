@@ -161,3 +161,32 @@ func mergeChunkLOD(dst *OHLCVBucket, c *chunk, lo, hi, base int) {
 		}
 	}
 }
+
+// LODCache is a single-owner, bounded primary LOD snapshot. It is used by
+// the engine-thread render/scale paths only; Store.QueryLODInto itself
+// remains a read-only computation and does not mutate a global cache.
+type LODCache struct {
+	store                *Store
+	rev                  uint64
+	from, to, maxBuckets int
+	buckets              []OHLCVBucket
+	valid                bool
+}
+
+// Query returns borrowed exact buckets valid until the next query or Clear.
+func (c *LODCache) Query(store *Store, from, to, maxBuckets int) []OHLCVBucket {
+	if store == nil || store.Len() == 0 || from >= to || maxBuckets <= 0 {
+		c.Clear()
+		return nil
+	}
+	if c.valid && c.store == store && c.rev == store.Rev() && c.from == from && c.to == to && c.maxBuckets == maxBuckets {
+		return c.buckets
+	}
+	c.store, c.rev = store, store.Rev()
+	c.from, c.to, c.maxBuckets, c.valid = from, to, maxBuckets, true
+	c.buckets = store.QueryLODInto(from, to, maxBuckets, c.buckets)
+	return c.buckets
+}
+
+// Clear releases the store reference and preserves only value scratch storage.
+func (c *LODCache) Clear() { c.store = nil; c.valid = false; c.buckets = c.buckets[:0] }

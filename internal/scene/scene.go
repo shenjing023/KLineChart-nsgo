@@ -252,7 +252,7 @@ type Model struct {
 	maximized PaneID
 
 	// Reusable scratch buffers for ComputeScales to avoid per-commit slice allocations.
-	lodBuf    []data.OHLCVBucket
+	lodCache  data.LODCache
 	cmpCaches map[SeriesID]*AlignedLODCache
 	cmpIdxBuf []int
 }
@@ -838,12 +838,13 @@ func (m *Model) ComputeScalesInto(primary *data.Store, eng *compute.Engine, layo
 	}
 
 	lodActive := layout.Time.LODActive() && visible.To > visible.From
-	m.lodBuf = m.lodBuf[:0]
+	var primaryBuckets []data.OHLCVBucket
 	if lodActive && primary != nil && primary.Len() > 0 {
 		maxBuckets := LODBucketCount(layout.PlotWidth)
-		m.lodBuf = primary.QueryLODInto(visible.From, visible.To, maxBuckets, m.lodBuf)
+		primaryBuckets = m.lodCache.Query(primary, visible.From, visible.To, maxBuckets)
+	} else {
+		m.lodCache.Clear()
 	}
-	primaryBuckets := m.lodBuf
 
 	for _, s := range m.series {
 		if s.Hidden {

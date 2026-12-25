@@ -139,6 +139,7 @@ type Pipeline struct {
 	pts           []gfx.Point
 	poly          []gfx.Point
 	lodBuf        []data.OHLCVBucket
+	primaryLOD    data.LODCache
 	m4Buf         []compute.OutputBucket
 	cmpLodBuf     []scene.AlignedBucket
 	cmpCaches     map[scene.SeriesID]*scene.AlignedLODCache
@@ -172,10 +173,16 @@ func (pl *Pipeline) Execute(p gfx.Painter, scope Scope, req *FrameRequest) {
 		pl.passBackground(p, req)
 	}
 	if g.PlotWidth <= 0 || len(g.Panes) == 0 {
+		if scope.Has(ScopeSeries) {
+			pl.clearPrimaryLOD()
+		}
 		return
 	}
 	vis := g.Time.Visible()
 	if vis.From >= vis.To {
+		if scope.Has(ScopeSeries) {
+			pl.clearPrimaryLOD()
+		}
 		return
 	}
 	if scope.Has(ScopeGrid) {
@@ -458,19 +465,28 @@ func toneFor(open, closeVal float64) barTone {
 	}
 }
 
+func (pl *Pipeline) clearPrimaryLOD() {
+	pl.primaryLOD.Clear()
+	pl.lodBuf = nil
+}
+
 func (pl *Pipeline) passSeries(p gfx.Painter, req *FrameRequest) {
 	if req.Model == nil || req.Primary == nil {
+		pl.clearPrimaryLOD()
 		return
 	}
 	g := req.Layout
 	vis := g.Time.Visible()
 	if vis.From >= vis.To {
+		pl.clearPrimaryLOD()
 		return
 	}
 	lodActive := g.Time.LODActive() && !req.Tail.Active
 	if lodActive {
 		maxB := scene.LODBucketCount(g.PlotWidth)
-		pl.lodBuf = req.Primary.QueryLODInto(vis.From, vis.To, maxB, pl.lodBuf)
+		pl.lodBuf = pl.primaryLOD.Query(req.Primary, vis.From, vis.To, maxB)
+	} else {
+		pl.clearPrimaryLOD()
 	}
 
 	// Copy and sort series by ZIndex stably into reusable buffer.
