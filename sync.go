@@ -26,6 +26,7 @@ type syncMemberState struct {
 	latestStart   int64
 	latestEnd     int64
 	syncedTS      int64
+	syncedEndTS   int64
 	hasSyncedTS   bool
 	remoteSource  *Chart
 	lastPanX      float64
@@ -75,14 +76,8 @@ func (g *SyncGroup) Remove(c *Chart) {
 		}
 	}
 	c.sync.group = nil
-	c.sync.hasSyncedTS = false
-	c.sync.syncedTS = 0
-	c.sync.remoteSource = nil
-	if c.cursor.Shown && c.cursor.Remote {
-		c.cursor = render.CursorSnapshot{}
-		if !c.sync.disposed {
-			c.commit(gfx.DirtyCursor)
-		}
+	if c.clearSyncedCursor() && !c.sync.disposed {
+		c.commit(gfx.DirtyCursor)
 	}
 	for _, peer := range g.charts {
 		if peer.sync.remoteSource == c {
@@ -102,11 +97,7 @@ func (g *SyncGroup) SetSyncCrosshair(enabled bool) {
 	g.opts.Crosshair = enabled
 	if !enabled {
 		for _, ch := range g.charts {
-			if ch.cursor.Shown && ch.cursor.Remote || ch.sync.hasSyncedTS {
-				ch.cursor = render.CursorSnapshot{}
-				ch.sync.hasSyncedTS = false
-				ch.sync.syncedTS = 0
-				ch.sync.remoteSource = nil
+			if ch.clearSyncedCursor() {
 				ch.commit(gfx.DirtyCursor)
 			}
 		}
@@ -234,37 +225,32 @@ func (c *Chart) broadcastCursor() {
 	}
 }
 
-func (c *Chart) applySyncedCursor(src *Chart, shown bool, ts, endTS int64) {
-	if !shown || c.store.Len() == 0 {
-		changed := c.sync.hasSyncedTS || (c.cursor.Shown && c.cursor.Remote)
-		c.sync.hasSyncedTS = false
-		c.sync.syncedTS = 0
-		c.sync.remoteSource = nil
-		if c.cursor.Shown && c.cursor.Remote {
-			c.cursor = render.CursorSnapshot{}
-		}
-		if changed && !c.sync.disposed {
-			// Remote cursor touches ONLY DirtyCursor (cursorRev/chromeRev), never baseRev.
-			c.commit(gfx.DirtyCursor)
-		}
-		return
+// clearSyncedCursor resets the complete remote interval, leaving a local cursor alone.
+func (c *Chart) clearSyncedCursor() bool {
+	changed := c.sync.hasSyncedTS || (c.cursor.Shown && c.cursor.Remote)
+	c.sync.hasSyncedTS = false
+	c.sync.syncedTS, c.sync.syncedEndTS = 0, 0
+	c.sync.remoteSource = nil
+	if c.cursor.Shown && c.cursor.Remote {
+		c.cursor = render.CursorSnapshot{}
 	}
-	idx := c.resolveSyncedBar(ts, endTS)
+	return changed
+}
+
+func (c *Chart) applySyncedCursor(src *Chart, shown bool, ts, endTS int64) {
+	idx := -1
+	if shown {
+		idx = c.resolveSyncedBar(ts, endTS)
+	}
 	if idx < 0 {
-		changed := c.sync.hasSyncedTS || (c.cursor.Shown && c.cursor.Remote)
-		c.sync.hasSyncedTS = false
-		c.sync.syncedTS = 0
-		c.sync.remoteSource = nil
-		if c.cursor.Shown && c.cursor.Remote {
-			c.cursor = render.CursorSnapshot{}
-		}
-		if changed && !c.sync.disposed {
+		if c.clearSyncedCursor() && !c.sync.disposed {
+			// Remote cursor touches ONLY DirtyCursor, never baseRev.
 			c.commit(gfx.DirtyCursor)
 		}
 		return
 	}
 	tsChanged := !c.sync.hasSyncedTS || c.sync.syncedTS != ts
-	c.sync.syncedTS = ts
+	c.sync.syncedTS, c.sync.syncedEndTS = ts, endTS
 	c.sync.hasSyncedTS = true
 	c.sync.remoteSource = src
 	next := render.CursorSnapshot{
@@ -309,7 +295,7 @@ func (c *Chart) resolveSyncedBar(ts, endTS int64) int {
 
 func (c *Chart) refreshSyncCursor() {
 	if c.sync.hasSyncedTS && c.cursor.Shown && c.cursor.Remote {
-		c.applySyncedCursor(c.sync.remoteSource, true, c.sync.syncedTS, c.sync.syncedTS+1)
+		c.applySyncedCursor(c.sync.remoteSource, true, c.sync.syncedTS, c.sync.syncedEndTS)
 	}
 }
 

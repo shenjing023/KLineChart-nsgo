@@ -399,9 +399,7 @@ func (c *Chart) replaceData(meta Series, bars []Bar) error {
 			c.markers = nil
 		}
 		c.cursor = render.CursorSnapshot{}
-		c.sync.hasSyncedTS = false
-		c.sync.syncedTS = 0
-		c.sync.remoteSource = nil
+		c.clearSyncedCursor()
 		c.broadcastCursor()
 		if res.MetaChanged {
 			bump(c.overlayMetaRev)

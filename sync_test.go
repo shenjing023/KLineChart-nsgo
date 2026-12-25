@@ -109,3 +109,81 @@ func absInt(n int) int {
 	}
 	return n
 }
+
+func TestSyncRemoteIntervalSurvivesRefresh(t *testing.T) {
+	start := time.Date(2026, 1, 5, 0, 0, 0, 0, time.UTC).UnixMilli()
+	day := int64(24 * time.Hour / time.Millisecond)
+	hour := day / 24
+	daily := makeTestBars(2)
+	for i := range daily {
+		daily[i].Timestamp = start + int64(i)*day
+	}
+	fine := makeTestBars(5)
+	for i := range fine {
+		fine[i].Timestamp = start + 9*hour + hour/2 + int64(i)*hour
+	}
+	var source, target *Chart
+	var g *SyncGroup
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		source = New(cx, Options{Height: 250, TestID: "src"})
+		target = New(cx, Options{Height: 250, TestID: "dst"})
+		_, _ = source.SetSeries(Series{Symbol: "A", Interval: "1d"}, daily[:1])
+		_, _ = target.SetSeries(Series{Symbol: "A", Interval: "1h"}, fine[1:3])
+		g = NewSyncGroup(SyncOptions{Crosshair: true})
+		_ = g.Add(source)
+		_ = g.Add(target)
+		return core.View{Children: []core.Node{source.View(), target.View()}}
+	}, nsgotest.Size(900, 520))
+	app.Settle()
+	check := func(want int64) {
+		t.Helper()
+		if ts, ok := target.SyncedTimestamp(); !ok || ts != start || !target.cursor.Shown || !target.cursor.Remote || target.store.Timestamp(target.cursor.Index) != want {
+			t.Fatalf("remote timestamp %d %v, cursor %+v; want target bar %d", ts, ok, target.cursor, want)
+		}
+	}
+	app.Post(func() { target.applySyncedCursor(source, true, start, start+day) })
+	app.Settle()
+	check(fine[1].Timestamp)
+	app.Post(func() {
+		if err := target.UpdateBar(fine[3]); err != nil {
+			t.Fatal(err)
+		}
+	})
+	app.Settle()
+	check(fine[1].Timestamp)
+	app.Post(func() {
+		if err := target.PrependHistory(fine[:1]); err != nil {
+			t.Fatal(err)
+		}
+	})
+	app.Settle()
+	check(fine[0].Timestamp)
+	app.Post(func() { target.SetHeight(300) })
+	app.Settle()
+	check(fine[0].Timestamp)
+	app.Post(func() {
+		target.applySyncedCursor(source, true, start, fine[0].Timestamp+1)
+		target.refreshSyncCursor()
+	})
+	app.Settle()
+	check(fine[0].Timestamp)
+	app.Post(func() { target.applySyncedCursor(source, true, start, fine[0].Timestamp) })
+	app.Settle()
+	if _, ok := target.SyncedTimestamp(); ok {
+		t.Fatal("right-open boundary incorrectly matched")
+	}
+	app.Post(func() { target.applySyncedCursor(source, true, start, start+day); g.Remove(source) })
+	app.Settle()
+	if _, ok := target.SyncedTimestamp(); ok {
+		t.Fatal("source removal did not clear synced cursor")
+	}
+	app.Post(func() {
+		_ = g.Add(source)
+		target.applySyncedCursor(source, true, start, start+day)
+		g.SetSyncCrosshair(false)
+	})
+	app.Settle()
+	if _, ok := target.SyncedTimestamp(); ok {
+		t.Fatal("disable did not clear synced cursor")
+	}
+}
