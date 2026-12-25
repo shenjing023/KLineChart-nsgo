@@ -558,3 +558,46 @@ func BenchmarkHollowRectRecording(b *testing.B) {
 		})
 	}
 }
+
+func TestMarkersUseTargetAxisAndNonoverlappingStack(t *testing.T) {
+	store, eng, model, vp, _, _ := setupFixture(t, 300, true, false, true, 0)
+	var fs FrameState
+	snap := fs.Commit(gfx.DirtyAll, CommitInput{Width: 1280, Height: 720, Model: model, VP: vp, Primary: store, Compute: eng})
+	ts := store.Timestamp(299)
+	req := FrameRequest{Layout: *snap.Layout, Scales: snap.Scales.Scales, Model: model, Primary: store, Compute: eng, Theme: DarkTheme(), Pixel: gfx.NewPixelAlign(1, 0)}
+	for _, pane := range req.Layout.Panes {
+		axis := scene.DefaultAxis
+		if pane.ID == scene.PricePane {
+			axis = "left"
+		}
+		top, bottom, ok := pane.AxisRect(axis)
+		if !ok || bottom-top < 28 {
+			continue
+		}
+		req.Markers = nil
+		for i := 0; i < 3; i++ {
+			req.Markers = append(req.Markers, MarkerItem{Pane: pane.ID, Axis: axis, Timestamp: ts, Above: true, Glyph: gfx.MarkerSquare, Text: "M"})
+		}
+		var tape gfx.Tape
+		var pl Pipeline
+		pl.Execute(&tape, ScopeMarkers, &req)
+		if len(tape.Rects) == 0 {
+			t.Fatalf("%s: missing markers", pane.ID)
+		}
+		for i, rect := range tape.Rects {
+			if rect.Y < top || rect.Y+rect.H > bottom {
+				t.Fatalf("%s#%d: glyph outside axis %v [%g,%g]", pane.ID, i, rect, top, bottom)
+			}
+			for _, prev := range tape.Rects[:i] {
+				if math.Abs(rect.Y-prev.Y) < rect.H {
+					t.Fatalf("%s: overlapping stack %v and %v", pane.ID, prev, rect)
+				}
+			}
+		}
+		for _, op := range tape.Ops {
+			if op.Kind == gfx.OpDrawText && (op.Y-6 < top || op.Y+6 > bottom) {
+				t.Fatalf("%s: text outside axis: %g [%g,%g]", pane.ID, op.Y, top, bottom)
+			}
+		}
+	}
+}
