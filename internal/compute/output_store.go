@@ -4,6 +4,7 @@ package compute
 
 import (
 	"math"
+	"slices"
 
 	"github.com/shenjing023/KLineChart-nsgo/internal/data"
 )
@@ -238,6 +239,9 @@ type OutputStore struct {
 	plots  int
 	chunks []*outputChunk
 	count  int
+
+	writeChunk         *outputChunk
+	writeFrom, writeTo int
 }
 
 // NewOutputStore creates an empty OutputStore with the given number of output plots.
@@ -255,6 +259,8 @@ func (s *OutputStore) Len() int { return s.count }
 func (s *OutputStore) Clear() {
 	s.chunks = nil
 	s.count = 0
+	s.writeChunk = nil
+	s.writeFrom, s.writeTo = 0, 0
 }
 
 func (s *OutputStore) locate(row int) (*outputChunk, int) {
@@ -273,8 +279,13 @@ func (s *OutputStore) Value(row, plot int) float64 {
 
 // Set writes v at (row, plot). Call RebuildAggAt or RebuildAggRange after writes.
 func (s *OutputStore) Set(row, plot int, v float64) {
-	c, off := s.locate(row)
-	c.cols[plot].vals[off] = v
+	if s.writeChunk == nil || row < s.writeFrom || row >= s.writeTo {
+		c, off := s.locate(row)
+		s.writeChunk = c
+		s.writeFrom = row - off
+		s.writeTo = s.writeFrom + c.end
+	}
+	s.writeChunk.cols[plot].vals[row-s.writeFrom] = v
 }
 
 // ClearRow sets all plot columns at row to NaN.
@@ -287,35 +298,86 @@ func (s *OutputStore) ClearRow(row int) {
 }
 
 // Reset resizes s to n rows filled with NaN.
-func (s *OutputStore) Reset(n int) {
+func (s *OutputStore) Reset(n int) { s.reset(n, true) }
+
+// reset reuses columns, initializing missing values for all partial-writing
+// kernels. Only fully-writing, internally audited kernels can omit that pass.
+func (s *OutputStore) reset(n int, initNaN bool) {
+	s.writeChunk = nil
+	s.writeFrom, s.writeTo = 0, 0
 	if n <= 0 {
 		s.Clear()
 		return
 	}
-	if n <= outChunkSize {
-		c := newOutputChunk(s.plots, n)
-		c.start = 0
-		c.end = n
-		s.chunks = []*outputChunk{c}
-		s.count = n
-		return
-	}
 	nChunks := (n + outChunkSize - 1) / outChunkSize
-	chunks := make([]*outputChunk, nChunks)
-	for ci := range nChunks {
-		from := ci * outChunkSize
-		to := min(n, from+outChunkSize)
-		c := newOutputChunk(s.plots, outChunkSize)
-		c.start = 0
-		c.end = to - from
-		chunks[ci] = c
+	if len(s.chunks) > nChunks {
+		clear(s.chunks[nChunks:])
 	}
-	s.chunks = chunks
-	s.count = n
+	chunks := slices.Grow(s.chunks[:0], nChunks)[:nChunks]
+	for i := range nChunks {
+		count := min(outChunkSize, n-i*outChunkSize)
+		size := outChunkSize
+		if nChunks == 1 {
+			size = count
+		}
+		c := chunks[i]
+		if c == nil {
+			c = newOutputChunk(s.plots, size)
+		} else {
+			if len(c.cols[0].vals) < size {
+				c.grow(size)
+			}
+			if initNaN {
+				for j := range c.cols {
+					fillNaN(c.cols[j].vals[:count])
+				}
+			}
+		}
+		c.start, c.end = 0, count
+		for j := range c.cols {
+			clear(c.cols[j].l0[:])
+			c.cols[j].l1 = OutputAggNode{}
+		}
+		chunks[i] = c
+	}
+	s.chunks, s.count = chunks, n
+}
+
+// replaceTailAgg keeps preexisting NaN semantics and first-extremum ordering.
+// If replacing an extreme with a smaller range might invalidate its index,
+// or finite/missing status changes, fall back to the exact local scan.
+func (s *OutputStore) replaceTailAgg(row int, old []float64) {
+	c, off := s.locate(row)
+	g := off >> outAggL0Shift
+	for p := range c.cols {
+		col := &c.cols[p]
+		v := col.vals[off]
+		prev := old[p]
+		can := func(a OutputAggNode) bool {
+			return data.Finite(prev) && data.Finite(v) && a.Valid && !(int(a.MinPos) == off && v > prev) && !(int(a.MaxPos) == off && v < prev)
+		}
+		adjust := func(a *OutputAggNode) {
+			if v < a.Min {
+				a.Min, a.MinPos = v, uint16(off)
+			}
+			if v > a.Max {
+				a.Max, a.MaxPos = v, uint16(off)
+			}
+		}
+		if can(col.l0[g]) && can(col.l1) {
+			adjust(&col.l0[g])
+			adjust(&col.l1)
+		} else {
+			c.rebuildL0(p, g)
+			c.rebuildL1(p)
+		}
+	}
 }
 
 // PrependGrow inserts added NaN rows before logical index 0 without copying existing full chunks.
 func (s *OutputStore) PrependGrow(added int) {
+	s.writeChunk = nil
+	s.writeFrom, s.writeTo = 0, 0
 	if added <= 0 {
 		return
 	}
@@ -420,6 +482,8 @@ func buildRightAlignedOutputChunks(plots, n int) []*outputChunk {
 
 // AppendRow appends one NaN row at the tail in O(1) amortized time.
 func (s *OutputStore) AppendRow() {
+	s.writeChunk = nil
+	s.writeFrom, s.writeTo = 0, 0
 	if s.count == 0 {
 		s.Reset(1)
 		return

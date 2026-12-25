@@ -471,18 +471,40 @@ func NewDMI(id NodeID, period, adxPeriod int) (NodeSpec, error) {
 }
 
 type vwapCheckpoint struct {
-	dayKey   int
-	cumPV    float64
-	cumV     float64
-	cumClose float64
-	dayCount int
+	dayKey                int
+	startMs, endMs        int64
+	cumPV, cumV, cumClose float64
+	dayCount              int
 }
 
+// Cache only the intersection of local calendar day and the current zone
+// interval. DST/offset transitions re-evaluate the date, even if a clock change
+// occurs at midnight. Overflow or unusual calendar boundaries disable caching.
 func vwapStep(st *vwapCheckpoint, b data.Bar, tz *time.Location) float64 {
-	t := time.UnixMilli(b.Timestamp).In(tz)
-	dk := t.Year()*10000 + int(t.Month())*100 + t.Day()
-	if dk != st.dayKey {
-		*st = vwapCheckpoint{dayKey: dk}
+	if tz == nil {
+		tz = time.UTC
+	}
+	if st.dayCount == 0 || b.Timestamp < st.startMs || b.Timestamp >= st.endMs {
+		t := time.UnixMilli(b.Timestamp).In(tz)
+		y, m, d := t.Date()
+		dk := y*10000 + int(m)*100 + d
+		if st.dayCount == 0 || dk != st.dayKey {
+			*st = vwapCheckpoint{dayKey: dk}
+		}
+		lo := time.Date(y, m, d, 0, 0, 0, 0, tz).UnixMilli()
+		hi := time.Date(y, m, d+1, 0, 0, 0, 0, tz).UnixMilli()
+		zs, ze := t.ZoneBounds()
+		if !zs.IsZero() {
+			lo = max(lo, zs.UnixMilli())
+		}
+		if !ze.IsZero() {
+			hi = min(hi, ze.UnixMilli())
+		}
+		if lo <= b.Timestamp && b.Timestamp < hi {
+			st.startMs, st.endMs = lo, hi
+		} else {
+			st.startMs, st.endMs = b.Timestamp, b.Timestamp
+		}
 	}
 	typical := (b.High + b.Low + b.Close) / 3
 	st.cumPV += typical * b.Volume
@@ -495,26 +517,62 @@ func vwapStep(st *vwapCheckpoint, b data.Bar, tz *time.Location) float64 {
 	return st.cumClose / float64(st.dayCount)
 }
 
+type vwapKernel struct{ prev, cur vwapCheckpoint }
+
+func (k *vwapKernel) ComputeRange(ctx Context, src *data.Store, _ []SeriesView, out *OutputStore, _, _ int, _ bool) {
+	k.prev, k.cur = vwapCheckpoint{}, vwapCheckpoint{}
+	for i := 0; i < src.Len(); i++ {
+		if i == src.Len()-1 {
+			k.prev = k.cur
+		}
+		out.Set(i, 0, vwapStep(&k.cur, src.Bar(i), ctx.Timezone))
+	}
+}
+func (k *vwapKernel) UpdateTail(ctx Context, src *data.Store, _ []SeriesView, out *OutputStore, appended bool) {
+	if src.Len() == 0 {
+		return
+	}
+	if appended {
+		k.prev = k.cur
+	} else {
+		k.cur = k.prev
+	}
+	out.Set(src.Len()-1, 0, vwapStep(&k.cur, src.Bar(src.Len()-1), ctx.Timezone))
+}
+func (k *vwapKernel) prepend(ctx Context, src *data.Store, out *OutputStore, added int) int {
+	n := src.Len()
+	if added >= n {
+		k.ComputeRange(ctx, src, nil, out, 0, n, true)
+		return n
+	}
+	tz := ctx.Timezone
+	if tz == nil {
+		tz = time.UTC
+	}
+	y, m, d := time.UnixMilli(src.Timestamp(added)).In(tz).Date()
+	end := added + 1
+	for end < n {
+		ts := time.UnixMilli(src.Timestamp(end)).In(tz)
+		yy, mm, dd := ts.Date()
+		if yy != y || mm != m || dd != d {
+			break
+		}
+		end++
+	}
+	// If the recomputed prefix reaches the last two rows, update both
+	// recursive checkpoints, not merely the visible output.
+	if end >= n-1 {
+		k.ComputeRange(ctx, src, nil, out, 0, n, true)
+		return n
+	}
+	var st vwapCheckpoint
+	for i := 0; i < end; i++ {
+		out.Set(i, 0, vwapStep(&st, src.Bar(i), tz))
+	}
+	return end
+}
+
 // NewVWAP constructs a timezone-aware intraday VWAP node.
 func NewVWAP(id NodeID) NodeSpec {
-	return NodeSpec{
-		ID:                id,
-		Label:             "VWAP",
-		Outputs:           lineOutputs("VWAP"),
-		Lookback:          1,
-		Stateful:          true,
-		TimezoneSensitive: true,
-		Factory: func() Kernel {
-			return &statefulKernel[vwapCheckpoint]{
-				useSrc: true,
-				step: func(st *vwapCheckpoint, ctx Context, src *data.Store, _ []SeriesView, out *OutputStore, row int) {
-					tz := ctx.Timezone
-					if tz == nil {
-						tz = time.UTC
-					}
-					out.Set(row, 0, vwapStep(st, src.Bar(row), tz))
-				},
-			}
-		},
-	}
+	return NodeSpec{ID: id, Label: "VWAP", Outputs: lineOutputs("VWAP"), Lookback: 1, Stateful: true, TimezoneSensitive: true, Factory: func() Kernel { return &vwapKernel{} }}
 }

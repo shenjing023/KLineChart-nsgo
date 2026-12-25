@@ -640,3 +640,19 @@ func (s *Store) RangeByTime(startTS, endTS int64) (from, to int) {
 	}
 	return from, to
 }
+
+// ReadBlock returns the contiguous column slices starting at logical row i and
+// ending at that physical chunk boundary. Borrowed slices are strictly read-only
+// and valid only until the next Store mutation (internal compute/scene use).
+type ReadBlock struct {
+	Timestamps                     []int64
+	Open, High, Low, Close, Volume []float64
+}
+
+func (s *Store) ReadBlock(i int) ReadBlock {
+	if i < 0 || i >= s.count {
+		return ReadBlock{}
+	}
+	c, off := s.locate(i)
+	return ReadBlock{c.timestamps[off:c.end], c.opens[off:c.end], c.highs[off:c.end], c.lows[off:c.end], c.closes[off:c.end], c.volumes[off:c.end]}
+}
