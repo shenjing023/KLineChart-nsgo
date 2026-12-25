@@ -817,3 +817,110 @@ func TestLostButtonRollsBackEveryGesture(t *testing.T) {
 		}
 	}
 }
+
+// Hit geometry extends beyond the anchor timestamp range: the text box, a
+// handle radius, and a derived channel edge can all overlap the visible plot.
+func TestVisibleOverlayGeometryOutsideAnchorRange(t *testing.T) {
+	for _, kind := range []string{KindTextAnnotation, KindTrendLine, KindParallelChannel} {
+		t.Run(kind, func(t *testing.T) {
+			store, m, vp, ctx := makeInteractFixture(t, 1000)
+			vp.FocusRange(300, 600)
+			refresh := func() {
+				ctx.Layout = m.Layout(1280, 720, vp)
+				ctx.Scales = m.ComputeScales(store, nil, ctx.Layout, ctx.Layout.Time.Visible())
+			}
+			refresh()
+			ctrl := NewController(nil, nil)
+			frame, ok := ctrl.frameFor(ctx, scene.PricePane, scene.DefaultAxis)
+			if !ok {
+				t.Fatal("missing frame")
+			}
+			anchor := func(idx int, y float64) scene.Anchor {
+				return scene.Anchor{Timestamp: store.Timestamp(idx), Value: frame.Scale.ValueAt(y, frame.Axis.Top, frame.Axis.Bottom)}
+			}
+			first := ctx.Layout.Time.Visible().From
+			ov := Overlay{ID: "edge", Kind: kind, Pane: scene.PricePane, Axis: scene.DefaultAxis, Text: "Visible label beyond the anchor"}
+			switch kind {
+			case KindTextAnnotation:
+				ov.Points = []scene.Anchor{anchor(first-1, 200)}
+			case KindTrendLine:
+				ov.Points = []scene.Anchor{anchor(first-3, 190), anchor(first-1, 200)}
+			case KindParallelChannel:
+				ov.Points = []scene.Anchor{anchor(first-5, 210), anchor(first-2, 180), anchor(first-1, 300)}
+			}
+			if err := ctrl.Store().Add(ov, ctrl.Registry(), ctx.HasPaneAxis); err != nil {
+				t.Fatal(err)
+			}
+			point := func() gfx.Point {
+				f, valid := ctrl.frameFor(ctx, scene.PricePane, scene.DefaultAxis)
+				if !valid {
+					t.Fatal("invalid frame")
+				}
+				var pts [3]gfx.Point
+				for i, a := range ov.Points {
+					p, ok := f.AnchorToScreen(a)
+					if !ok {
+						t.Fatal("missing projected anchor")
+					}
+					pts[i] = p
+				}
+				switch kind {
+				case KindTextAnnotation:
+					return gfx.Point{X: max(ctx.Layout.PlotLeft+1, pts[0].X+20), Y: pts[0].Y}
+				case KindTrendLine:
+					return gfx.Point{X: max(ctx.Layout.PlotLeft+1, pts[1].X), Y: pts[1].Y}
+				default:
+					q0, q1 := channelOffsets(pts[0], pts[1], pts[2])
+					return gfx.Point{X: (q0.X + q1.X) / 2, Y: (q0.Y + q1.Y) / 2}
+				}
+			}
+			check := func(label string) {
+				t.Helper()
+				pt := point()
+				if pt.X < ctx.Layout.PlotLeft || pt.X >= ctx.Layout.PlotRight() {
+					t.Fatalf("%s projected point outside plot: %+v", label, pt)
+				}
+				wantKind, wantHandle := HitOverlayHandle, 0
+				if kind == KindTrendLine {
+					wantHandle = 1
+				}
+				if kind == KindParallelChannel {
+					wantKind, wantHandle = HitOverlayBody, -1
+				}
+				for i := 0; i < 3; i++ {
+					got := ctrl.HitTest(ctx, pt)
+					if got.Kind != wantKind || got.Handle != wantHandle || got.OverlayID != ov.ID {
+						t.Errorf("%s lookup %d: got %+v want %v:%d:%s", label, i, got, wantKind, wantHandle, ov.ID)
+					}
+				}
+				if got := ctrl.HitTest(ctx, gfx.Point{X: ctx.Layout.PlotRight() - 40, Y: 400}); got.Kind != HitPlotArea {
+					t.Errorf("%s blank: %+v", label, got)
+				}
+			}
+			check("initial cold and warm")
+			vp.Pan(-1)
+			refresh()
+			check("pan")
+			vp.Zoom(6, 0)
+			refresh()
+			check("zoom")
+			page := []data.Bar{store.Bar(0)}
+			page[0].Timestamp -= 60_000
+			if err := store.Prepend(page); err != nil {
+				t.Fatal(err)
+			}
+			vp.Prepend(1)
+			refresh()
+			check("prepend")
+			locked := ov
+			locked.ID = "locked"
+			locked.Locked = true
+			if err := ctrl.Store().Add(locked, ctrl.Registry(), ctx.HasPaneAxis); err != nil {
+				t.Fatal(err)
+			}
+			if hit := ctrl.HitTest(ctx, point()); hit.OverlayID != "locked" || hit.Kind != HitOverlayBody || !hit.Locked {
+				t.Errorf("locked overlap: %+v", hit)
+			}
+		})
+	}
+}

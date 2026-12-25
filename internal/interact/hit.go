@@ -10,7 +10,7 @@ import (
 
 // HitTest resolves the top-most target at pt in strict priority order:
 // Axis > PaneDivider > OverlayHandle > OverlayBody > PlotArea.
-// Skips raw [minTS, maxTS] pre-filtering for overlays with UnboundedTime or future OffsetBars > 0.
+// Hit eligibility follows projected geometry, not the visible anchor timestamps.
 func (c *Controller) HitTest(ctx FrameContext, pt gfx.Point) HitResult {
 	return c.hitTest(ctx, pt, true)
 }
@@ -59,14 +59,6 @@ func (c *Controller) hitTest(ctx FrameContext, pt gfx.Point, cached bool) HitRes
 	}
 
 	// 3 & 4. Overlays (reverse draw order; handle > body; hidden skipped; locked stops penetration)
-	vis := g.Time.Visible()
-	var minTS, maxTS int64
-	hasVisTS := ctx.Primary != nil && vis.From < vis.To
-	if hasVisTS {
-		minTS = ctx.Primary.Timestamp(vis.From)
-		maxTS = ctx.Primary.Timestamp(vis.To - 1)
-	}
-
 	var bodyHit HitResult
 	// One isolated click should not have to allocate/project an entire
 	// overlay document. A normal PaintAll already warms the cache; otherwise
@@ -94,22 +86,9 @@ func (c *Controller) hitTest(ctx FrameContext, pt gfx.Point, cached bool) HitRes
 		if !ok {
 			continue
 		}
-		if hasVisTS && !spec.UnboundedTime() && !ov.HasFutureAnchor() && len(ov.Points) > 0 {
-			ovMin, ovMax := ov.Points[0].Timestamp, ov.Points[0].Timestamp
-			for _, a := range ov.Points[1:] {
-				ovMin = min(ovMin, a.Timestamp)
-				ovMax = max(ovMax, a.Timestamp)
-			}
-			if ovMax < minTS || ovMin > maxTS {
-				continue
-			}
-		}
 		var frame OverlayFrame
 		if cached && c.hitCache.entries[i].ready {
 			entry := &c.hitCache.entries[i]
-			if entry.skip || (entry.bounded && !entry.bounds.Contains(pt)) {
-				continue
-			}
 			frame, ok = c.hitCache.entryFrame(entry), true
 		} else {
 			frame, ok = c.frameFor(ctx, ov.Pane, ov.Axis)
