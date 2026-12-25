@@ -4,6 +4,7 @@ import (
 	"image/png"
 	"io"
 	"math"
+	"reflect"
 	"testing"
 	"time"
 
@@ -670,5 +671,47 @@ func TestCustomHollowVolumeStrokeAndNarrowFill(t *testing.T) {
 		if len(tape.Rects) != 1 || tape.Ops[0].Kind != gfx.OpFillRects {
 			t.Fatal("narrow hollow pillar not filled")
 		}
+	}
+}
+
+func legendFixture(t testing.TB) FrameRequest {
+	store, eng, model, vp, styles, _ := setupFixture(t, 300, true, false, true, 0)
+	var fs FrameState
+	snap := fs.Commit(gfx.DirtyAll, CommitInput{Width: 1280, Height: 720, Model: model, VP: vp, Primary: store, Compute: eng})
+	return FrameRequest{Layout: *snap.Layout, Scales: snap.Scales.Scales, Model: model, Primary: store, Compute: eng, SeriesStyles: styles, Theme: DarkTheme(), Pixel: gfx.NewPixelAlign(1, 0), Timezone: time.UTC, ShowLegends: true}
+}
+func TestLegendsRefreshModelOrderAndReleaseRemovedSeries(t *testing.T) {
+	req := legendFixture(t)
+	var pl Pipeline
+	var direct, after, base gfx.Tape
+	pl.Execute(&direct, ScopeLegends, &req)
+	pl.Execute(&base, ScopeBasePlot, &req)
+	pl.Execute(&after, ScopeLegends, &req)
+	if !reflect.DeepEqual(direct, after) {
+		t.Fatal("legend order/color/content changed after base recording")
+	}
+	if !reflect.DeepEqual(pl.seriesBuf, req.Model.Series()) {
+		t.Fatal("legend scratch order not restored to model order")
+	}
+	if !req.Model.RemoveSeries("cmp-index") {
+		t.Fatal("missing compare series")
+	}
+	after.Reset()
+	pl.Execute(&after, ScopeLegends, &req)
+	for _, s := range pl.seriesBuf[:cap(pl.seriesBuf)] {
+		if s.ID == "cmp-index" || s.Source.Store != nil {
+			t.Fatal("retained removed compare reference")
+		}
+	}
+}
+func BenchmarkLegends(b *testing.B) {
+	req := legendFixture(b)
+	var tape gfx.Tape
+	var pl Pipeline
+	pl.Execute(&tape, ScopeLegends, &req)
+	b.ReportAllocs()
+	for b.Loop() {
+		tape.Reset()
+		pl.Execute(&tape, ScopeLegends, &req)
 	}
 }
