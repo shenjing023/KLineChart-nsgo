@@ -24,3 +24,7 @@
 ## 代码落点（References）
 
 `internal/interact/`、`internal/data/`、`internal/compute/`、`internal/scene/`、`internal/render/`、`internal/raster/`、`export.go`、`docs/PERFORMANCE.md`、`docs/performance-10x-p1-p4.md`；候选代码 22bef4d。
+
+### 第二轮复验补记（2026-12-25）
+
+程序源树 `aa259b4` 后测见 PERFORMANCE.md。采用有实测收益的精确OHLCV专用合并、一次性点击不强建整图缓存、独立时间/投影失效、异构块游标、原子融合转置、精确主序列快照及有界绘制/光栅scratch。冷首命中和独立LOD的首轮显著回退在后续配对中不再复现；候选仍未证实原计划所有绝对阈值。并行条带原型修复逻辑裁剪/物理写入分离后通过四档DPI逐字节对比，但真实端到端未见显著正收益且分配上升，继续仅保留隔离原型；WR/CCI/VWAP附加块读实验未获稳定收益并回退。原窗口平台、性能红线和P4b/P1b条件不变。
