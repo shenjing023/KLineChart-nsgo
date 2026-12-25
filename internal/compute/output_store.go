@@ -175,19 +175,20 @@ func scanOutAgg(vals []float64, lo, hi int) OutputAggNode {
 	minPos, maxPos := node.MinPos, node.MaxPos
 	hasGap := node.HasNaN
 	for i, v := range vals[lo:hi] {
-		if v < minV {
+		switch {
+		case v < minV:
 			if v >= -math.MaxFloat64 {
 				minV, minPos = v, uint16(lo+i)
 			} else {
 				hasGap = true
 			}
-		} else if v > maxV {
+		case v > maxV:
 			if v <= math.MaxFloat64 {
 				maxV, maxPos = v, uint16(lo+i)
 			} else {
 				hasGap = true
 			}
-		} else if math.IsNaN(v) {
+		case math.IsNaN(v):
 			hasGap = true
 		}
 	}
