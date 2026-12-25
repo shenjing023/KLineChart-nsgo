@@ -163,6 +163,7 @@ type OverlayFrame struct {
 	TextColor gfx.Color
 	BGColor   gfx.Color
 	GridColor gfx.Color
+	resolved  *resolvedAnchors
 }
 
 // AnchorToScreen projects a hybrid data anchor to logical screen coordinates.
@@ -170,10 +171,17 @@ func (f OverlayFrame) AnchorToScreen(a scene.Anchor) (gfx.Point, bool) {
 	if f.Primary == nil || f.Primary.Len() == 0 || !data.Finite(a.Value) {
 		return gfx.Point{}, false
 	}
+	if f.resolved != nil && f.OffsetX == 0 {
+		return f.resolved.lookup(a)
+	}
 	idx, _, ok := scene.ResolveAnchor(f.Primary, a)
 	if !ok {
 		return gfx.Point{}, false
 	}
+	return f.projectAnchor(a, idx)
+}
+
+func (f *OverlayFrame) projectAnchor(a scene.Anchor, idx int) (gfx.Point, bool) {
 	x := f.Layout.PlotLeft - f.OffsetX + f.Layout.Time.Center(idx)
 	y := f.Scale.Y(a.Value, f.Axis.Top, f.Axis.Bottom)
 	if !data.Finite(x) || !data.Finite(y) {
@@ -329,18 +337,42 @@ type OverlayDocument struct {
 // OverlayStore owns persistent overlays and a CoW immutable []*Overlay snapshot
 // undo/redo stack bounded by MaxUndoDepth and MaxUndoBytes.
 type OverlayStore struct {
-	items     []*Overlay
-	undoStack [][]*Overlay
-	redoStack [][]*Overlay
+	items                       []*Overlay
+	undoStack                   [][]*Overlay
+	redoStack                   [][]*Overlay
+	byID                        map[string]int
+	rev                         uint64
+	historyRefs                 map[*Overlay]int
+	historyUnique, historySlots int
 }
 
 func (s *OverlayStore) indexByID(id string) int {
-	for i, ov := range s.items {
-		if ov.ID == id {
-			return i
-		}
+	if s.byID == nil && len(s.items) > 0 {
+		s.changed()
+	}
+	if i, ok := s.byID[id]; ok {
+		return i
 	}
 	return -1
+}
+
+func (s *OverlayStore) changed() {
+	if s.byID == nil {
+		s.byID = make(map[string]int, len(s.items))
+	}
+	clear(s.byID)
+	for i, ov := range s.items {
+		s.byID[ov.ID] = i
+	}
+	s.rev++
+}
+
+func (s *OverlayStore) peekByID(id string) (*Overlay, bool) {
+	i := s.indexByID(id)
+	if i < 0 {
+		return nil, false
+	}
+	return s.items[i], true
 }
 
 func overlayApproxBytes(o *Overlay) int {
@@ -377,15 +409,84 @@ func (s *OverlayStore) retainedHistoryBytes() int {
 	return total
 }
 
-func (s *OverlayStore) pushSnapshot(prev []*Overlay) {
-	s.undoStack = append(s.undoStack, prev)
-	s.redoStack = s.redoStack[:0]
-	if len(s.undoStack) > MaxUndoDepth {
-		s.undoStack = s.undoStack[len(s.undoStack)-MaxUndoDepth:]
+// Ref counts represent all snapshots (including currently active overlays).
+// Subtract live unique entries before enforcing the inactive budget, eliminating
+// the per-pointer-move map allocations of a full deduplicating traversal.
+func (s *OverlayStore) addHistory(snap []*Overlay) {
+	if s.historyRefs == nil {
+		s.historyRefs = make(map[*Overlay]int)
 	}
-	for len(s.undoStack) > 1 && s.retainedHistoryBytes() > MaxUndoBytes {
+	s.historySlots += len(snap) * 8
+	for _, o := range snap {
+		if s.historyRefs[o] == 0 {
+			s.historyUnique += overlayApproxBytes(o)
+		}
+		s.historyRefs[o]++
+	}
+}
+func (s *OverlayStore) removeHistory(snap []*Overlay) {
+	s.historySlots -= len(snap) * 8
+	for _, o := range snap {
+		n := s.historyRefs[o] - 1
+		if n <= 0 {
+			delete(s.historyRefs, o)
+			s.historyUnique -= overlayApproxBytes(o)
+		} else {
+			s.historyRefs[o] = n
+		}
+	}
+}
+func (s *OverlayStore) inactiveBytes() int {
+	n := s.historyUnique + s.historySlots
+	for _, o := range s.items {
+		if s.historyRefs[o] > 0 {
+			n -= overlayApproxBytes(o)
+		}
+	}
+	return n
+}
+func (s *OverlayStore) rebuildHistoryAccounting() {
+	clear(s.historyRefs)
+	s.historyUnique, s.historySlots = 0, 0
+	for _, v := range s.undoStack {
+		s.addHistory(v)
+	}
+	for _, v := range s.redoStack {
+		s.addHistory(v)
+	}
+}
+func (s *OverlayStore) trimHistory() {
+	for len(s.undoStack) > MaxUndoDepth {
+		s.removeHistory(s.undoStack[0])
+		s.undoStack[0] = nil
 		s.undoStack = s.undoStack[1:]
 	}
+	for s.inactiveBytes() > MaxUndoBytes {
+		switch {
+		case len(s.undoStack) != 0:
+			s.removeHistory(s.undoStack[0])
+			s.undoStack[0] = nil
+			s.undoStack = s.undoStack[1:]
+		case len(s.redoStack) != 0:
+			s.removeHistory(s.redoStack[0])
+			s.redoStack[0] = nil
+			s.redoStack = s.redoStack[1:]
+		default:
+			return
+		}
+	}
+}
+
+func (s *OverlayStore) pushSnapshot(prev []*Overlay) {
+	s.changed()
+	s.undoStack = append(s.undoStack, prev)
+	s.addHistory(prev)
+	for _, v := range s.redoStack {
+		s.removeHistory(v)
+	}
+	clear(s.redoStack)
+	s.redoStack = s.redoStack[:0]
+	s.trimHistory()
 }
 
 // ValidateOverlay checks kind, points count, anchor ranges, props syntax/size, and pane/axis existence.
@@ -503,6 +604,8 @@ func (s *OverlayStore) PreviewReplace(ov Overlay) {
 	next := slices.Clone(s.items)
 	next[idx] = &cp
 	s.items = next
+	s.rev++
+	s.trimHistory()
 }
 
 // Remove deletes overlay id and pushes the prior snapshot onto the undo stack.
@@ -536,6 +639,9 @@ func (s *OverlayStore) Reset() {
 	s.items = nil
 	s.undoStack = nil
 	s.redoStack = nil
+	clear(s.historyRefs)
+	s.historyUnique, s.historySlots = 0, 0
+	s.changed()
 }
 
 // Undo swaps to the previous immutable snapshot in O(1).
@@ -544,9 +650,14 @@ func (s *OverlayStore) Undo() bool {
 		return false
 	}
 	prev := s.undoStack[len(s.undoStack)-1]
+	s.removeHistory(prev)
+	s.undoStack[len(s.undoStack)-1] = nil
 	s.undoStack = s.undoStack[:len(s.undoStack)-1]
 	s.redoStack = append(s.redoStack, s.items)
+	s.addHistory(s.items)
 	s.items = prev
+	s.changed()
+	s.trimHistory()
 	return true
 }
 
@@ -556,9 +667,14 @@ func (s *OverlayStore) Redo() bool {
 		return false
 	}
 	next := s.redoStack[len(s.redoStack)-1]
+	s.removeHistory(next)
+	s.redoStack[len(s.redoStack)-1] = nil
 	s.redoStack = s.redoStack[:len(s.redoStack)-1]
 	s.undoStack = append(s.undoStack, s.items)
+	s.addHistory(s.items)
 	s.items = next
+	s.changed()
+	s.trimHistory()
 	return true
 }
 
@@ -597,6 +713,11 @@ func (s *OverlayStore) prune(drop func(*Overlay) bool) bool {
 	nextRedo, redoChanged := pruneSnapshotStack(s.redoStack, drop, s.items)
 	s.undoStack = nextUndo
 	s.redoStack = nextRedo
+	s.rebuildHistoryAccounting()
+	if liveChanged {
+		s.changed()
+	}
+	s.trimHistory()
 	return liveChanged || undoChanged || redoChanged
 }
 

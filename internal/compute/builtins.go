@@ -157,6 +157,7 @@ type maKernel struct {
 
 func (k *maKernel) ComputeRange(_ Context, _ *data.Store, inputs []SeriesView, out *OutputStore, from, to int, _ bool) {
 	in := inputs[0]
+	cursor := in.cursor()
 	n := in.Len()
 	if from < 0 {
 		from = 0
@@ -174,7 +175,7 @@ func (k *maKernel) ComputeRange(_ Context, _ *data.Store, inputs []SeriesView, o
 	scanStart := max(0, from-k.maxP+1)
 	nan := math.NaN()
 	for i := scanStart; i < to; i++ {
-		x := in.At(i)
+		x := cursor.at(i)
 		if i < from {
 			for pIdx := range rings {
 				_, _ = rings[pIdx].push(x)
@@ -294,6 +295,7 @@ func (k *emaKernel) step(st *emaCheckpoint, price float64, out *OutputStore, row
 
 func (k *emaKernel) ComputeRange(_ Context, _ *data.Store, inputs []SeriesView, out *OutputStore, from, to int, _ bool) {
 	in := inputs[0]
+	cursor := in.cursor()
 	n := in.Len()
 	if n == 0 || from >= to {
 		return
@@ -304,7 +306,7 @@ func (k *emaKernel) ComputeRange(_ Context, _ *data.Store, inputs []SeriesView, 
 		if i == n-1 {
 			k.prev.copyFrom(&k.cur)
 		}
-		k.step(&k.cur, in.At(i), out, i)
+		k.step(&k.cur, cursor.at(i), out, i)
 	}
 }
 
@@ -414,6 +416,7 @@ type bollKernel struct {
 
 func (k *bollKernel) ComputeRange(_ Context, _ *data.Store, inputs []SeriesView, out *OutputStore, from, to int, _ bool) {
 	in := inputs[0]
+	cursor := in.cursor()
 	n := in.Len()
 	if from < 0 {
 		from = 0
@@ -428,7 +431,7 @@ func (k *bollKernel) ComputeRange(_ Context, _ *data.Store, inputs []SeriesView,
 	scanStart := max(0, from-k.period+1)
 	nan := math.NaN()
 	for i := scanStart; i < to; i++ {
-		avg, std, ok := rw.push(in.At(i))
+		avg, std, ok := rw.push(cursor.at(i))
 		if i < from {
 			continue
 		}
@@ -499,6 +502,7 @@ type rsiKernel struct {
 
 func (k *rsiKernel) ComputeRange(_ Context, _ *data.Store, inputs []SeriesView, out *OutputStore, from, to int, _ bool) {
 	in := inputs[0]
+	cursor := in.cursor()
 	n := in.Len()
 	if from < 0 {
 		from = 0
@@ -522,7 +526,7 @@ func (k *rsiKernel) ComputeRange(_ Context, _ *data.Store, inputs []SeriesView, 
 	prev := nan
 	zeroRun := 0
 	for i := scanStart; i < to; i++ {
-		cur := in.At(i)
+		cur := cursor.at(i)
 		if !data.Finite(cur) {
 			prev = nan
 			zeroRun = 0
@@ -684,6 +688,7 @@ func (k *wilderRSIKernel) step(st *wilderRSICheckpoint, price float64, out *Outp
 
 func (k *wilderRSIKernel) ComputeRange(_ Context, _ *data.Store, inputs []SeriesView, out *OutputStore, from, to int, _ bool) {
 	in := inputs[0]
+	cursor := in.cursor()
 	n := in.Len()
 	if n == 0 || from >= to {
 		return
@@ -697,7 +702,7 @@ func (k *wilderRSIKernel) ComputeRange(_ Context, _ *data.Store, inputs []Series
 		if i == n-1 {
 			k.prev.copyFrom(&k.cur)
 		}
-		k.step(&k.cur, in.At(i), out, i)
+		k.step(&k.cur, cursor.at(i), out, i)
 	}
 }
 
@@ -779,17 +784,22 @@ func (k *kdjKernel) ComputeRange(_ Context, src *data.Store, _ []SeriesView, out
 	k.cur = kdjCheckpoint{}
 	maxQ := newMonotonicDeque(true, min(n, k.period))
 	minQ := newMonotonicDeque(false, min(n, k.period))
-	for i := range n {
-		winStart := i - k.period + 1
-		hi := maxQ.push(i, src.High(i), winStart)
-		lo := minQ.push(i, src.Low(i), winStart)
-		if i == n-1 {
-			k.prev = k.cur
+	for base := 0; base < n; {
+		block := src.ReadBlock(base)
+		for j, closePrice := range block.Close {
+			i := base + j
+			winStart := i - k.period + 1
+			hi := maxQ.push(i, block.High[j], winStart)
+			lo := minQ.push(i, block.Low[j], winStart)
+			if i == n-1 {
+				k.prev = k.cur
+			}
+			if i+1 < k.period {
+				continue
+			}
+			k.step(&k.cur, closePrice, hi, lo, out, i)
 		}
-		if i+1 < k.period {
-			continue
-		}
-		k.step(&k.cur, src.Close(i), hi, lo, out, i)
+		base += len(block.Close)
 	}
 }
 

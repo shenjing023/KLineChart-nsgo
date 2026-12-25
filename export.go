@@ -1,9 +1,7 @@
 package klinechart
 
 import (
-	"bytes"
 	"image"
-	"image/png"
 	"io"
 	"math"
 
@@ -124,11 +122,13 @@ func (c *Chart) ExportPNG(dst io.Writer, opts ExportOptions) error {
 	if dst == nil {
 		return ErrExport
 	}
-	img, err := c.ExportImage(opts)
+	w, h, ratio, err := c.resolveExportParams(opts)
 	if err != nil {
 		return err
 	}
-	return png.Encode(dst, img)
+	fonts := raster.NewFontEngine(opts.FontData)
+	tape := c.recordExportTape(w, h, ratio, fonts, opts)
+	return raster.WithRasterized(tape, w, h, ratio, fonts, func(img *image.RGBA) error { return raster.EncodePNG(dst, img) })
 }
 
 // PreparePNG records an immutable gfx.Tape and finishes all text measurements on the
@@ -139,13 +139,12 @@ func (c *Chart) PreparePNG(opts ExportOptions) (func(io.Writer) error, error) {
 	if err != nil {
 		return nil, err
 	}
-	fonts := raster.NewFontEngine(bytes.Clone(opts.FontData))
+	fonts := raster.NewFontEngine(opts.FontData)
 	tape := c.recordExportTape(w, h, ratio, fonts, opts)
 	return func(dst io.Writer) error {
 		if dst == nil {
 			return ErrExport
 		}
-		img := raster.Rasterize(tape, w, h, ratio, fonts)
-		return png.Encode(dst, img)
+		return raster.WithRasterized(tape, w, h, ratio, fonts, func(img *image.RGBA) error { return raster.EncodePNG(dst, img) })
 	}, nil
 }

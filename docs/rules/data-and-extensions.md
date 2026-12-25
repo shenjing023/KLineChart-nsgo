@@ -26,7 +26,7 @@
 2. **预热与无值**：数据不足期数时输出 `math.NaN()`，禁止补 `0`；折线绘制遇 `NaN` 断开不跨空值连线；柱状图基线为 `0`。
 3. **无状态 vs 递推状态**：
    - 仅依赖有限窗口（如 MA、BOLL、CCI、WR）声明 `IncrementalPrepend: true`，前插仅重算受影响前缀。
-   - 依赖递推初值（如 EMA、MACD、RSI-WILDER、KDJ、SAR、OBV、ATR、DMI、VWAP）声明 `IncrementalPrepend: false`，前插自动全量重算保证一致性；内部递推核共用 `statefulKernel[S]` 泛型模板并维护 `prevState`/`lastState` 双快照支撑同柱末根无损覆盖。
+   - 依赖递推初值（如 EMA、MACD、RSI-WILDER、KDJ、SAR、OBV、ATR、DMI、VWAP）声明 `IncrementalPrepend: false`，前插自动全量重算保证一致性；VWAP 可在确认完整日界与尾部 checkpoint 后只重算受影响前缀；其余内部递推核共用 `statefulKernel[S]` 泛型模板并维护 `prevState`/`lastState` 双快照支撑同柱末根无损覆盖。
 4. **单一工厂与兼容性**：内置与独立 DAG 共用单一 `New*` 工厂体系（`NewMA`..`NewDMI` + `NewVWAP()`），通过 `ComputeNodeSpec.WithID`/`WithInput`/`Output` 及 `NodeOutput` 组合上游输入；固定 OHLCV 输入指标拒绝 `WithInput`（返回 `ErrIndicator`）。保留已有内置指标 ID（`EMA`/`MACD`/`BOLL`/`RSI`/`RSI-WILDER`/`KDJ`/`VOL-MA`/`SAR`/`OBV`/`CCI`/`WR`/`ATR`/`DMI`）与默认参数口径不变（`RSI` 保留滚动窗口口径，Wilder 平滑独立为 `RSI-WILDER`）。
 
 ## 4. 画线、磁铁、测距与标记规范

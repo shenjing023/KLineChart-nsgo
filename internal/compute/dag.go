@@ -3,7 +3,9 @@ package compute
 import (
 	"errors"
 	"math"
+	"runtime"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/shenjing023/KLineChart-nsgo/internal/data"
@@ -122,6 +124,50 @@ func (v SeriesView) At(i int) float64 {
 	}
 }
 
+// seriesCursor reads contiguous columns for sequential builtin loops.
+// It is local to one kernel/worker; host SeriesView.At stays unchanged.
+type seriesCursor struct {
+	view            SeriesView
+	from, to        int
+	vals, high, low []float64
+}
+
+func (v SeriesView) cursor() seriesCursor { return seriesCursor{view: v} }
+func (c *seriesCursor) at(i int) float64 {
+	if i < c.from || i >= c.to {
+		c.from = i
+		v := c.view
+		if v.kind == InputNodeOutput {
+			ch, off := v.out.locate(i)
+			c.vals = ch.cols[v.plot].vals[off:ch.end]
+			c.high, c.low = nil, nil
+		} else {
+			b := v.store.ReadBlock(i)
+			c.high, c.low = nil, nil
+			switch v.kind {
+			case InputOpen:
+				c.vals = b.Open
+			case InputHigh:
+				c.vals = b.High
+			case InputLow:
+				c.vals = b.Low
+			case InputVolume:
+				c.vals = b.Volume
+			case InputTypicalPrice:
+				c.vals, c.high, c.low = b.Close, b.High, b.Low
+			default:
+				c.vals = b.Close
+			}
+		}
+		c.to = i + len(c.vals)
+	}
+	j := i - c.from
+	if c.high != nil {
+		return (c.high[j] + c.low[j] + c.vals[j]) / 3
+	}
+	return c.vals[j]
+}
+
 // Context carries runtime environment passed to kernels.
 type Context struct {
 	Timezone *time.Location
@@ -162,6 +208,7 @@ type Engine struct {
 	store *data.Store
 	nodes map[NodeID]*dagNode
 	order []NodeID // topological order (parents before children)
+	waves [][]NodeID
 }
 
 // NewEngine creates an empty compute DAG engine with timezone tz (defaults to UTC).
@@ -277,6 +324,81 @@ func topoSort(nodes map[NodeID]*dagNode) ([]NodeID, error) {
 	return order, nil
 }
 
+// regroup the existing stable topological order by dependency level.
+func (e *Engine) buildWaves() {
+	levels := make(map[NodeID]int, len(e.order))
+	e.waves = nil
+	for _, id := range e.order {
+		d := 0
+		for _, in := range e.nodes[id].spec.Inputs {
+			if in.Kind == InputNodeOutput {
+				d = max(d, levels[in.Node]+1)
+			}
+		}
+		levels[id] = d
+		for len(e.waves) <= d {
+			e.waves = append(e.waves, nil)
+		}
+		e.waves[d] = append(e.waves[d], id)
+	}
+}
+
+// Unexported kernel types are the allowlist. A host-supplied kernel is never
+// dispatched to a background worker and forms a serial barrier.
+func builtinKernel(k Kernel) bool {
+	switch k.(type) {
+	case *maKernel, *bollKernel, *rsiKernel, *emaKernel, *wilderRSIKernel, *kdjKernel, *cciKernel, *wrKernel,
+		*statefulKernel[macdCheckpoint], *statefulKernel[sarCheckpoint], *statefulKernel[obvCheckpoint], *statefulKernel[atrCheckpoint], *statefulKernel[dmiCheckpoint], *vwapKernel:
+		return true
+	default:
+		return false
+	}
+}
+func fullyWritingKernel(k Kernel) bool {
+	switch k.(type) {
+	case *maKernel, *bollKernel, *rsiKernel, *cciKernel, *vwapKernel:
+		return true
+	default:
+		return false
+	}
+}
+
+// Runs each contiguous trusted wave segment and waits before any subsequent
+// node/custom callback. Workers write only their own output/kernel state.
+func (e *Engine) runWaves(n int, run func(NodeID)) {
+	if n < 16384 || runtime.GOMAXPROCS(0) < 2 {
+		for _, id := range e.order {
+			run(id)
+		}
+		return
+	}
+	for _, wave := range e.waves {
+		for i := 0; i < len(wave); {
+			if !builtinKernel(e.nodes[wave[i]].kernel) {
+				run(wave[i])
+				i++
+				continue
+			}
+			j := i + 1
+			limit := min(len(wave), i+runtime.GOMAXPROCS(0))
+			for j < limit && builtinKernel(e.nodes[wave[j]].kernel) {
+				j++
+			}
+			if j-i == 1 {
+				run(wave[i])
+			} else {
+				var wg sync.WaitGroup
+				for _, id := range wave[i:j] {
+					wg.Add(1)
+					go func(id NodeID) { defer wg.Done(); run(id) }(id)
+				}
+				wg.Wait()
+			}
+			i = j
+		}
+	}
+}
+
 // AddNode validates and inserts a new node into the DAG with directRefs = 1 (active).
 func (e *Engine) AddNode(spec NodeSpec) error {
 	if _, exists := e.nodes[spec.ID]; exists {
@@ -304,6 +426,7 @@ func (e *Engine) AddNode(spec NodeSpec) error {
 		return err
 	}
 	e.order = order
+	e.buildWaves()
 	e.recomputeActiveRefs()
 	e.materializeWokenNodes()
 	return nil
@@ -349,6 +472,7 @@ func (e *Engine) UpdateNode(spec NodeSpec) error {
 		return err
 	}
 	e.order = order
+	e.buildWaves()
 	e.recomputeActiveRefs()
 	e.materializeWokenNodes()
 	e.recomputeSubgraph(specCopy.ID)
@@ -373,6 +497,7 @@ func (e *Engine) RemoveNode(id NodeID) error {
 	delete(e.nodes, id)
 	order, _ := topoSort(e.nodes)
 	e.order = order
+	e.buildWaves()
 	e.recomputeActiveRefs()
 	return nil
 }
@@ -507,7 +632,7 @@ func (e *Engine) computeFullNode(n *dagNode) {
 		return
 	}
 	count := e.store.Len()
-	n.out.Reset(count)
+	n.out.reset(count, !fullyWritingKernel(n.kernel))
 	inputs := e.resolveInputs(n)
 	n.kernel.ComputeRange(e.ctx(), e.store, inputs, n.out, 0, count, true)
 	n.out.RebuildAllAgg()
@@ -550,15 +675,19 @@ func (e *Engine) recomputeSubgraph(root NodeID) {
 // Reset binds src and recomputes all active nodes in topological order.
 func (e *Engine) Reset(src *data.Store) {
 	e.store = src
-	for _, id := range e.order {
+	count := 0
+	if src != nil {
+		count = src.Len()
+	}
+	e.runWaves(count, func(id NodeID) {
 		n := e.nodes[id]
 		if n.activeRefs == 0 {
 			n.out.Clear()
 			n.ready = false
-			continue
+			return
 		}
 		e.computeFullNode(n)
-	}
+	})
 }
 
 // Prepend propagates an added-bar history prepend through the DAG in topological
@@ -578,15 +707,26 @@ func (e *Engine) Prepend(src *data.Store, added int) {
 		return
 	}
 
-	dirtyEnd := make(map[NodeID]int, len(e.order))
-	fullReset := make(map[NodeID]bool, len(e.order))
-
-	for _, id := range e.order {
+	idxs := make(map[NodeID]int, len(e.order))
+	for i, id := range e.order {
+		idxs[id] = i
+	}
+	dirtyEnd := make([]int, len(e.order))
+	fullReset := make([]bool, len(e.order))
+	e.runWaves(total, func(id NodeID) {
 		n := e.nodes[id]
+		ix := idxs[id]
 		if n.activeRefs == 0 {
 			n.out.Clear()
 			n.ready = false
-			continue
+			return
+		}
+		if k, ok := n.kernel.(*vwapKernel); ok && n.ready && n.out.Len()+added == total {
+			n.out.PrependGrow(added)
+			end := k.prepend(e.ctx(), src, n.out, added)
+			n.out.RebuildAggRange(0, end)
+			dirtyEnd[ix] = end
+			return
 		}
 		needFull := !n.ready || n.spec.Stateful || !n.spec.IncrementalPrepend || n.out.Len()+added != total
 		maxParentDirty := added
@@ -594,28 +734,26 @@ func (e *Engine) Prepend(src *data.Store, added int) {
 			if in.Kind != InputNodeOutput {
 				continue
 			}
-			if fullReset[in.Node] {
+			pi := idxs[in.Node]
+			if fullReset[pi] {
 				needFull = true
 				break
 			}
-			if d := dirtyEnd[in.Node]; d > maxParentDirty {
-				maxParentDirty = d
-			}
+			maxParentDirty = max(maxParentDirty, dirtyEnd[pi])
 		}
 		if needFull {
 			e.computeFullNode(n)
-			fullReset[id] = true
-			dirtyEnd[id] = total
-			continue
+			fullReset[ix] = true
+			dirtyEnd[ix] = total
+			return
 		}
-
 		end := min(total, maxParentDirty+n.spec.Lookback-1)
 		n.out.PrependGrow(added)
 		inputs := e.resolveInputs(n)
 		n.kernel.ComputeRange(e.ctx(), src, inputs, n.out, 0, end, false)
 		n.out.RebuildAggRange(0, end)
-		dirtyEnd[id] = end
-	}
+		dirtyEnd[ix] = end
+	})
 }
 
 // UpdateTail updates all active nodes for the latest bar (replacement or append).
@@ -635,6 +773,7 @@ func (e *Engine) UpdateTail(src *data.Store, appended bool) {
 			e.computeFullNode(n)
 			continue
 		}
+		var old [8]float64
 		if appended {
 			if n.out.Len() != total-1 {
 				e.computeFullNode(n)
@@ -646,11 +785,18 @@ func (e *Engine) UpdateTail(src *data.Store, appended bool) {
 				e.computeFullNode(n)
 				continue
 			}
+			for p := 0; p < n.out.Plots(); p++ {
+				old[p] = n.out.Value(total-1, p)
+			}
 			n.out.ClearRow(total - 1)
 		}
 		inputs := e.resolveInputs(n)
 		n.kernel.UpdateTail(e.ctx(), src, inputs, n.out, appended)
-		n.out.RebuildAggAt(total - 1)
+		if appended {
+			n.out.RebuildAggAt(total - 1)
+		} else {
+			n.out.replaceTailAgg(total-1, old[:n.out.Plots()])
+		}
 	}
 }
 

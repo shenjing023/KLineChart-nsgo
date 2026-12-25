@@ -1,9 +1,12 @@
 package raster
 
 import (
+	"encoding/binary"
 	"errors"
 	"image"
+	"image/draw"
 	"math"
+	"sync"
 
 	"github.com/shenjing023/KLineChart-nsgo/internal/gfx"
 	"golang.org/x/image/font"
@@ -83,47 +86,147 @@ func unpackColor(c gfx.Color) rgba8 {
 }
 
 type session struct {
-	dst      *image.RGBA
-	scale    float64
-	fonts    *FontEngine
-	faces    *faceSet
-	cur      state
-	stack    []state
-	ras      vector.Rasterizer
-	mask     image.Alpha
-	textMask image.Alpha
-	polyBuf  []gfx.Point
-	dashBuf  []float64
-	rowBuf   []byte
+	dst          *image.RGBA
+	scale        float64
+	fonts        *FontEngine
+	faces        *faceSet
+	cur          state
+	stack        []state
+	ras          vector.Rasterizer
+	mask         image.Alpha
+	textMask     image.Alpha
+	polyBuf      []gfx.Point
+	dashBuf      []float64
+	rowBuf       []byte
+	strokeMask   image.Alpha
+	strokeActive bool
 }
 
 // Rasterize replays an immutable gfx.Tape into a freshly allocated RGBA image
 // while pooling rasterizer and alpha scratch buffers across all commands in the session.
 func Rasterize(tape *gfx.Tape, width, height int, pixelRatio float64, fonts *FontEngine) *image.RGBA {
-	if pixelRatio <= 0 || math.IsNaN(pixelRatio) || math.IsInf(pixelRatio, 0) {
-		pixelRatio = 1
+	pw, ph, ratio := physicalSize(width, height, pixelRatio)
+	dst := image.NewRGBA(image.Rect(0, 0, pw, ph))
+	replayFrame(dst, tape, width, height, ratio, fonts)
+	return dst
+}
+
+func physicalSize(width, height int, ratio float64) (int, int, float64) {
+	if ratio <= 0 || math.IsNaN(ratio) || math.IsInf(ratio, 0) {
+		ratio = 1
 	}
-	physW := max(1, int(math.Round(float64(width)*pixelRatio)))
-	physH := max(1, int(math.Round(float64(height)*pixelRatio)))
-	dst := image.NewRGBA(image.Rect(0, 0, physW, physH))
+	return max(1, int(math.Round(float64(width)*ratio))), max(1, int(math.Round(float64(height)*ratio))), ratio
+}
+
+// A bounded private image pool is used only while synchronously encoding PNG.
+// Independent image exports and immutable Prepared tapes never borrow it.
+var imagePool sync.Pool
+var imageLeaseSlots = make(chan struct{}, 2)
+
+// WithRasterized renders into a bounded leased image for the synchronous consumer.
+func WithRasterized(tape *gfx.Tape, width, height int, ratio float64, fonts *FontEngine, consume func(*image.RGBA) error) error {
+	pw, ph, ratio := physicalSize(width, height, ratio)
+	var dst *image.RGBA
+	leased := false
+	if pw*ph <= 4_000_000 {
+		select {
+		case imageLeaseSlots <- struct{}{}:
+			leased = true
+			if v := imagePool.Get(); v != nil {
+				dst = v.(*image.RGBA)
+			}
+		default:
+		}
+	}
+	if dst == nil || cap(dst.Pix) < pw*ph*4 {
+		dst = image.NewRGBA(image.Rect(0, 0, pw, ph))
+	} else {
+		dst.Rect = image.Rect(0, 0, pw, ph)
+		dst.Stride = pw * 4
+		dst.Pix = dst.Pix[:pw*ph*4]
+		if _, opaque := fullBackground(tape, width, height); !opaque {
+			clear(dst.Pix)
+		}
+	}
+	defer func() {
+		if leased {
+			if cap(dst.Pix) <= 4_000_000*4 {
+				imagePool.Put(dst)
+			}
+			<-imageLeaseSlots
+		}
+	}()
+	replayFrame(dst, tape, width, height, ratio, fonts)
+	return consume(dst)
+}
+
+// A full-canvas first rectangle is replayed over every rounded physical
+// pixel. Only an opaque one can replace clearing a reused destination.
+func fullBackground(tape *gfx.Tape, w, h int) (gfx.Color, bool) {
+	if tape == nil || len(tape.Ops) == 0 {
+		return 0, false
+	}
+	op := tape.Ops[0]
+	if op.Kind == gfx.OpFillRects && op.DataLen == 1 && tape.Rects[op.DataStart] == (gfx.Rect{W: float64(w), H: float64(h)}) {
+		return op.Color, op.Color.Alpha() == 255
+	}
+	return 0, false
+}
+
+var sessionPool sync.Pool
+var sessionLeaseSlots = make(chan struct{}, 2)
+
+func replayFrame(dst *image.RGBA, tape *gfx.Tape, width, height int, ratio float64, fonts *FontEngine) {
 	if tape == nil {
-		return dst
+		return
 	}
 	if fonts == nil {
 		fonts = NewFontEngine(nil)
 	}
 	fs := fonts.acquireFaceSet()
 	defer fonts.releaseFaceSet(fs)
-	s := session{
-		dst:   dst,
-		scale: pixelRatio,
-		fonts: fonts,
-		faces: fs,
-		cur:   state{clip: dst.Bounds()},
-		stack: make([]state, 0, 16),
+	var s *session
+	leased := false
+	if dst.Rect.Dx()*dst.Rect.Dy() <= 4_000_000 {
+		select {
+		case sessionLeaseSlots <- struct{}{}:
+			leased = true
+			if v := sessionPool.Get(); v != nil {
+				s = v.(*session)
+			}
+		default:
+		}
 	}
-	tape.Replay(&s)
-	return dst
+	if s == nil {
+		s = &session{stack: make([]state, 0, 16)}
+	}
+	s.dst, s.fonts, s.faces, s.scale = dst, fonts, fs, ratio
+	s.cur = state{clip: dst.Bounds()}
+	s.stack = s.stack[:0]
+	s.strokeActive = false
+	defer func() {
+		// Never retain an image, font engine or face set with a session.
+		s.dst, s.fonts, s.faces = nil, nil, nil
+		if leased {
+			// Both vector buffers are bounded by the largest matching mask
+			// allocated in the session. Do not retain a giant export scratch.
+			if cap(s.mask.Pix) <= 512*512 && cap(s.strokeMask.Pix) <= 1_000_000 && cap(s.textMask.Pix) <= 64_000 && cap(s.polyBuf) <= 4096 && cap(s.rowBuf) <= 64_000 && cap(s.dashBuf) <= 128 && cap(s.stack) <= 128 {
+				sessionPool.Put(s)
+			}
+			<-sessionLeaseSlots
+		}
+	}()
+	if len(tape.Ops) > 0 {
+		op := tape.Ops[0]
+		if op.Kind == gfx.OpFillRects && op.DataLen == 1 && tape.Rects[op.DataStart] == (gfx.Rect{W: float64(width), H: float64(height)}) {
+			s.fillRectPhysical(0, 0, float64(dst.Rect.Dx()), float64(dst.Rect.Dy()), unpackColor(op.Color))
+			local := *tape
+			local.Ops = tape.Ops[1:]
+			local.Replay(s)
+			return
+		}
+	}
+	tape.Replay(s)
 }
 
 func (s *session) Save() {
@@ -193,6 +296,10 @@ func (s *session) StrokePolyline(c gfx.Color, width float64, dash []float64, joi
 		return
 	}
 	halfW := max(0.5, width*s.scale*0.5)
+	if col.a < 255 {
+		s.beginStroke(pts, halfW, false)
+		defer s.endStroke(col)
+	}
 	if len(dash) >= 2 {
 		s.strokeDashedPath(pts, halfW, dash, join, false, col)
 		return
@@ -293,6 +400,10 @@ func (s *session) strokePhysicalLoop(pts []gfx.Point, halfW float64, join gfx.Li
 	n := len(pts)
 	if n < 2 {
 		return
+	}
+	if col.a < 255 {
+		s.beginStroke(pts, halfW, true)
+		defer s.endStroke(col)
 	}
 	var firstA, firstB, prevA, prevB gfx.Point
 	hasPrev := false
@@ -406,16 +517,77 @@ func (s *session) DrawText(txt string, pos gfx.Point, spec gfx.FontSpec, c gfx.C
 }
 
 func acquireAlpha(dst *image.Alpha, w, h int) *image.Alpha {
+	return resizeAlpha(dst, w, h, true)
+}
+func resizeAlpha(dst *image.Alpha, w, h int, clearPixels bool) *image.Alpha {
 	need := w * h
 	if cap(dst.Pix) < need {
 		dst.Pix = make([]uint8, need)
 	} else {
 		dst.Pix = dst.Pix[:need]
-		clear(dst.Pix)
+		if clearPixels {
+			clear(dst.Pix)
+		}
 	}
 	dst.Stride = w
 	dst.Rect = image.Rect(0, 0, w, h)
 	return dst
+}
+
+// beginStroke bounds temporary alpha coverage to the polyline's physical
+// footprint. Segments and joins contribute to one mask; source color is
+// composited once, instead of darkening translucent inner corners.
+func (s *session) beginStroke(pts []gfx.Point, halfW float64, physical bool) {
+	minX, minY, maxX, maxY := math.Inf(1), math.Inf(1), math.Inf(-1), math.Inf(-1)
+	for _, p := range pts {
+		if !physical {
+			p.X = s.cur.tx + p.X*s.scale
+			p.Y = s.cur.ty + p.Y*s.scale
+		}
+		if !finitePt(p) {
+			continue
+		}
+		minX = min(minX, p.X)
+		minY = min(minY, p.Y)
+		maxX = max(maxX, p.X)
+		maxY = max(maxY, p.Y)
+	}
+	pad := miterLimit*halfW + 2
+	clip := s.cur.clip
+	x0 := int(max(float64(clip.Min.X), min(float64(clip.Max.X), math.Floor(minX-pad))))
+	y0 := int(max(float64(clip.Min.Y), min(float64(clip.Max.Y), math.Floor(minY-pad))))
+	x1 := int(max(float64(clip.Min.X), min(float64(clip.Max.X), math.Ceil(maxX+pad))))
+	y1 := int(max(float64(clip.Min.Y), min(float64(clip.Max.Y), math.Ceil(maxY+pad))))
+	bounds := image.Rect(x0, y0, x1, y1)
+	if minX > maxX || minY > maxY {
+		bounds = image.Rectangle{}
+	}
+	acquireAlpha(&s.strokeMask, bounds.Dx(), bounds.Dy())
+	s.strokeMask.Rect = bounds
+	s.strokeActive = true
+}
+func (s *session) cover(x, y int, cov uint8) {
+	pt := image.Pt(x, y)
+	if !pt.In(s.strokeMask.Rect) {
+		return
+	}
+	i := s.strokeMask.PixOffset(x, y)
+	if cov > s.strokeMask.Pix[i] {
+		s.strokeMask.Pix[i] = cov
+	}
+}
+func (s *session) endStroke(col rgba8) {
+	s.strokeActive = false
+	r := s.strokeMask.Rect
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		row := s.strokeMask.Pix[s.strokeMask.PixOffset(r.Min.X, y):]
+		dst := s.dst.Pix[s.dst.PixOffset(r.Min.X, y):]
+		for x := 0; x < r.Dx(); x++ {
+			if cov := row[x]; cov > 0 {
+				blendPixelSlice(dst[x*4:], col, cov)
+			}
+		}
+	}
 }
 
 func (s *session) fillRectPhysical(x0, y0, x1, y1 float64, col rgba8) {
@@ -440,15 +612,36 @@ func (s *session) fillRectPhysical(x0, y0, x1, y1 float64, col rgba8) {
 	fy0 := max(iy0, int(math.Ceil(y0)))
 	fy1 := min(iy1, int(math.Floor(y1)))
 
+	if s.strokeActive {
+		for y := iy0; y < iy1; y++ {
+			cy := min(float64(y+1), y1) - max(float64(y), y0)
+			for x := ix0; x < ix1; x++ {
+				cx := min(float64(x+1), x1) - max(float64(x), x0)
+				if cx > 0 && cy > 0 {
+					s.cover(x, y, uint8(math.Round(cx*cy*255)))
+				}
+			}
+		}
+		return
+	}
+
 	dst := s.dst
 	if fx0 < fx1 && fy0 < fy1 {
 		if col.a == 255 {
 			s.fillOpaqueRowBlock(fx0, fy0, fx1, fy1, col)
 		} else {
+			a := uint32(col.a)
+			inv := 255 - a
+			r, g, b := uint32(col.r)*a+127, uint32(col.g)*a+127, uint32(col.b)*a+127
 			for y := fy0; y < fy1; y++ {
-				row := dst.Pix[dst.PixOffset(fx0, y):]
-				for i := 0; i < (fx1-fx0)*4; i += 4 {
-					blendPixelSlice(row[i:], col, 255)
+				off := dst.PixOffset(fx0, y)
+				row := dst.Pix[off : off+(fx1-fx0)*4]
+				for len(row) >= 4 {
+					row[0] = uint8((r + uint32(row[0])*inv) / 255)
+					row[1] = uint8((g + uint32(row[1])*inv) / 255)
+					row[2] = uint8((b + uint32(row[2])*inv) / 255)
+					row[3] = uint8(a + (uint32(row[3])*inv+127)/255)
+					row = row[4:]
 				}
 			}
 		}
@@ -479,6 +672,22 @@ func (s *session) fillRectPhysical(x0, y0, x1, y1 float64, col rgba8) {
 
 func (s *session) fillOpaqueRowBlock(x0, y0, x1, y1 int, col rgba8) {
 	rowBytes := (x1 - x0) * 4
+	// The dominant wick/small-column cases are fixed-width stores, not
+	// a variable-length memmove per row.
+	if rowBytes <= 16 {
+		d := s.dst
+		off := d.PixOffset(x0, y0)
+		rgba := uint32(col.r) | uint32(col.g)<<8 | uint32(col.b)<<16 | 0xff000000
+		for y := y0; y < y1; y++ {
+			row := d.Pix[off : off+rowBytes]
+			for len(row) >= 4 {
+				binary.LittleEndian.PutUint32(row, rgba)
+				row = row[4:]
+			}
+			off += d.Stride
+		}
+		return
+	}
 	if cap(s.rowBuf) < rowBytes {
 		s.rowBuf = make([]byte, rowBytes)
 	}
@@ -503,15 +712,52 @@ func (s *session) fillRectPartialRow(y, ix0, ix1 int, x0, x1, y0, y1 float64, co
 	}
 	dst := s.dst
 	row := dst.Pix[dst.PixOffset(ix0, y):]
-	for x := ix0; x < ix1; x++ {
+	edge := func(x int) {
 		covX := min(float64(x+1), x1) - max(float64(x), x0)
-		if covX <= 0 {
-			continue
+		if covX > 0 {
+			cov := uint8(math.Round(covX * covY * 255))
+			if cov > 0 {
+				blendPixelSlice(row[(x-ix0)*4:], col, cov)
+			}
 		}
-		cov := uint8(math.Round(covX * covY * 255))
-		if cov > 0 {
-			blendPixelSlice(row[(x-ix0)*4:], col, cov)
+	}
+	x := ix0
+	// At most the left and right edge pixels need fractional X coverage.
+	if x < ix1 && float64(x) < x0 {
+		edge(x)
+		x++
+	}
+	right := min(ix1, int(math.Floor(x1)))
+	if x < right {
+		cov := uint8(math.Round(covY * 255))
+		blendUniformRow(row[(x-ix0)*4:(right-ix0)*4], col, cov)
+		x = right
+	}
+	for ; x < ix1; x++ {
+		edge(x)
+	}
+}
+func blendUniformRow(row []byte, col rgba8, cov uint8) {
+	a := (uint32(col.a)*uint32(cov) + 127) / 255
+	if a == 0 {
+		return
+	}
+	if a == 255 {
+		rgba := uint32(col.r) | uint32(col.g)<<8 | uint32(col.b)<<16 | 0xff000000
+		for len(row) >= 4 {
+			binary.LittleEndian.PutUint32(row, rgba)
+			row = row[4:]
 		}
+		return
+	}
+	inv := 255 - a
+	r, g, b := uint32(col.r)*a+127, uint32(col.g)*a+127, uint32(col.b)*a+127
+	for len(row) >= 4 {
+		row[0] = uint8((r + uint32(row[0])*inv) / 255)
+		row[1] = uint8((g + uint32(row[1])*inv) / 255)
+		row[2] = uint8((b + uint32(row[2])*inv) / 255)
+		row[3] = uint8(a + (uint32(row[3])*inv+127)/255)
+		row = row[4:]
 	}
 }
 
@@ -542,9 +788,26 @@ func (s *session) fillPolygonPhysical(pts []gfx.Point, col rgba8) {
 		s.ras.LineTo(float32(p.X-float64(bx0)), float32(p.Y-float64(by0)))
 	}
 	s.ras.ClosePath()
-	mask := acquireAlpha(&s.mask, rw, rh)
+	// x/image v0.49's small fixed-point mask Src is exactly equivalent
+	// to Over onto zero, and writes every pixel. Preserve the floating
+	// rasterizer's original Over path for larger masks.
+	overwrite := rw <= 512 && rh <= 512
+	mask := resizeAlpha(&s.mask, rw, rh, !overwrite)
+	if overwrite {
+		s.ras.DrawOp = draw.Src
+	}
 	s.ras.Draw(mask, mask.Bounds(), image.Opaque, image.Point{})
 
+	if s.strokeActive {
+		for y := 0; y < rh; y++ {
+			for x, cov := range mask.Pix[y*mask.Stride : y*mask.Stride+rw] {
+				if cov > 0 {
+					s.cover(bx0+x, by0+y, cov)
+				}
+			}
+		}
+		return
+	}
 	dst := s.dst
 	for y := 0; y < rh; y++ {
 		mRow := mask.Pix[y*mask.Stride:]

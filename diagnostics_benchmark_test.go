@@ -352,6 +352,20 @@ func BenchmarkDiagnosticOverlays512(b *testing.B) {
 			_ = ctrl.HitTest(ctx, gfx.Point{X: 600, Y: 220})
 		}
 	})
+	run("cold_burst_10", func(b *testing.B, ctx interact.FrameContext) {
+		doc := c.interact.Store().Snapshot("", "")
+		for b.Loop() {
+			b.StopTimer()
+			ctrl := interact.NewController(c.interact.Registry(), nil)
+			if err := ctrl.Store().Restore(doc, "", ctrl.Registry(), ctx.HasPaneAxis); err != nil {
+				b.Fatal(err)
+			}
+			b.StartTimer()
+			for i := range 10 {
+				_ = ctrl.HitTest(ctx, gfx.Point{X: 600 + float64(i), Y: 220})
+			}
+		}
+	})
 	run("blank_miss", func(b *testing.B, ctx interact.FrameContext) {
 		pt := gfx.Point{X: 600, Y: ctx.Layout.Panes[0].Top + 1}
 		if hit := c.interact.HitTest(ctx, pt); hit.Kind != interact.HitPlotArea {

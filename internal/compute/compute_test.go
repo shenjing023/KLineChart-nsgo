@@ -1123,3 +1123,84 @@ func TestComputeEmptyResetCancellationRewireAndValidation(t *testing.T) {
 		t.Fatalf("invalid InputKind err = %v, want ErrInvalidSpec", err)
 	}
 }
+
+func TestParallelBuiltinsResetPrependTailAndHostGaps(t *testing.T) {
+	old := runtime.GOMAXPROCS(1)
+	defer runtime.GOMAXPROCS(old)
+	tz, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bars := testBars(time.Date(2024, 3, 10, 5, 0, 0, 0, time.UTC).UnixMilli(), 100000, 60_000, 99)
+	page := testBars(bars[0].Timestamp-200*60_000, 200, 60_000, 98)
+	var store data.Store
+	if err := store.Replace(bars); err != nil {
+		t.Fatal(err)
+	}
+	serial, parallel := NewEngine(tz), NewEngine(tz)
+	registerAllBuiltins(t, serial)
+	registerAllBuiltins(t, parallel)
+	compare := func() {
+		for _, id := range serial.Nodes() {
+			a, b := serial.Output(id), parallel.Output(id)
+			if a.Len() != b.Len() {
+				t.Fatal("length mismatch")
+			}
+			for i := 0; i < a.Len(); i++ {
+				for p := 0; p < a.Plots(); p++ {
+					x, y := a.Value(i, p), b.Value(i, p)
+					if !(math.IsNaN(x) && math.IsNaN(y)) && math.Float64bits(x) != math.Float64bits(y) {
+						t.Fatalf("%s row=%d plot=%d serial=%v parallel=%v", id, i, p, x, y)
+					}
+				}
+			}
+		}
+	}
+	reset := func() {
+		runtime.GOMAXPROCS(1)
+		serial.Reset(&store)
+		runtime.GOMAXPROCS(4)
+		parallel.Reset(&store)
+		compare()
+	}
+	reset()
+	if err := store.Prepend(page); err != nil {
+		t.Fatal(err)
+	}
+	runtime.GOMAXPROCS(1)
+	serial.Prepend(&store, len(page))
+	runtime.GOMAXPROCS(4)
+	parallel.Prepend(&store, len(page))
+	compare()
+	fresh := NewEngine(tz)
+	registerAllBuiltins(t, fresh)
+	fresh.Reset(&store)
+	for i := 0; i < store.Len(); i++ {
+		assertNear(t, "vwap prepend", i, 0, serial.Output("VWAP").Value(i, 0), fresh.Output("VWAP").Value(i, 0), 1e-9)
+	}
+	last := store.Bar(store.Len() - 1)
+	last.Close = last.Low
+	app, _, err := store.Update(last)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serial.UpdateTail(&store, app)
+	parallel.UpdateTail(&store, app)
+	compare()
+	last.Timestamp += 60_000
+	app, _, err = store.Update(last)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serial.UpdateTail(&store, app)
+	parallel.UpdateTail(&store, app)
+	compare()
+	if err := store.Replace(bars[:31]); err != nil {
+		t.Fatal(err)
+	}
+	reset()
+	if err := store.Replace(bars); err != nil {
+		t.Fatal(err)
+	}
+	reset()
+}

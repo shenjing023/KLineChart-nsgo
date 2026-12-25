@@ -208,6 +208,7 @@ func (c *Chart) RemoveCompareSeries(id SeriesID) bool {
 		return false
 	}
 	c.scene.RemoveSeries(id)
+	c.pipeline.ForgetComparison(id)
 	delete(c.seriesStyles, id)
 	c.reconcile(gfx.DirtyData|gfx.DirtyScale, reconcileClearPanSlab)
 	return true

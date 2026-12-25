@@ -192,9 +192,11 @@ type dragSession struct {
 // Controller owns orthogonal interaction state (ToolMode x DraftStep x GestureKind),
 // overlay store, hit testing, measure ruler, box zoom, and Clock-based debouncers.
 type Controller struct {
-	reg   *Registry
-	store *OverlayStore
-	clock Clock
+	reg      *Registry
+	store    *OverlayStore
+	clock    Clock
+	hitCache overlayHitCache
+	segBatch []gfx.Segment
 
 	tool        ToolMode
 	drawingKind string

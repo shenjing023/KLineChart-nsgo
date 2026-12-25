@@ -99,11 +99,15 @@ func paintHandles(p gfx.Painter, pts []gfx.Point, col, bg gfx.Color) {
 
 func hitTestHandles(pts []gfx.Point, target gfx.Point) (int, bool) {
 	for i, pt := range pts {
-		if math.Hypot(pt.X-target.X, pt.Y-target.Y) <= handleHitRadius {
+		if withinRadius(pt.X-target.X, pt.Y-target.Y, handleHitRadius) {
 			return i, true
 		}
 	}
 	return -1, false
+}
+
+func withinRadius(dx, dy, radius float64) bool {
+	return dx*dx+dy*dy <= radius*radius
 }
 
 func pointSegDist(p, a, b gfx.Point) float64 {
@@ -219,7 +223,7 @@ func (s axisLineSpec) HitTest(ov Overlay, f OverlayFrame, pt gfx.Point) (int, bo
 	switch s.mode {
 	case axisLineHorizontal:
 		y := f.Scale.Y(ov.Points[0].Value, f.Axis.Top, f.Axis.Bottom)
-		if ap, ok := f.AnchorToScreen(ov.Points[0]); ok && math.Hypot(pt.X-ap.X, pt.Y-y) <= handleHitRadius {
+		if ap, ok := f.AnchorToScreen(ov.Points[0]); ok && withinRadius(pt.X-ap.X, pt.Y-y, handleHitRadius) {
 			return 0, true
 		}
 		if math.Abs(pt.Y-y) <= lineHitRadius && pt.X >= f.Layout.PlotLeft && pt.X <= f.Layout.PlotRight() {
@@ -231,7 +235,7 @@ func (s axisLineSpec) HitTest(ov Overlay, f OverlayFrame, pt gfx.Point) (int, bo
 			return -1, false
 		}
 		midY := (f.Axis.Top + f.Axis.Bottom) / 2
-		if math.Hypot(pt.X-ap.X, pt.Y-midY) <= handleHitRadius {
+		if withinRadius(pt.X-ap.X, pt.Y-midY, handleHitRadius) {
 			return 0, true
 		}
 		if math.Abs(pt.X-ap.X) <= lineHitRadius && pt.Y >= f.Axis.Top && pt.Y <= f.Axis.Bottom {
@@ -242,7 +246,7 @@ func (s axisLineSpec) HitTest(ov Overlay, f OverlayFrame, pt gfx.Point) (int, bo
 		if !ok {
 			return -1, false
 		}
-		if math.Hypot(pt.X-ap.X, pt.Y-ap.Y) <= handleHitRadius {
+		if withinRadius(pt.X-ap.X, pt.Y-ap.Y, handleHitRadius) {
 			return 0, true
 		}
 		if pt.X >= ap.X-lineHitRadius && pt.X <= f.Layout.PlotRight() && math.Abs(pt.Y-ap.Y) <= lineHitRadius {

@@ -4,7 +4,9 @@ package data
 import (
 	"errors"
 	"math"
+	"runtime"
 	"slices"
+	"sync"
 
 	"github.com/shenjing023/KLineChart-nsgo/model"
 )
@@ -49,7 +51,7 @@ func Finite(v float64) bool {
 }
 
 func finiteBounded(v float64) bool {
-	return Finite(v) && math.Abs(v) <= MaxMagnitude
+	return v >= -MaxMagnitude && v <= MaxMagnitude
 }
 
 // ValidateBar checks a single bar's numeric invariants.
@@ -79,15 +81,17 @@ func Validate(bars []Bar) error {
 
 // AggNode summarizes a contiguous slice of bars inside one chunk.
 type AggNode struct {
-	MinLow    float64
-	MaxHigh   float64
-	MaxVolume float64
-	SumVolume float64
-	FirstOpen float64
-	LastClose float64
-	MinPos    uint16
-	MaxPos    uint16
-	Valid     bool
+	MinLow                   float64
+	MaxHigh                  float64
+	MaxVolume                float64
+	SumVolume                float64
+	FirstOpen                float64
+	LastClose                float64
+	MinClose, MaxClose       float64
+	MinCloseOff, MaxCloseOff uint16
+	MinPos                   uint16
+	MaxPos                   uint16
+	Valid                    bool
 }
 
 type chunk struct {
@@ -185,11 +189,12 @@ func (c *chunk) grow(minSize int) {
 //   - Multi chunk: chunks[0].end == ChunkSize, all middle chunks are [0, ChunkSize),
 //     and chunks[last].start == 0 && 1 <= chunks[last].end <= ChunkSize.
 type Store struct {
-	chunks []*chunk
-	count  int
-	minTS  []int64
-	maxTS  []int64
-	rev    uint64
+	chunks  []*chunk
+	count   int
+	minTS   []int64
+	maxTS   []int64
+	rev     uint64
+	timeRev uint64
 }
 
 // Len returns the total number of stored bars.
@@ -197,6 +202,9 @@ func (s *Store) Len() int { return s.count }
 
 // Rev returns the monotonically increasing write revision.
 func (s *Store) Rev() uint64 { return s.rev }
+
+// TimeRev changes only when the timestamp-to-index mapping changes.
+func (s *Store) TimeRev() uint64 { return s.timeRev }
 
 func (s *Store) locate(i int) (*chunk, int) {
 	phys := i + s.chunks[0].start
@@ -247,6 +255,7 @@ func (s *Store) Volume(i int) float64 {
 
 // Replace atomically validates and replaces the entire series.
 func (s *Store) Replace(bars []Bar) error {
+	// No write, reuse, or worker launch until the entire input is valid.
 	if err := Validate(bars); err != nil {
 		return err
 	}
@@ -256,40 +265,94 @@ func (s *Store) Replace(bars []Bar) error {
 		s.minTS = nil
 		s.maxTS = nil
 		s.rev++
+		s.timeRev++
 		return nil
 	}
-
-	if len(bars) <= ChunkSize {
-		c := newChunk(len(bars))
-		c.start = 0
-		c.end = len(bars)
-		c.writeBars(0, bars)
-		c.rebuildAllAgg()
-		s.chunks = []*chunk{c}
-		s.count = len(bars)
-		s.syncChunkBounds()
-		s.rev++
-		return nil
-	}
-
 	nChunks := (len(bars) + ChunkSize - 1) / ChunkSize
-	chunks := make([]*chunk, nChunks)
-	for ci := range nChunks {
+	if len(s.chunks) > nChunks {
+		clear(s.chunks[nChunks:])
+	}
+	chunks := slices.Grow(s.chunks[:0], nChunks)[:nChunks]
+	build := func(ci int) {
 		from := ci * ChunkSize
 		to := min(len(bars), from+ChunkSize)
 		size := ChunkSize
-		c := newChunk(size)
-		c.start = 0
-		c.end = to - from
-		c.writeBars(0, bars[from:to])
-		c.rebuildAllAgg()
+		if nChunks == 1 {
+			size = len(bars)
+		}
+		c := chunks[ci]
+		if c == nil {
+			c = newChunk(size)
+		} else if len(c.timestamps) < size {
+			c.grow(size)
+		}
+		c.replaceValidated(bars[from:to])
 		chunks[ci] = c
+	}
+	workers := min(runtime.GOMAXPROCS(0), nChunks)
+	if len(bars) >= 16384 && workers > 1 {
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func(w int) {
+				defer wg.Done()
+				for ci := w; ci < nChunks; ci += workers {
+					build(ci)
+				}
+			}(w)
+		}
+		wg.Wait()
+	} else {
+		for ci := range nChunks {
+			build(ci)
+		}
 	}
 	s.chunks = chunks
 	s.count = len(bars)
 	s.syncChunkBounds()
 	s.rev++
+	s.timeRev++
 	return nil
+}
+
+// SameTimeline confirms exact time-axis equality without assuming hash equality
+// implies identity. Callers cache the result against both TimeRev values.
+func (s *Store) SameTimeline(other *Store) bool {
+	if s == other {
+		return true
+	}
+	if other == nil || s.count != other.count {
+		return false
+	}
+	if s.count == 0 {
+		return true
+	}
+	i, j := 0, 0
+	a, b := s.chunks[i], other.chunks[j]
+	ai, bi := a.start, b.start
+	for left := s.count; left > 0; {
+		n := min(a.end-ai, b.end-bi)
+		if !slices.Equal(a.timestamps[ai:ai+n], b.timestamps[bi:bi+n]) {
+			return false
+		}
+		left -= n
+		ai += n
+		bi += n
+		if left == 0 {
+			return true
+		}
+		if ai == a.end {
+			i++
+			a = s.chunks[i]
+			ai = a.start
+		}
+		if bi == b.end {
+			j++
+			b = other.chunks[j]
+			bi = b.start
+		}
+	}
+	return true
 }
 
 // Prepend atomically validates and inserts an older history page before bar 0.
@@ -316,6 +379,7 @@ func (s *Store) Prepend(page []Bar) error {
 	s.count += added
 	s.syncChunkBounds()
 	s.rev++
+	s.timeRev++
 	return nil
 }
 
@@ -460,6 +524,7 @@ func (s *Store) Update(b Bar) (appended, changed bool, err error) {
 		s.maxTS[len(s.maxTS)-1] = b.Timestamp
 		s.count++
 		s.rev++
+		s.timeRev++
 		return true, true, nil
 	}
 
@@ -473,6 +538,7 @@ func (s *Store) Update(b Bar) (appended, changed bool, err error) {
 	s.maxTS = append(s.maxTS, b.Timestamp)
 	s.count++
 	s.rev++
+	s.timeRev++
 	return true, true, nil
 }
 
@@ -570,4 +636,21 @@ func (s *Store) RangeByTime(startTS, endTS int64) (from, to int) {
 		return 0, 0
 	}
 	return from, to
+}
+
+// ReadBlock returns the contiguous column slices starting at logical row i and
+// ending at that physical chunk boundary. Borrowed slices are strictly read-only
+// and valid only until the next Store mutation (internal compute/scene use).
+type ReadBlock struct {
+	Timestamps                     []int64
+	Open, High, Low, Close, Volume []float64
+}
+
+// ReadBlock returns a borrowed read-only suffix of the physical chunk at i.
+func (s *Store) ReadBlock(i int) ReadBlock {
+	if i < 0 || i >= s.count {
+		return ReadBlock{}
+	}
+	c, off := s.locate(i)
+	return ReadBlock{c.timestamps[off:c.end], c.opens[off:c.end], c.highs[off:c.end], c.lows[off:c.end], c.closes[off:c.end], c.volumes[off:c.end]}
 }

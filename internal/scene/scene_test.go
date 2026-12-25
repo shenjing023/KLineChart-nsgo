@@ -2,7 +2,9 @@ package scene
 
 import (
 	"errors"
+	"maps"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -398,6 +400,173 @@ func TestSceneLogDegenerateManualBoundsEnumsAndAlignExactLOD(t *testing.T) {
 	for i, pt := range pts {
 		if pt.Valid {
 			t.Fatalf("AlignExact LOD bucket[%d] unexpectedly valid for disjoint timestamps: %+v", i, pt)
+		}
+	}
+}
+
+func TestAlignedLODCacheIsolationAndTimeRev(t *testing.T) {
+	const step int64 = 60000
+	var p, a, b data.Store
+	bars := make([]data.Bar, 257)
+	for i := range bars {
+		bars[i] = data.Bar{Timestamp: 1000000 + int64(i)*step, Open: 1, Close: 2, High: 3, Low: 1, Volume: 2}
+	}
+	if err := p.Replace(bars); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Replace(bars); err != nil {
+		t.Fatal(err)
+	}
+	for i := range bars {
+		bars[i].Low = 10
+		bars[i].High = 30
+		bars[i].Open = 20
+		bars[i].Close = 25
+	}
+	if err := b.Replace(bars); err != nil {
+		t.Fatal(err)
+	}
+	buckets := p.QueryLOD(0, p.Len(), 32)
+	var caches map[SeriesID]*AlignedLODCache
+	check := func(id SeriesID, sec *data.Store, mode AlignMode) {
+		got := AlignCached(&caches, id, &p, sec, buckets, mode)
+		want := AlignLODForPrimaryInto(&p, sec, buckets, mode, nil)
+		if !slices.Equal(got, want) {
+			t.Fatalf("id=%s mode=%v got %v want %v", id, mode, got, want)
+		}
+	}
+	check("a", &a, AlignExact)
+	check("b", &b, AlignExact)
+	check("a", &a, AlignExact)
+	last := a.Bar(a.Len() - 1)
+	last.Close = last.Low
+	if _, _, err := a.Update(last); err != nil {
+		t.Fatal(err)
+	}
+	check("a", &a, AlignExact)
+	check("a", &b, AlignExact)
+	bars[1].Timestamp += step / 2
+	if err := b.Replace(bars); err != nil {
+		t.Fatal(err)
+	}
+	check("b", &b, AlignExact)
+	check("b", &b, AlignFloor)
+}
+
+func TestPreparedYAndScaleScratchOwnership(t *testing.T) {
+	for _, scale := range []PriceScale{{Low: 1, High: 100, Mode: ScaleLog}, {Low: -1, High: 1, Mode: ScaleLog}, {Low: 2, High: 8, Mode: ScaleLinear}, {Low: 5, High: 5, Mode: ScaleLinear}, {Low: 1, High: 10, Mode: ScalePercent, Base: 5}} {
+		q := scale.ProjectY(22, 500)
+		for _, v := range []float64{-2, 0, 0.5, 2, 4, 8, 100} {
+			if x, y := scale.Y(v, 22, 500), q.At(v); x != y {
+				t.Fatalf("scale %+v value %v prepared=%v original=%v", scale, v, y, x)
+			}
+		}
+	}
+	var store data.Store
+	bars := []data.Bar{{Timestamp: 1, Open: 1, High: 3, Low: 1, Close: 2, Volume: 100}}
+	if err := store.Replace(bars); err != nil {
+		t.Fatal(err)
+	}
+	m := DefaultStockPreset(2)
+	var vp Viewport
+	vp.Reset(1)
+	vp.Resize(1000)
+	l := m.Layout(1100, 600, vp)
+	old := m.ComputeScales(&store, nil, l, l.Time.Visible())
+	original := maps.Clone(old)
+	var scratch map[AxisKey]PriceScale
+	scratch = m.ComputeScalesInto(&store, nil, l, l.Time.Visible(), scratch)
+	last := bars[0]
+	last.High = 30
+	if _, _, err := store.Update(last); err != nil {
+		t.Fatal(err)
+	}
+	scratch = m.ComputeScalesInto(&store, nil, l, l.Time.Visible(), scratch)
+	if !maps.Equal(old, original) || maps.Equal(old, scratch) {
+		t.Fatal("scratch overwrote published scale or failed to widen")
+	}
+}
+
+func TestRemovedComparisonDoesNotRetainStore(t *testing.T) {
+	m := DefaultStockPreset(2)
+	var sec data.Store
+	if err := m.AddSeries(SeriesSpec{ID: "old", Pane: PricePane, Axis: DefaultAxis, Kind: SeriesLine, Source: SeriesSource{Kind: SourceCompareStore, Store: &sec}, Align: AlignExact}); err != nil {
+		t.Fatal(err)
+	}
+	m.cmpCaches = map[SeriesID]*AlignedLODCache{"old": {secondary: &sec}}
+	buf := m.SeriesInto(nil)
+	if !m.RemoveSeries("old") {
+		t.Fatal("remove failed")
+	}
+	if len(m.cmpCaches) != 0 {
+		t.Fatal("model cache retains removed comparison")
+	}
+	for _, spec := range m.series[:cap(m.series)] {
+		if spec.Source.Store == &sec {
+			t.Fatal("model backing slice retains removed comparison")
+		}
+	}
+	short := m.SeriesInto(buf)
+	for _, spec := range short[:cap(short)] {
+		if spec.Source.Store == &sec {
+			t.Fatal("caller scratch retains removed comparison")
+		}
+	}
+}
+
+func TestAlignedBlockCursorMatchesIndependentReference(t *testing.T) {
+	const ts = 1_700_000_000_000
+	var p, s data.Store
+	pbars := makeSceneBars(ts, 10000, 60_000, 100)
+	sbars := makeSceneBars(ts-15_000, 13000, 45_000, 200)
+	if err := p.Replace(pbars[173:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Prepend(pbars[:173]); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Replace(sbars[51:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Prepend(sbars[:51]); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range [][3]int{{0, p.Len(), 600}, {3, 9000, 100}, {4088, 4115, 27}, {9000, p.Len(), 20}} {
+		buckets := p.QueryLOD(r[0], r[1], r[2])
+		for _, mode := range []AlignMode{AlignExact, AlignFloor} {
+			got := AlignLODForPrimaryInto(&p, &s, buckets, mode, nil)
+			for i, b := range buckets {
+				var want AlignedBucket
+				if mode == AlignExact {
+					for j := b.From; j < b.To; j++ {
+						if k, ok := s.Index(p.Timestamp(j)); ok {
+							mergeAlignedBar(&want, s.Bar(k))
+						}
+					}
+				} else {
+					lo, hi := s.RangeByTime(b.StartTime, b.EndTime)
+					if lo < hi {
+						a := s.RangeAgg(lo, hi)
+						want = AlignedBucket{Open: a.FirstOpen, High: a.MaxHigh, Low: a.MinLow, Close: a.LastClose, Valid: a.Valid}
+					} else if idx, ok := s.FloorIndex(b.EndTime); ok {
+						mergeAlignedBar(&want, s.Bar(idx))
+					}
+				}
+				if got[i] != want {
+					t.Fatalf("range %v mode=%v index=%d got=%+v want=%+v", r, mode, i, got[i], want)
+				}
+			}
+		}
+	}
+	// Nonmonotone and overlapping windows must keep the independent reference behavior.
+	buckets := p.QueryLOD(0, p.Len(), 2)
+	buckets[0], buckets[1] = buckets[1], buckets[0]
+	got := AlignLODForPrimaryInto(&p, &s, buckets, AlignFloor, nil)
+	for i, b := range buckets {
+		lo, hi := s.RangeByTime(b.StartTime, b.EndTime)
+		a := s.RangeAgg(lo, hi)
+		if got[i] != (AlignedBucket{Open: a.FirstOpen, High: a.MaxHigh, Low: a.MinLow, Close: a.LastClose, Valid: a.Valid}) {
+			t.Fatalf("fallback mismatch")
 		}
 	}
 }

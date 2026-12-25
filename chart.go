@@ -33,13 +33,15 @@ type Chart struct {
 	theme   Theme
 	bounds  core.Size
 
-	store    data.Store
-	compute  *compute.Engine
-	scene    *scene.Model
-	vp       scene.Viewport
-	interact *interact.Controller
-	frame    render.FrameState
-	pipeline render.Pipeline
+	store            data.Store
+	compute          *compute.Engine
+	scene            *scene.Model
+	vp               scene.Viewport
+	interact         *interact.Controller
+	frame            render.FrameState
+	pipeline         render.Pipeline
+	tailScaleScratch map[scene.AxisKey]scene.PriceScale
+	painter          render.NSGoPainter
 
 	// Visual & series metadata.
 	precision           int
@@ -480,10 +482,11 @@ func (c *Chart) UpdateBar(b Bar) error {
 	}
 
 	if !appended && canTailPatch && beforeScales != nil {
+		c.tailScaleScratch = c.scene.ComputeScalesInto(&c.store, c.compute, *beforeSnap.Layout, beforeScales.Visible, c.tailScaleScratch)
 		afterScales := &render.ScaleSnapshot{
 			Visible:   beforeScales.Visible,
 			LODActive: beforeScales.LODActive,
-			Scales:    c.scene.ComputeScales(&c.store, c.compute, *beforeSnap.Layout, beforeScales.Visible),
+			Scales:    c.tailScaleScratch,
 		}
 		if beforeScales.Equal(afterScales) {
 			// Same-range tail fast path: baseRev stays untouched!

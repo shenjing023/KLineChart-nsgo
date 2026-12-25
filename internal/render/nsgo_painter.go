@@ -11,21 +11,35 @@ import (
 // FillRect, cached line-dash state to avoid slices.Clone heap escapes, and
 // native SetLineJoin/SetMiterLimit.
 type NSGoPainter struct {
-	d          *core.Drawing
-	dashBuf    []float32
-	dashActive bool
-	dashLen    int
-	lastJoin   gfx.LineJoin
+	d                                                             *core.Drawing
+	dashBuf                                                       []float32
+	dashActive                                                    bool
+	dashLen                                                       int
+	lastJoin                                                      gfx.LineJoin
+	dashKnown, joinKnown                                          bool
+	fillKnown, strokeKnown, widthKnown, alignKnown, baselineKnown bool
+	lastFill, lastStroke                                          gfx.Color
+	lastWidth                                                     float32
+	lastAlign                                                     core.TextAlign
+	lastBaseline                                                  core.TextBaseline
 }
 
 // NewNSGoPainter wraps d for direct screen recording.
 func NewNSGoPainter(d *core.Drawing) *NSGoPainter {
-	return &NSGoPainter{d: d}
+	p := &NSGoPainter{}
+	p.Reset(d)
+	return p
 }
 
 // Reset rebinds the painter to d without reallocating the dash cache buffer.
 func (p *NSGoPainter) Reset(d *core.Drawing) {
 	p.d = d
+	p.clearState()
+}
+
+func (p *NSGoPainter) clearState() {
+	p.fillKnown, p.strokeKnown, p.widthKnown, p.alignKnown, p.baselineKnown = false, false, false, false, false
+	p.dashKnown, p.joinKnown = false, false
 	p.dashActive = false
 	p.dashLen = 0
 	p.lastJoin = gfx.JoinMiter
@@ -34,14 +48,13 @@ func (p *NSGoPainter) Reset(d *core.Drawing) {
 // Save pushes transform, clip, and drawing state.
 func (p *NSGoPainter) Save() {
 	p.d.Save()
+	p.clearState()
 }
 
 // Restore pops the saved state and resets local dash cache tracking.
 func (p *NSGoPainter) Restore() {
 	p.d.Restore()
-	p.dashActive = false
-	p.dashLen = 0
-	p.lastJoin = gfx.JoinMiter
+	p.clearState()
 }
 
 // Translate shifts subsequent drawing coordinates by (dx, dy).
@@ -56,14 +69,15 @@ func (p *NSGoPainter) ClipRect(r gfx.Rect) {
 
 func (p *NSGoPainter) syncDash(dash []float64) {
 	if len(dash) == 0 {
-		if p.dashActive {
+		if !p.dashKnown || p.dashActive {
 			p.d.SetLineDash()
+			p.dashKnown = true
 			p.dashActive = false
 			p.dashLen = 0
 		}
 		return
 	}
-	if p.dashActive && p.dashLen == len(dash) {
+	if p.dashKnown && p.dashActive && p.dashLen == len(dash) {
 		same := true
 		for i, v := range dash {
 			if p.dashBuf[i] != float32(v) {
@@ -84,8 +98,28 @@ func (p *NSGoPainter) syncDash(dash []float64) {
 		p.dashBuf[i] = float32(v)
 	}
 	p.d.SetLineDash(p.dashBuf...)
+	p.dashKnown = true
 	p.dashActive = true
 	p.dashLen = len(dash)
+}
+
+func (p *NSGoPainter) fill(c gfx.Color) {
+	if !p.fillKnown || p.lastFill != c {
+		p.d.SetFillColor(core.Color(c))
+		p.fillKnown, p.lastFill = true, c
+	}
+}
+
+func (p *NSGoPainter) stroke(c gfx.Color, width float64) {
+	if !p.strokeKnown || p.lastStroke != c {
+		p.d.SetStrokeColor(core.Color(c))
+		p.strokeKnown, p.lastStroke = true, c
+	}
+	w := float32(width)
+	if !p.widthKnown || p.lastWidth != w {
+		p.d.SetLineWidth(w)
+		p.widthKnown, p.lastWidth = true, w
+	}
 }
 
 // FillRects emits all rects in one BeginPath().Rect()...Fill() batch to avoid
@@ -94,7 +128,8 @@ func (p *NSGoPainter) FillRects(c gfx.Color, rects []gfx.Rect) {
 	if c.Alpha() == 0 || len(rects) == 0 {
 		return
 	}
-	p.d.SetFillColor(core.Color(c)).BeginPath()
+	p.fill(c)
+	p.d.BeginPath()
 	for _, r := range rects {
 		if r.W == 0 || r.H == 0 {
 			continue
@@ -110,7 +145,8 @@ func (p *NSGoPainter) StrokeSegments(c gfx.Color, width float64, dash []float64,
 		return
 	}
 	p.syncDash(dash)
-	p.d.SetStrokeColor(core.Color(c)).SetLineWidth(float32(width)).BeginPath()
+	p.stroke(c, width)
+	p.d.BeginPath()
 	for _, s := range segs {
 		p.d.MoveTo(float32(s.X1), float32(s.Y1)).LineTo(float32(s.X2), float32(s.Y2))
 	}
@@ -123,7 +159,7 @@ func (p *NSGoPainter) StrokePolyline(c gfx.Color, width float64, dash []float64,
 		return
 	}
 	p.syncDash(dash)
-	if join != p.lastJoin {
+	if !p.joinKnown || join != p.lastJoin {
 		var cj core.LineJoin
 		switch join {
 		case gfx.JoinRound:
@@ -134,9 +170,10 @@ func (p *NSGoPainter) StrokePolyline(c gfx.Color, width float64, dash []float64,
 			cj = core.JoinMiter
 		}
 		p.d.SetLineJoin(cj)
-		p.lastJoin = join
+		p.joinKnown, p.lastJoin = true, join
 	}
-	p.d.SetStrokeColor(core.Color(c)).SetLineWidth(float32(width)).BeginPath()
+	p.stroke(c, width)
+	p.d.BeginPath()
 	p.d.MoveTo(float32(pts[0].X), float32(pts[0].Y))
 	for _, pt := range pts[1:] {
 		p.d.LineTo(float32(pt.X), float32(pt.Y))
@@ -149,7 +186,8 @@ func (p *NSGoPainter) FillPolygon(c gfx.Color, pts []gfx.Point) {
 	if c.Alpha() == 0 || len(pts) < 3 {
 		return
 	}
-	p.d.SetFillColor(core.Color(c)).BeginPath()
+	p.fill(c)
+	p.d.BeginPath()
 	p.d.MoveTo(float32(pts[0].X), float32(pts[0].Y))
 	for _, pt := range pts[1:] {
 		p.d.LineTo(float32(pt.X), float32(pt.Y))
@@ -174,11 +212,13 @@ func (p *NSGoPainter) RoundRectPanel(rect gfx.Rect, radius float64, fill gfx.Col
 		p.d.Rect(float32(rect.X), float32(rect.Y), float32(rect.W), float32(rect.H))
 	}
 	if doFill {
-		p.d.SetFillColor(core.Color(fill)).Fill()
+		p.fill(fill)
+		p.d.Fill()
 	}
 	if doStroke {
 		p.syncDash(nil)
-		p.d.SetStrokeColor(core.Color(stroke)).SetLineWidth(float32(strokeWidth)).Stroke()
+		p.stroke(stroke, strokeWidth)
+		p.d.Stroke()
 	}
 }
 
@@ -215,10 +255,16 @@ func (p *NSGoPainter) DrawText(txt string, pos gfx.Point, spec gfx.FontSpec, c g
 	if fWeight == 0 {
 		fWeight = core.FontWeight(gfx.WeightNormal)
 	}
-	p.d.SetFillColor(core.Color(c)).
-		SetTextAlign(ca).
-		SetTextBaseline(cb).
-		FillText(txt, float32(pos.X), float32(pos.Y), core.Font{Size: core.Points(fSize), Weight: fWeight})
+	p.fill(c)
+	if !p.alignKnown || p.lastAlign != ca {
+		p.d.SetTextAlign(ca)
+		p.alignKnown, p.lastAlign = true, ca
+	}
+	if !p.baselineKnown || p.lastBaseline != cb {
+		p.d.SetTextBaseline(cb)
+		p.baselineKnown, p.lastBaseline = true, cb
+	}
+	p.d.FillText(txt, float32(pos.X), float32(pos.Y), core.Font{Size: core.Points(fSize), Weight: fWeight})
 }
 
 // ScopeTextMeasurer adapts (*core.Scope).MeasureText to gfx.TextMeasurer,
@@ -263,4 +309,31 @@ func (m ScopeTextMeasurer) MeasureText(text string, spec gfx.FontSpec) gfx.TextM
 		Ascent:  float64(tm.Ascent),
 		Descent: float64(tm.Descent),
 	}
+}
+
+// disjointStrokeRects requires enough physical-pixel clearance that even
+// antialiased stroke edges cannot share pixels. The input is in X order.
+func disjointStrokeRects(rects []gfx.Rect, width float64) bool {
+	if len(rects) < 2 || width <= 0 {
+		return false
+	}
+	for i, r := range rects {
+		if r.Empty() || (i > 0 && r.X-(rects[i-1].X+rects[i-1].W) < 2*width) {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *NSGoPainter) strokeRects(c gfx.Color, width float64, rects []gfx.Rect) {
+	if len(rects) == 0 || c.Alpha() == 0 || width <= 0 {
+		return
+	}
+	p.d.BeginPath()
+	for _, r := range rects {
+		p.d.Rect(float32(r.X), float32(r.Y), float32(r.W), float32(r.H))
+	}
+	p.syncDash(nil)
+	p.stroke(c, width)
+	p.d.Stroke()
 }
