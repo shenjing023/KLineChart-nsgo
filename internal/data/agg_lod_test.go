@@ -404,3 +404,23 @@ func TestFusedReplaceBuildMatchesSeparateScan(t *testing.T) {
 		}
 	}
 }
+
+func TestRangeOHLCMatchesFullAggregation(t *testing.T) {
+	bars := makeBars(1_700_000_000_000, 12000, 60_000)
+	var s Store
+	if err := s.Replace(bars[173:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Prepend(bars[:173]); err != nil {
+		t.Fatal(err)
+	}
+	for from := 0; from < 12000; from += 59 {
+		for _, width := range []int{1, 17, 63, 64, 65, 511, 512, 513, 4097, 12000} {
+			to := min(s.Len(), from+width)
+			q, a := s.RangeOHLC(from, to), s.RangeAgg(from, to)
+			if q != (OHLCSummary{MinLow: a.MinLow, MaxHigh: a.MaxHigh, FirstOpen: a.FirstOpen, LastClose: a.LastClose, Valid: a.Valid}) {
+				t.Fatalf("OHLC [%d,%d) %+v vs %+v", from, to, q, a)
+			}
+		}
+	}
+}

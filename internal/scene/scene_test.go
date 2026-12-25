@@ -513,3 +513,60 @@ func TestRemovedComparisonDoesNotRetainStore(t *testing.T) {
 		}
 	}
 }
+
+func TestAlignedBlockCursorMatchesIndependentReference(t *testing.T) {
+	const ts = 1_700_000_000_000
+	var p, s data.Store
+	pbars := makeSceneBars(ts, 10000, 60_000, 100)
+	sbars := makeSceneBars(ts-15_000, 13000, 45_000, 200)
+	if err := p.Replace(pbars[173:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Prepend(pbars[:173]); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Replace(sbars[51:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Prepend(sbars[:51]); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range [][3]int{{0, p.Len(), 600}, {3, 9000, 100}, {4088, 4115, 27}, {9000, p.Len(), 20}} {
+		buckets := p.QueryLOD(r[0], r[1], r[2])
+		for _, mode := range []AlignMode{AlignExact, AlignFloor} {
+			got := AlignLODForPrimaryInto(&p, &s, buckets, mode, nil)
+			for i, b := range buckets {
+				var want AlignedBucket
+				if mode == AlignExact {
+					for j := b.From; j < b.To; j++ {
+						if k, ok := s.Index(p.Timestamp(j)); ok {
+							mergeAlignedBar(&want, s.Bar(k))
+						}
+					}
+				} else {
+					lo, hi := s.RangeByTime(b.StartTime, b.EndTime)
+					if lo < hi {
+						a := s.RangeAgg(lo, hi)
+						want = AlignedBucket{Open: a.FirstOpen, High: a.MaxHigh, Low: a.MinLow, Close: a.LastClose, Valid: a.Valid}
+					} else if idx, ok := s.FloorIndex(b.EndTime); ok {
+						mergeAlignedBar(&want, s.Bar(idx))
+					}
+				}
+				if got[i] != want {
+					t.Fatalf("range %v mode=%v index=%d got=%+v want=%+v", r, mode, i, got[i], want)
+				}
+			}
+		}
+	}
+	// Nonmonotone and overlapping windows must keep the independent reference behavior.
+	buckets := p.QueryLOD(0, p.Len(), 2)
+	buckets[0], buckets[1] = buckets[1], buckets[0]
+	got := AlignLODForPrimaryInto(&p, &s, buckets, AlignFloor, nil)
+	for i, b := range buckets {
+		lo, hi := s.RangeByTime(b.StartTime, b.EndTime)
+		a := s.RangeAgg(lo, hi)
+		if got[i] != (AlignedBucket{Open: a.FirstOpen, High: a.MaxHigh, Low: a.MinLow, Close: a.LastClose, Valid: a.Valid}) {
+			t.Fatalf("fallback mismatch")
+		}
+	}
+}

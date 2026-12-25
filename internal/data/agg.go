@@ -314,3 +314,82 @@ func (s *Store) RangeAgg(from, to int) RangeSummary {
 	}
 	return out
 }
+
+// OHLCSummary is the exact price-only projection of RangeSummary.
+type OHLCSummary struct {
+	MinLow, MaxHigh, FirstOpen, LastClose float64
+	Valid                                 bool
+}
+
+func mergeOHLCNode(out *OHLCSummary, n *AggNode) {
+	if n.MinLow < out.MinLow {
+		out.MinLow = n.MinLow
+	}
+	if n.MaxHigh > out.MaxHigh {
+		out.MaxHigh = n.MaxHigh
+	}
+}
+func mergeChunkOHLC(out *OHLCSummary, c *chunk, lo, hi int) {
+	if lo == c.start && hi == c.end {
+		mergeOHLCNode(out, &c.l2)
+		return
+	}
+	for lo < hi {
+		b := lo >> AggL1Shift
+		bEnd := min(c.end, (b+1)<<AggL1Shift)
+		if lo == max(c.start, b<<AggL1Shift) && bEnd <= hi {
+			mergeOHLCNode(out, &c.l1[b])
+			lo = bEnd
+			continue
+		}
+		g := lo >> AggL0Shift
+		gEnd := min(c.end, (g+1)<<AggL0Shift)
+		if lo == max(c.start, g<<AggL0Shift) && gEnd <= hi {
+			mergeOHLCNode(out, &c.l0[g])
+			lo = gEnd
+			continue
+		}
+		end := min(hi, gEnd)
+		lows, highs := c.lows[lo:end], c.highs[lo:end]
+		low, high := out.MinLow, out.MaxHigh
+		_ = highs[len(lows)-1]
+		for i, l := range lows {
+			if l < low {
+				low = l
+			}
+			if h := highs[i]; h > high {
+				high = h
+			}
+		}
+		out.MinLow, out.MaxHigh = low, high
+		lo = end
+	}
+}
+
+// RangeOHLC reads only the price fields needed by comparison-series windows,
+// retaining the precise half-open range and first-occurrence extrema semantics.
+func (s *Store) RangeOHLC(from, to int) OHLCSummary {
+	from = max(0, from)
+	to = min(s.count, to)
+	if from >= to {
+		return OHLCSummary{}
+	}
+	base := s.chunks[0].start
+	pFrom, pTo := from+base, to+base
+	first, last := pFrom>>ChunkShift, (pTo-1)>>ChunkShift
+	a, z := s.chunks[first], s.chunks[last]
+	start, end := pFrom&ChunkMask, (pTo-1)&ChunkMask
+	out := OHLCSummary{MinLow: a.lows[start], MaxHigh: a.highs[start], FirstOpen: a.opens[start], LastClose: z.closes[end], Valid: true}
+	for i := first; i <= last; i++ {
+		c := s.chunks[i]
+		lo, hi := c.start, c.end
+		if i == first {
+			lo = start
+		}
+		if i == last {
+			hi = end + 1
+		}
+		mergeChunkOHLC(&out, c, lo, hi)
+	}
+	return out
+}
