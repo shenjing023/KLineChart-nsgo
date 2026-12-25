@@ -592,6 +592,20 @@ func (pl *Pipeline) passSeries(p gfx.Painter, req *FrameRequest) {
 	}
 }
 
+// hollowStrokeRect aligns stroke centers within the snapped body. With no
+// interior physical pixel left, use a solid body rather than double-stroking.
+func hollowStrokeRect(r gfx.Rect, pw float64) (gfx.Rect, bool) {
+	limit := 2*pw + 1e-9*pw
+	if r.W <= limit || r.H <= limit {
+		return r, false
+	}
+	r.X += pw / 2
+	r.Y += pw / 2
+	r.W -= pw
+	r.H -= pw
+	return r, true
+}
+
 func (pl *Pipeline) drawPrimaryOHLC(p gfx.Painter, req *FrameRequest, top, bottom float64, scale scene.PriceScale, barR, connR scene.Range, originX float64) {
 	project := scale.ProjectY(top, bottom)
 	g := req.Layout
@@ -679,11 +693,27 @@ func (pl *Pipeline) drawPrimaryOHLC(p gfx.Painter, req *FrameRequest, top, botto
 		// separation; the export Tape and overlapping/transparent paths
 		// retain individual rectangle strokes and the same Z order.
 		hollow := pl.bodies[toneRising]
+		pl.rectsA = pl.rectsA[:0]
 		if np, ok := p.(*NSGoPainter); ok && colors[toneRising].Alpha() == 255 && disjointStrokeRects(hollow, pw) {
-			np.strokeRects(colors[toneRising], pw, hollow)
-		} else {
 			for _, r := range hollow {
-				p.RoundRectPanel(r, 0, 0, colors[toneRising], pw)
+				inner, stroke := hollowStrokeRect(r, pw)
+				if !stroke {
+					break
+				}
+				pl.rectsA = append(pl.rectsA, inner)
+			}
+			if len(pl.rectsA) == len(hollow) {
+				np.strokeRects(colors[toneRising], pw, pl.rectsA)
+			}
+		}
+		if len(pl.rectsA) != len(hollow) {
+			for _, r := range hollow {
+				inner, stroke := hollowStrokeRect(r, pw)
+				if stroke {
+					p.RoundRectPanel(inner, 0, 0, colors[toneRising], pw)
+				} else {
+					p.FillRects(colors[toneRising], []gfx.Rect{r})
+				}
 			}
 		}
 		if len(pl.segs) > 0 {
@@ -898,11 +928,14 @@ func (pl *Pipeline) drawPrimaryVolume(p gfx.Painter, req *FrameRequest, top, bot
 		}
 		lx, w := px.SpanX(originX+g.Time.Center(i)-bodyW/2, bodyW)
 		ty, h := px.SpanY(y, zeroY)
+		r := gfx.Rect{X: lx, Y: ty, W: w, H: h}
 		if hollow {
-			p.RoundRectPanel(gfx.Rect{X: lx, Y: ty, W: w, H: h}, 0, 0, col, pw)
-		} else {
-			p.FillRects(col, []gfx.Rect{{X: lx, Y: ty, W: w, H: h}})
+			if inner, stroke := hollowStrokeRect(r, pw); stroke {
+				p.RoundRectPanel(inner, 0, 0, col, pw)
+				continue
+			}
 		}
+		p.FillRects(col, []gfx.Rect{r})
 	}
 }
 

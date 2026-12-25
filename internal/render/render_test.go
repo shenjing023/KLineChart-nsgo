@@ -601,3 +601,74 @@ func TestMarkersUseTargetAxisAndNonoverlappingStack(t *testing.T) {
 		}
 	}
 }
+
+func TestHollowCandleStrokeAlignsToPixelCenters(t *testing.T) {
+	store, eng, model, vp, _, _ := setupFixture(t, 300, false, false, false, 0)
+	var fs FrameState
+	snap := fs.Commit(gfx.DirtyAll, CommitInput{Width: 1280, Height: 720, Model: model, VP: vp, Primary: store, Compute: eng})
+	idx := 299 // rising
+	if store.Close(idx) <= store.Open(idx) {
+		t.Fatal("fixture needs rising candle")
+	}
+	r := scene.Range{From: idx, To: idx + 1}
+	for _, dpi := range []float64{1, 1.25, 1.5} {
+		px := gfx.NewPixelAlign(dpi, 0)
+		req := FrameRequest{Layout: *snap.Layout, Primary: store, Theme: DarkTheme(), Pixel: px, PriceStyle: PriceHollow}
+		var pl Pipeline
+		var tape gfx.Tape
+		scale := scene.PriceScale{Low: store.Open(idx) - 1, High: store.Close(idx) + 1}
+		pl.drawPrimaryOHLC(&tape, &req, 100, 200, scale, r, r, 0)
+		x := req.Layout.Time.Center(idx)
+		lx, w := px.SpanX(x-CandleWidth(req.Layout.Time.Space())/2, CandleWidth(req.Layout.Time.Space()))
+		ty, h := px.SpanY(scale.Y(store.Open(idx), 100, 200), scale.Y(store.Close(idx), 100, 200))
+		if w <= 2*px.Width() || h <= 2*px.Width() {
+			t.Fatal("fixture needs wide tall candle")
+		}
+		img := raster.Rasterize(&tape, int(1280*dpi), int(720*dpi), dpi, nil)
+		left := int(math.Round(lx * dpi))
+		row := int(math.Round((ty + h/2) * dpi))
+		if got := img.RGBAAt(left, row).A; got < 250 {
+			t.Fatalf("dpi=%g inner column alpha=%d", dpi, got)
+		}
+		if got := img.RGBAAt(left-1, row).A; got != 0 {
+			t.Fatalf("dpi=%g outer column alpha=%d", dpi, got)
+		}
+	}
+}
+
+func TestCustomHollowVolumeStrokeAndNarrowFill(t *testing.T) {
+	store, eng, model, vp, _, _ := setupFixture(t, 300, false, false, false, 0)
+	var fs FrameState
+	snap := fs.Commit(gfx.DirtyAll, CommitInput{Width: 1280, Height: 720, Model: model, VP: vp, Primary: store, Compute: eng})
+	idx := 299
+	r := scene.Range{From: idx, To: idx + 1}
+	for _, dpi := range []float64{1, 1.25, 1.5} {
+		px := gfx.NewPixelAlign(dpi, 20/dpi)
+		req := FrameRequest{Layout: *snap.Layout, Primary: store, Theme: DarkTheme(), Pixel: px, VolumeStyleFn: func(data.Bar, int) (gfx.Color, bool, bool) { return gfx.RGB(255, 80, 40), true, true }}
+		var pl Pipeline
+		var tape gfx.Tape
+		scale := scene.PriceScale{Low: 0, High: store.Volume(idx) * 2}
+		origin := -20 / dpi
+		pl.drawPrimaryVolume(&tape, &req, 100, 200, scale, r, origin)
+		x := origin + req.Layout.Time.Center(idx)
+		lx, w := px.SpanX(x-CandleWidth(req.Layout.Time.Space())/2, CandleWidth(req.Layout.Time.Space()))
+		ty, h := px.SpanY(scale.Y(store.Volume(idx), 100, 200), 200)
+		if w <= 2*px.Width() || h <= 2*px.Width() {
+			t.Fatal("fixture needs wide tall volume pillar")
+		}
+		img := raster.Rasterize(&tape, int(1280*dpi), int(720*dpi), dpi, nil)
+		left := int(math.Round(lx * dpi))
+		row := int(math.Round((ty + h/2) * dpi))
+		if got := img.RGBAAt(left, row).A; got < 250 {
+			t.Fatalf("dpi=%g inner column alpha=%d", dpi, got)
+		}
+		if got := img.RGBAAt(left-1, row).A; got != 0 {
+			t.Fatalf("dpi=%g outer column alpha=%d", dpi, got)
+		}
+		tape.Reset()
+		pl.drawPrimaryVolume(&tape, &req, 100, 100+px.Width(), scale, r, origin)
+		if len(tape.Rects) != 1 || tape.Ops[0].Kind != gfx.OpFillRects {
+			t.Fatal("narrow hollow pillar not filled")
+		}
+	}
+}
