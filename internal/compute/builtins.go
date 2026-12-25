@@ -269,7 +269,38 @@ func (k *maKernel) computeRingRange(_ Context, _ *data.Store, inputs []SeriesVie
 	}
 }
 
-func (k *maKernel) UpdateTail(_ Context, _ *data.Store, inputs []SeriesView, out *OutputStore, _ bool) {
+// UpdateTail uses the same two-limb exact-prefix criterion as the batch
+// scan. An unrepresentable low residual restarts the unchanged compensated
+// scan; it does not discard low bits or adjust the precision standard.
+func (k *maKernel) UpdateTail(ctx Context, src *data.Store, inputs []SeriesView, out *OutputStore, appended bool) {
+	in := inputs[0]
+	n := in.Len()
+	if n == 0 {
+		return
+	}
+	limit := min(n, k.maxP)
+	var hi, lo float64
+	j := 0
+	for step := 1; step <= limit && j < len(k.slots); step++ {
+		x := in.At(n - step)
+		if !data.Finite(x) {
+			return
+		}
+		var hr, lr float64
+		hi, hr = twoSum(hi, x)
+		lo, lr = twoSum(lo, hr)
+		if lr != 0 || !data.Finite(hi) {
+			k.updateTailCompensated(ctx, src, inputs, out, appended)
+			return
+		}
+		if k.slots[j].period == step {
+			out.Set(n-1, k.slots[j].slot, (hi+lo)/float64(step))
+			j++
+		}
+	}
+}
+
+func (k *maKernel) updateTailCompensated(_ Context, _ *data.Store, inputs []SeriesView, out *OutputStore, _ bool) {
 	in := inputs[0]
 	n := in.Len()
 	if n == 0 {

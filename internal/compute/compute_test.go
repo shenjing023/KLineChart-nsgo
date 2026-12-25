@@ -1528,3 +1528,45 @@ func TestUpdateNodeSingleTopologicalPass(t *testing.T) {
 		t.Fatal("empty graph computed output")
 	}
 }
+
+// Exercise the optimized common two-limb path and the third-residual
+// replay path at every requested period, including gaps and partial warmup.
+func TestMATailSharedExactPrefixAllSlots(t *testing.T) {
+	sequences := [][]float64{
+		{10.5, 12.5, 10, 0, 1, 2, 3, 4, math.NaN(), math.NaN(), 1, 2, 3, 4},
+		{1e18, 10, 10},
+		{1e18, 1, 1e12},
+		{1e18, 1, -1e18},
+		{1e100, 1e50, 1, 0, 0},
+		{1e100, 1e75, 1e50, 1e25, 1, -1e100, -1e75, -1e50, -1e25},
+	}
+	for _, values := range sequences {
+		periods := []int{2, 3, 5}
+		spec, err := NewMA("tail_shared", InputRef{Kind: InputClose}, periods...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		kernel := spec.Factory().(*maKernel)
+		for row := range values {
+			src := NewOutputStore(1)
+			src.Reset(row + 1)
+			for i, x := range values[:row+1] {
+				src.Set(i, 0, x)
+			}
+			input := []SeriesView{{kind: InputNodeOutput, out: src}}
+			out := NewOutputStore(len(periods))
+			out.Reset(row + 1)
+			wantOut := NewOutputStore(len(periods))
+			wantOut.Reset(row + 1)
+			kernel.UpdateTail(Context{}, nil, input, out, false)
+			kernel.updateTailCompensated(Context{}, nil, input, wantOut, false)
+			for slot, p := range periods {
+				want := wantOut.Value(row, slot)
+				got := out.Value(row, slot)
+				if got != want && !(math.IsNaN(got) && math.IsNaN(want)) {
+					t.Fatalf("%v row=%d period=%d got %.17g reference %.17g", values, row, p, got, want)
+				}
+			}
+		}
+	}
+}
