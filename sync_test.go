@@ -1,6 +1,7 @@
 package klinechart
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -185,5 +186,42 @@ func TestSyncRemoteIntervalSurvivesRefresh(t *testing.T) {
 	app.Settle()
 	if _, ok := target.SyncedTimestamp(); ok {
 		t.Fatal("disable did not clear synced cursor")
+	}
+}
+
+func TestEightChartCursorBroadcastDoesNotRerecordBase(t *testing.T) {
+	bars := makeTestBars(300)
+	charts := make([]*Chart, 8)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		group := NewSyncGroup(SyncOptions{Crosshair: true})
+		children := make([]core.Node, 0, len(charts))
+		for i := range charts {
+			c := New(cx, Options{Height: 200, TestID: fmt.Sprintf("eight-%d", i)})
+			if err := c.SetData(bars); err != nil {
+				t.Fatal(err)
+			}
+			if err := group.Add(c); err != nil {
+				t.Fatal(err)
+			}
+			charts[i] = c
+			children = append(children, c.View())
+		}
+		return core.View{Children: children}
+	}, nsgotest.Size(900, 1600))
+	app.Settle()
+	base := make([]any, len(charts))
+	for i := range charts {
+		base[i] = app.Find(fmt.Sprintf("id:eight-%d-plot", i)).Drawing
+	}
+	for _, x := range []float32{300, 350, 400} {
+		app.HoverAt("id:eight-0", core.Point{X: core.Points(x), Y: 80})
+		for i := 1; i < len(charts); i++ {
+			if _, ok := charts[i].SyncedTimestamp(); !ok {
+				t.Fatalf("chart %d missing synced cursor", i)
+			}
+			if app.Find(fmt.Sprintf("id:eight-%d-plot", i)).Drawing != base[i] {
+				t.Fatalf("chart %d rerecorded base on remote hover", i)
+			}
+		}
 	}
 }

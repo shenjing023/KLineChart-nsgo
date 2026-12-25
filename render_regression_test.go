@@ -281,7 +281,7 @@ func TestHoverRefreshesAndClearsAfterOverlayMutations(t *testing.T) {
 			t.Fatal(err)
 		}
 		return c.View()
-	}, nsgotest.Size(1000, 500))
+	}, nsgotest.Size(1000, 500), nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}))
 	app.Settle()
 	ov := Overlay{ID: "rect", Kind: OverlayRectangle, Pane: PricePane, Points: []Anchor{{Timestamp: bars[265].Timestamp, Value: 98}, {Timestamp: bars[280].Timestamp, Value: 104}}}
 	var pt core.Point
@@ -310,6 +310,7 @@ func TestHoverRefreshesAndClearsAfterOverlayMutations(t *testing.T) {
 		}
 	}
 	gone := func() {
+		t.Helper()
 		app.Settle()
 		if app.Query("id:hover-life-interact") != nil {
 			t.Fatal("stale hover layer after overlay mutation")
@@ -377,6 +378,75 @@ func TestHoverRefreshesAndClearsAfterOverlayMutations(t *testing.T) {
 	app.Post(func() { c.Redo() })
 	app.Settle()
 	hover()
+	// Same ID with new geometry must not keep an old hover reference.
+	app.Post(func() {
+		moved := ov
+		moved.Points = []Anchor{{Timestamp: bars[230].Timestamp, Value: 98}, {Timestamp: bars[240].Timestamp, Value: 104}}
+		if err := c.UpdateOverlay(moved); err != nil {
+			t.Fatal(err)
+		}
+	})
+	gone()
+	app.Post(func() {
+		if !c.Undo() {
+			t.Fatal("undo geometry")
+		}
+	})
+	hover()
+	app.Post(func() {
+		if !c.Redo() {
+			t.Fatal("redo geometry")
+		}
+	})
+	gone()
+	app.Post(func() {
+		if !c.Undo() {
+			t.Fatal("undo geometry again")
+		}
+	})
+	hover()
+	app.MouseDownAt("id:hover-life", pt, core.MouseButtonLeft)
+	app.MouseUpAt("id:hover-life", pt, core.MouseButtonLeft)
+	app.Settle()
+	app.Post(func() {
+		if c.SelectedOverlay() != ov.ID {
+			t.Fatalf("keyboard fixture selection=%q", c.SelectedOverlay())
+		}
+	})
+	app.HoverAt("id:hover-life", pt)
+	app.Key("Delete")
+	gone()
+	app.Post(func() {
+		if err := c.AddPane(PaneOptions{ID: "hover-pane", Label: "test"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.SetAxisManualScale("hover-pane", DefaultAxis, &Bounds{Low: -1, High: 1}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.AddOverlay(Overlay{ID: "pane-line", Kind: OverlayHorizontalLine, Pane: "hover-pane", Points: []Anchor{{Timestamp: bars[275].Timestamp, Value: 0}}}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	app.Settle()
+	var panePt core.Point
+	app.Post(func() {
+		p, ok := c.DataToScreen(DataPoint{Pane: "hover-pane", Timestamp: bars[275].Timestamp, Value: 0})
+		if !ok {
+			t.Fatal("custom pane projection")
+		}
+		panePt = core.Point{X: core.Points(p.X), Y: core.Points(p.Y)}
+	})
+	app.Settle()
+	app.HoverAt("id:hover-life", panePt)
+	if app.Query("id:hover-life-interact") == nil {
+		t.Fatal("custom pane hover missing")
+	}
+	app.Post(func() {
+		if err := c.RemovePane("hover-pane"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	gone()
 	app.Post(func() {
 		if err := c.RestoreOverlays(OverlayDocument{Version: OverlayDocumentVersion, Overlays: []Overlay{}}); err != nil {
 			t.Fatal(err)
