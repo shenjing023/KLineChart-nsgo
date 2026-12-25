@@ -2,7 +2,7 @@
 
 - **状态**：Accepted
 - **日期**：2026-12-24
-- **关联文档**：[docs/API-STABILITY.md](../API-STABILITY.md)、[docs/rules/interfaces-and-boundaries.md](../rules/interfaces-and-boundaries.md)、[docs/architecture-cleanup-r1-r5.md](../archive/architecture-cleanup-r1-r5.md)
+- **关联文档**：[docs/API-STABILITY.md](../API-STABILITY.md)、[boundary_test.go](../../boundary_test.go)、[docs/architecture-cleanup-r1-r5.md](../archive/architecture-cleanup-r1-r5.md)
 
 ## 背景（Context）
 

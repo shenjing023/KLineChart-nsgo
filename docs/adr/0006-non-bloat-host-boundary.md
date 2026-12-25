@@ -25,4 +25,4 @@ K 线图表容易在演进中不断吸收外围业务需求——例如内置交
 
 - `go.mod`（仅 2 个直接依赖）
 - `docs/API-STABILITY.md`（第 5 节防膨胀边界）
-- `docs/COMPATIBILITY.md`、`docs/rules/interfaces-and-boundaries.md`
+- `docs/COMPATIBILITY.md`、`boundary_test.go`、`AGENTS.md`

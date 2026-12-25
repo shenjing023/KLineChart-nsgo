@@ -110,7 +110,7 @@ internal/render（Pipeline / Scope） · internal/gfx（Painter / Tape）
 NSGo 原生 Canvas                    internal/raster（离屏 PNG）
 ```
 
-严格的单向依赖关系见[接口类型与模块边界](docs/rules/interfaces-and-boundaries.md)；十层画布、失效边界和按需挂载见[渲染分层与性能红线](docs/rules/render-and-performance.md)。
+严格的单向依赖关系由 [boundary_test.go](boundary_test.go) 机械门禁校验；渲染分层红线与验证入口见 [AGENTS.md](AGENTS.md)。
 
 KLineChart 的上游实现为 Apache-2.0；本项目借鉴架构与行为，使用独立的 Go 实现，保留本仓库的 MIT 许可证。不自动连接行情源、不复制上游 JavaScript API；已有能力和明确未移植项见[兼容矩阵](docs/COMPATIBILITY.md)。
 
@@ -151,10 +151,10 @@ go run ./examples/workstation -csv /path/to/bars.csv -symbol SAMPLE -interval 1d
 
 ### 工程协作与架构文档
 
-日常开发与 AI 辅助协作请从精简入口 [AGENTS.md](AGENTS.md) 开始，按任务场景按需查阅 `docs/rules/` 规范模块与 `docs/adr/` 架构决策记录：
+日常开发与 AI 辅助协作请从唯一入口 [AGENTS.md](AGENTS.md) 开始，静态边界由 [boundary_test.go](boundary_test.go) 自动校验：
 
-- [AGENTS.md](AGENTS.md)：核心红线、目录速查、验证命令与按需规范路由
-- [目录与命名契约](docs/rules/directory-and-naming.md) / [接口类型与模块边界](docs/rules/interfaces-and-boundaries.md) / [渲染分层与性能红线](docs/rules/render-and-performance.md) / [数据与扩展开发规范](docs/rules/data-and-extensions.md) / [测试、宿主与发布门禁](docs/rules/testing-and-release.md)
+- [AGENTS.md](AGENTS.md)：核心红线、真相源索引与验证命令
+- [boundary_test.go](boundary_test.go)：10 包依赖矩阵、公开 API 隔离、命名与目录门禁
 - [架构决策记录（ADR 索引）](docs/adr/README.md)
 
 ### 外部历史 + 实时行情
@@ -202,4 +202,4 @@ v1.0.0 候选（提交 `dd09c7a`，tree `af68ae2`，2026-12-23）正式六轮结
 
 默认输出 `winbench-report.md` 报告，历史实测结果见[绘制性能复验](docs/PERFORMANCE.md)。分发二进制时随包附带实际项目及依赖的许可证与 NOTICE；可用 `go version -m <binary>` 核对二进制的模块列表，并独立列出嵌入资源和原生运行依赖。
 
-> 托管 CI 的 Windows 构建不代表实机交互或性能；完整验收口径见[测试、宿主与发布门禁](docs/rules/testing-and-release.md)与[Go 宿主集成](docs/INTEGRATION.md)。
+> 托管 CI 的 Windows 构建不代表实机交互或性能；完整验收口径见[兼容矩阵与发布门禁](docs/COMPATIBILITY.md)与[Go 宿主集成](docs/INTEGRATION.md)。

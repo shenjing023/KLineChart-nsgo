@@ -18,7 +18,7 @@
 ## 后果与权衡
 
 - **收益**：热路径零锁开销；布局、绘制与命中始终读取同一帧一致快照；彻底消除品种切换竞态与动态分屏重建循环。
-- **代价**：宿主必须在接入层显式使用 `Scope.Post`、保存 `generation` 与处理 `core.Untracked`（已写入 `docs/INTEGRATION.md` 与 `docs/rules/testing-and-release.md`）。
+- **代价**：宿主必须在接入层显式使用 `Scope.Post`、保存 `generation` 与处理 `core.Untracked`（已写入 `docs/INTEGRATION.md` 与 `AGENTS.md`，并由 `boundary_test.go` 做 AST 门禁）。
 
 ## 代码落点
 
