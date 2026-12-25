@@ -5,7 +5,7 @@
 ## 1. 模块口径与版本策略
 
 - **模块路径**：保持 `module github.com/shenjing023/KLineChart-nsgo`（不加 `/v2` 后缀，不发布 `v2.0.0` Git 标签，详见 [ADR-0008](adr/0008-refactor-scope-and-overlay-document-schema.md) 与 [ADR-0013](adr/0013-public-api-boundary.md)）。外部宿主按主干目标提交 SHA、伪版本或本地 `replace` 消费。
-- **公开边界与零拷贝值叶子包**：纯值结构与枚举收敛于零第三方依赖公开叶子包 `github.com/shenjing023/KLineChart-nsgo/model`，根包 `github.com/shenjing023/KLineChart-nsgo` 通过 Go 类型别名（`type Bar = model.Bar` 等）零拷贝透出全部值类型与常量（详见 [ADR-0014](adr/0014-model-leaf-single-factory-and-cow-undo.md)）。外部宿主仅导入根包即可使用完整公开 API，零接触 `internal/*`。`Options` 与 `Theme` 保持值可比较性与既有 10 字段位置布局。
+- **公开边界与零拷贝值叶子包**：纯值结构与枚举收敛于零第三方依赖公开叶子包 `github.com/shenjing023/KLineChart-nsgo/model`，根包 `github.com/shenjing023/KLineChart-nsgo` 通过 Go 类型别名（`type Bar = model.Bar` 等）零拷贝透出全部值类型与常量（详见 [ADR-0014](adr/0014-model-leaf-single-factory-and-cow-undo.md)）。外部宿主仅导入根包即可使用完整公开 API，零接触 `internal/*`。`Options`（6 字段）与 `Theme`（10 字段）保持值可比较性与各自既有位置布局。
 
 ## 2. 公开 API 清单（按职责分组）
 
@@ -32,11 +32,14 @@
 - 独立引擎与自定义节点：`ComputeEngine`、`NewComputeEngine`、`ComputeInputKind`、`ComputeInput`、`NodeOutput`、`PlotKind`、`ComputePlotSpec`、`ComputeBarView`、`ComputeSeriesView`、`ComputeOutputWriter`、`ComputeKernel`、`ComputeNodeSpec`（含值语义方法 `WithID`/`WithInput`/`Output`）
 - 单一指标工厂与图表挂载：`NewMA`、`NewEMA`、`NewBOLL`、`NewMACD`、`NewRSI`、`NewRSIWilder`、`NewKDJ`、`NewVOLMA`、`NewSAR`、`NewOBV`、`NewCCI`、`NewWR`、`NewATR`、`NewDMI`、`NewVWAP`、`(*Chart).RegisterIndicator`、`(*Chart).AddIndicator`、`(*Chart).AddIndicatorOnAxis`、`(*Chart).RemoveIndicator`、`(*Chart).IndicatorValue`、`(*Chart).AddComputeNode`、`(*Chart).ComputeValue`（对固定 OHLCV 输入的指标调用 `WithInput` 会在注册或加入 DAG 时返回 `ErrIndicator`；图表直接注册节点的 ID 不得为空或以 `ind:`、`__builtin_` 开头，非法注册返回 `ErrIndicator` 且不改变既有状态。宿主应迁移此前占用保留前缀的注册名及依赖引用；合法上游引用与独立 `ComputeEngine` 的名称不受此限制）
 
+- 独立引擎方法：`Len`、`ReplaceBars`、`PrependBars`、`UpdateBar`、`AddNode`、`UpdateNode`、`RemoveNode`、`Acquire`、`Release`、`SetTimezone`、`Value`、`ValueByTime`。
+
 ### 2.5 正交工具、开放覆盖层插件与 Version 2 持久化
-- 插件接口与值类型：`Anchor`、`OverlayStyle`、`Overlay`、`OverlayDocument`（`OverlayDocumentVersion = 2`）、`SnapResult`、`OverlayRect`、`OverlaySegment`、`OverlayPainter`、`OverlayFrame`（含 `AnchorToScreen`/`ScreenToAnchor`/`DeltaBars`/`ShiftAnchor`/`SnapPoint`/`MeasureTextWidth`）、`OverlaySpec`
+- 插件接口与值类型：`Anchor`、`OverlayStyle`、`Overlay`、`OverlayDocument`（`OverlayDocumentVersion = 2`）、`SnapResult`、`OverlayRect`、`OverlaySegment`、`OverlayPainter`、`OverlayFrame`（含 `PlotBounds`/`Precision`/`AnchorToScreen`/`ScreenToAnchor`/`DeltaBars`/`ShiftAnchor`/`SnapPoint`/`MeasureTextWidth`）、`OverlaySpec`
 - 10 种内置常量：`OverlayHorizontalLine`、`OverlayVerticalLine`、`OverlayTrendLine`、`OverlayRayLine`、`OverlayExtendedLine`、`OverlayHorizontalRay`、`OverlayRectangle`、`OverlayParallelChannel`、`OverlayFibonacciRetracement`、`OverlayTextAnnotation`
 - 覆盖层与工具操作：`ToolMode`（`ToolIdle` / `ToolDrawing` / `ToolMeasure` / `ToolBoxZoom`）、`MagnetMode`（`MagnetOff` / `MagnetWeak` / `MagnetStrong`）、`(*Chart).RegisterOverlay`、`(*Chart).AddOverlay`、`(*Chart).UpdateOverlay`、`(*Chart).RemoveOverlay`、`(*Chart).ClearOverlays`、`(*Chart).SelectedOverlay`、`(*Chart).SelectOverlay`、`(*Chart).SnapshotOverlays`、`(*Chart).RestoreOverlays`、`(*Chart).Undo`、`(*Chart).Redo`、`(*Chart).CanUndo`、`(*Chart).CanRedo`、`(*Chart).SetTool`、`(*Chart).ActiveTool`、`(*Chart).ActiveDrawingKind`、`(*Chart).SetMagnetMode`、`(*Chart).MagnetMode`、`(*Chart).CancelMeasure`
 
+- `DeltaBars(startPt, curPt PlotPoint) int` 返回相同投影下的整数槽位差（含未来留白、全景），无效坐标返回零；插件整图拖动通过 `ShiftAnchor` 移动初始锚点，保持 ID、Kind、Pane、Axis 不变。
 - 框选缩放按绘图区内至少 8 逻辑点的横向选区与真实可见数据的交集执行；交集不足两根不缩放，左右拖动结果一致。
 
 ### 2.6 多图联动与纯 Go PNG 导出
@@ -72,3 +75,5 @@
 覆盖层撤销/重做的 4 MiB 非活动历史快照预算在每次状态转换后强制检查；超限先驱逐最早条目，单个超过预算的非活动快照也会被丢弃。
 
 标记显示契约：`BarMarker` 不参与量程计算。主图默认轴锚定 High/Low，成交量默认轴锚定量柱顶端/零基线，其他轴从目标轴边缘向内布局。同轴同柱同侧堆叠；空间不足优先显示图形，纯文字仅在可读范围显示，不改写原始数据。
+
+旧版 v1 文档须由宿主先完整转换并验证，再保存新版；具体 kind、锚点、窗格/轴与样式迁移见[接入指南](INTEGRATION.md)。

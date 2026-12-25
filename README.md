@@ -9,11 +9,11 @@
 - 十字光标和三态 OHLCV 信息框（悬浮 / 固定顶栏 / 隐藏）、多图表联动控制器（`SyncGroup`，支持跨周期时间戳对齐与可选时间范围联动）、横向拖动、滚轮（可调灵敏度）与触摸捏合缩放、框选区间放大（按钮或 `Shift + 拖动`）、右轴手势缩放与双击复位、多窗格分割线拖拽改高度与折叠/最大化，以及返回最新行情。
 - 成批设置历史、更新当前 K 线、追加新 K 线。停在最新位置时自动跟随，查看历史时保持视窗。
 - 十种原生绘图：水平线、趋势线段、垂直线、矩形（半透明填充）、斐波那契回撤（色带填充）、射线、无限直线、水平射线、三点平行通道和文字标注，支持 OHLC 弱/强磁铁吸附、价格/时间区间测距尺、单图样式/锁定/显隐与 200 步画线撤销/重做（`Ctrl+Z` / `Ctrl+Y`），按数据坐标编辑并保存；支持 K 线事件标记层（买卖箭头、点/方标、文本与同柱自动堆叠）、成交量自定义着色/空心柱回调与空闲悬停高亮（画线轮廓/端点、窗格分割线）。
-- Go 指标注册、参数化指标工厂与热更新，内置 13 个指标（MACD / EMA / BOLL / RSI / RSI-WILDER / KDJ / VOL-MA / SAR / OBV / CCI / WR / ATR / DMI），图上切换附图；纯 Go 零 CGO 离屏快照导出（`ExportImage` / `ExportPNG`）；独立 CSV 历史和实时管道输入。
+- Go 指标注册、参数化指标工厂与重新挂载，内置 13 个指标（MACD / EMA / BOLL / RSI / RSI-WILDER / KDJ / VOL-MA / SAR / OBV / CCI / WR / ATR / DMI），图上切换附图；纯 Go 零 CGO 离屏快照导出（`ExportImage` / `ExportPNG`）；独立 CSV 历史和实时管道输入。
 
 ## 运行示例
 
-需要 Go 1.27.5 或更新版本。示例内置模拟数据，不需要外部行情服务。
+项目工具链锁定 Go 1.27.5、NSGo v0.7.0。示例内置模拟数据，不需要外部行情服务。
 
 ```sh
 go run ./examples/basic
@@ -25,7 +25,7 @@ go test ./...
 
 ## 最小可运行示例
 
-将以下代码保存为 `main.go` 后执行 `go run .`。图表使用内置模拟数据，窗口内可直接拖动、缩放和悬停：
+在独立 Go 宿主模块（不要放入本仓库根包）按[接入指南](docs/INTEGRATION.md)添加依赖后，将以下代码保存为 `main.go`，执行 `go run .`。图表使用内置模拟数据，窗口内可直接拖动、缩放和悬停：
 
 ```go
 package main
@@ -82,10 +82,10 @@ Windows 11 x64 上由 `scripts/capture_workstation.ps1 -AllSkins -Scales 100,125
 
 | KLineChart 的职责 | 此实现 |
 | --- | --- |
-| Chart 调度数据、视窗和输入 | `chart.go`，创建 NSGo 组件并接收手势 |
-| Store 持有行情及指标结果 | `internal/chartcore/store.go`、`indicator.go`，校验 OHLCV、维护行情和指标缓存 |
-| Pane 与坐标轴负责窗格、可见区和坐标转换 | `internal/chartcore/viewport.go`、`geometry.go`，管理稳定窗格和共享时间坐标 |
-| View / Widget / Figure 负责绘图 | `render*.go`，底图、实时尾区、绘图和光标分层，记录为 NSGo Canvas 命令 |
+| Chart 调度数据、视窗和输入 | `chart.go`、`view.go`：公开外观、NSGo 挂载与修订信号 |
+| Store 持有行情及指标结果 | `internal/data`：分块 OHLCV 列存及 LOD；`internal/compute`：计算 DAG 和输出列存 |
+| Pane 与坐标轴负责窗格、可见区和坐标转换 | `internal/scene`：多窗格、多轴模型、视窗、跨标的对齐与混合数据锚点 |
+| Widget / Figure 负责交互和绘图 | `internal/interact`：正交 HSM、命中、覆盖层插件与撤销；`internal/render`：按 Scope 录制绘图命令；`internal/raster`：离屏光栅化和 PNG |
 
 分层自上而下如下：
 
@@ -93,24 +93,24 @@ Windows 11 x64 上由 `scripts/capture_workstation.ps1 -AllSkins -Scales 100,125
 宿主 NSGo 根节点（cx.Post 回投、布局、窗口）
         │ 指针 / 滚轮 / 键盘 / 手势事件
         ▼
-输入与悬停：input.go（手势归属、工具与平移） · hover.go（命中 Memo）
-        │ 状态写入与信号
+根包 klinechart（公开 API、chart.go / view.go 装配与修订信号）
+        │ 行情 / 计算 / 场景 / 交互
         ▼
-图表状态：chart.go · series.go · history.go · panes.go · indicator.go
-          overlays.go · markers.go · sync.go · export.go
-        │ 快照与有效量程
+model（公开纯值叶子包）
+internal/data（分块行情 + LOD） · internal/compute（计算 DAG）
+internal/scene（多轴、视窗、坐标） · internal/interact（HSM、覆盖层）
+        │ FrameState 快照
         ▼
-纯 Go 内核 internal/chartcore：Store · Viewport/Projection
-          Geometry/PriceScale · Ticks · IndicatorSeries（仅标准库）
-        │ 坐标帧
-        ▼
-绘制层：render.go / render_*.go · legends.go · crosshair.go · measure.go
-        -plot（底图） -tail（尾区） -pan（拖动保留条带）
-        -drawings · -hover（按需挂载） -measure · -crosshair-x/y · -cursor
-        │ Canvas 命令
-        ▼
-NSGo 原生 Canvas（无 WebView、无 CGO）
+internal/render（Pipeline / Scope） · internal/gfx（Painter / Tape）
+      十层画布（自底向上，六个可选层按需挂载）
+      -plot · -tail · -pan · -chrome · -last-price · -drawings
+      -measure · -interact · -tooltip-fixed · -cursor
+        │                               │
+        ▼                               ▼
+NSGo 原生 Canvas                    internal/raster（离屏 PNG）
 ```
+
+严格的单向依赖关系见[接口类型与模块边界](docs/rules/interfaces-and-boundaries.md)；十层画布、失效边界和按需挂载见[渲染分层与性能红线](docs/rules/render-and-performance.md)。
 
 KLineChart 的上游实现为 Apache-2.0；本项目借鉴架构与行为，使用独立的 Go 实现，保留本仓库的 MIT 许可证。不自动连接行情源、不复制上游 JavaScript API；已有能力和明确未移植项见[兼容矩阵](docs/COMPATIBILITY.md)。
 

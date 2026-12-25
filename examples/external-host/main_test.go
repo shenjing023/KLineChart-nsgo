@@ -577,3 +577,170 @@ func TestExternalHostBodyDragMatchesBuiltinSlots(t *testing.T) {
 		app.Settle()
 	}
 }
+
+// TestDocumentedHostWorkflow executes the current public guide's loading,
+// indicator, dual-axis, tool, custom plugin, persistence, removal and export
+// recipes in an independent module with the real NSGo headless driver.
+func TestDocumentedHostWorkflow(t *testing.T) {
+	bars := generateBars(time.Date(2026, 1, 5, 0, 0, 0, 0, shanghaiLocation()), 120, 0, 100)
+	var primary *chart.Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		primary = chart.New(cx, chart.Options{Height: 650, TestID: "docs-flow", Timezone: shanghaiLocation()})
+		must := func(err error) {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		epoch, err := primary.SetSeries(chart.Series{Symbol: "SAMPLE", Interval: "1d"}, bars)
+		must(err)
+		// Current guide's distinct definition and instance IDs.
+		def, err := chart.NewEMA(12, 26)
+		must(err)
+		must(primary.RegisterIndicator("EMA-HOST", def))
+		must(primary.AddPane(chart.PaneOptions{ID: "study", Label: "Study"}))
+		must(primary.AddIndicator("ema-host", "EMA-HOST", "study"))
+		// Independent Y axis for the comparison series.
+		must(primary.AddAxis(chart.PricePane, chart.AxisOptions{ID: "left", Side: chart.AxisLeft, Mode: chart.ScaleLinear}))
+		compare := append([]chart.Bar(nil), bars...)
+		for i := range compare {
+			compare[i].Open *= 40
+			compare[i].High *= 40
+			compare[i].Low *= 40
+			compare[i].Close *= 40
+		}
+		must(primary.AddCompareSeries("compare", chart.PricePane, "left", chart.AlignExact, core.RGBA(0x38bc95, 1), "Index", compare))
+		must(primary.SetAxisMode(chart.PricePane, "left", chart.ScalePercent))
+		must(primary.SetAxisManualScale(chart.PricePane, "left", nil))
+		must(primary.SetTooltipMode(chart.TooltipNone))
+		must(primary.RegisterOverlay(riskRewardSpec{}))
+		last := bars[len(bars)-1]
+		must(primary.UpdateSeries(epoch, last))
+		return primary.View()
+	}, nsgotest.Size(1280, 720))
+	app.Settle()
+	var start, end core.Point
+	app.Post(func() {
+		primary.ZoomAt(60, 1)
+		if _, ok := primary.IndicatorValue("ema-host", bars[119].Timestamp, 0); !ok {
+			t.Fatal("indicator missing")
+		}
+		if err := primary.RemovePane("study"); !errors.Is(err, chart.ErrPane) {
+			t.Fatalf("active series deletion should fail, got %v", err)
+		}
+		if err := primary.RemoveAxis(chart.PricePane, "left"); !errors.Is(err, chart.ErrAxis) {
+			t.Fatalf("active compare deletion should fail, got %v", err)
+		}
+		primary.SetTool(chart.ToolDrawing, chart.OverlayTrendLine)
+		if primary.ActiveDrawingKind() != chart.OverlayTrendLine {
+			t.Fatal("documented SetTool failed")
+		}
+		primary.SetTool(chart.ToolIdle, "")
+		points := []chart.Anchor{{Timestamp: bars[80].Timestamp, Value: bars[80].Low}, {Timestamp: bars[100].Timestamp, Value: bars[100].High}}
+		if err := primary.AddOverlay(chart.Overlay{ID: "rr", Kind: "host_risk_reward", Pane: chart.PricePane, Points: points, Props: json.RawMessage(`{"ratio":2}`)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := primary.AddOverlay(chart.Overlay{ID: "study-line", Kind: chart.OverlayHorizontalLine, Pane: "study", Points: []chart.Anchor{{Timestamp: bars[100].Timestamp, Value: bars[100].Close}}}); err != nil {
+			t.Fatal(err)
+		}
+		p0, ok0 := primary.DataToScreen(chart.DataPoint{Pane: chart.PricePane, Timestamp: points[0].Timestamp, Value: points[0].Value})
+		p1, ok1 := primary.DataToScreen(chart.DataPoint{Pane: chart.PricePane, Timestamp: points[1].Timestamp, Value: points[1].Value})
+		if !ok0 || !ok1 {
+			t.Fatal("missing coordinate")
+		}
+		start = core.Point{X: core.Points((p0.X + p1.X) / 2), Y: core.Points((p0.Y + p1.Y) / 2)}
+		end = core.Point{X: start.X + core.Points((p1.X-p0.X)*3/20), Y: start.Y}
+	})
+	app.Settle()
+	app.MouseDownAt("id:docs-flow", start, core.MouseButtonLeft)
+	app.HoverAt("id:docs-flow", end)
+	app.MouseUpAt("id:docs-flow", end, core.MouseButtonLeft)
+	app.Post(func() {
+		doc := primary.SnapshotOverlays()
+		if got := doc.Overlays[0].Points[0].Timestamp; got != bars[83].Timestamp {
+			t.Fatalf("plugin drag timestamp=%d want %d", got, bars[83].Timestamp)
+		}
+		raw, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		primary.ClearOverlays()
+		var restored chart.OverlayDocument
+		if err := json.Unmarshal(raw, &restored); err != nil {
+			t.Fatal(err)
+		}
+		if err := primary.RestoreOverlays(restored); err != nil {
+			t.Fatal(err)
+		}
+		legacy := restored
+		legacy.Version = 1
+		if err := primary.RestoreOverlays(legacy); !errors.Is(err, chart.ErrInvalidDocument) {
+			t.Fatalf("version 1: %v", err)
+		}
+		if err := primary.RestoreOverlays(chart.OverlayDocument{Version: 2}); !errors.Is(err, chart.ErrInvalidDocument) {
+			t.Fatalf("missing overlays: %v", err)
+		}
+		actual, err := json.Marshal(primary.SnapshotOverlays())
+		if err != nil || !bytes.Equal(raw, actual) {
+			t.Fatal("restore and reject operations did not preserve valid v2 data")
+		}
+		if !primary.RemoveIndicator("ema-host") {
+			t.Fatal("indicator removal failed")
+		}
+		if err := primary.RemovePane("study"); err != nil {
+			t.Fatal(err)
+		}
+		after := primary.SnapshotOverlays()
+		if len(after.Overlays) != 1 || after.Overlays[0].ID != "rr" {
+			t.Fatalf("pane removal did not cascade: %+v", after)
+		}
+		if !primary.RemoveCompareSeries("compare") {
+			t.Fatal("compare removal failed")
+		}
+		if err := primary.RemoveAxis(chart.PricePane, "left"); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		if err := primary.ExportPNG(&out, chart.ExportOptions{Width: 800, Height: 500, PixelRatio: 1.5}); err != nil {
+			t.Fatal(err)
+		}
+		im, err := png.Decode(&out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if im.Bounds().Dx() != 1200 || im.Bounds().Dy() != 750 {
+			t.Fatalf("PNG dims=%v", im.Bounds())
+		}
+	})
+	app.Settle()
+}
+
+// Compile the actual README snippet rather than a second, potentially stale
+// copy. The external module supplies the public dependency via its replace.
+func TestReadmeMinimalExampleCompiles(t *testing.T) {
+	raw, err := os.ReadFile("../../README.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rest, ok := bytes.Cut(raw, []byte("## 最小可运行示例"))
+	if !ok {
+		t.Fatal("README minimal example heading missing")
+	}
+	_, rest, ok = bytes.Cut(rest, []byte("```go\n"))
+	if !ok {
+		t.Fatal("README example opening fence missing")
+	}
+	src, _, ok := bytes.Cut(rest, []byte("\n```"))
+	if !ok {
+		t.Fatal("README example closing fence missing")
+	}
+	temp := t.TempDir()
+	path := filepath.Join(temp, "main.go")
+	if err := os.WriteFile(path, src, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("go", "build", "-o", filepath.Join(temp, "example.exe"), path)
+	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("documented minimal program failed to compile: %v\n%s", err, out)
+	}
+}
