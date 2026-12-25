@@ -30,7 +30,7 @@
 
 ### 2.4 统一计算 DAG 与指标扩展
 - 独立引擎与自定义节点：`ComputeEngine`、`NewComputeEngine`、`ComputeInputKind`、`ComputeInput`、`NodeOutput`、`PlotKind`、`ComputePlotSpec`、`ComputeBarView`、`ComputeSeriesView`、`ComputeOutputWriter`、`ComputeKernel`、`ComputeNodeSpec`（含值语义方法 `WithID`/`WithInput`/`Output`）
-- 单一指标工厂与图表挂载：`NewMA`、`NewEMA`、`NewBOLL`、`NewMACD`、`NewRSI`、`NewRSIWilder`、`NewKDJ`、`NewVOLMA`、`NewSAR`、`NewOBV`、`NewCCI`、`NewWR`、`NewATR`、`NewDMI`、`NewVWAP`、`(*Chart).RegisterIndicator`、`(*Chart).AddIndicator`、`(*Chart).AddIndicatorOnAxis`、`(*Chart).RemoveIndicator`、`(*Chart).IndicatorValue`、`(*Chart).AddComputeNode`、`(*Chart).ComputeValue`（对固定 OHLCV 输入的指标调用 `WithInput` 会在注册或加入 DAG 时返回 `ErrIndicator`）
+- 单一指标工厂与图表挂载：`NewMA`、`NewEMA`、`NewBOLL`、`NewMACD`、`NewRSI`、`NewRSIWilder`、`NewKDJ`、`NewVOLMA`、`NewSAR`、`NewOBV`、`NewCCI`、`NewWR`、`NewATR`、`NewDMI`、`NewVWAP`、`(*Chart).RegisterIndicator`、`(*Chart).AddIndicator`、`(*Chart).AddIndicatorOnAxis`、`(*Chart).RemoveIndicator`、`(*Chart).IndicatorValue`、`(*Chart).AddComputeNode`、`(*Chart).ComputeValue`（对固定 OHLCV 输入的指标调用 `WithInput` 会在注册或加入 DAG 时返回 `ErrIndicator`；图表直接注册节点的 ID 不得为空或以 `ind:`、`__builtin_` 开头，非法注册返回 `ErrIndicator` 且不改变既有状态。宿主应迁移此前占用保留前缀的注册名及依赖引用；合法上游引用与独立 `ComputeEngine` 的名称不受此限制）
 
 ### 2.5 正交工具、开放覆盖层插件与 Version 2 持久化
 - 插件接口与值类型：`Anchor`、`OverlayStyle`、`Overlay`、`OverlayDocument`（`OverlayDocumentVersion = 2`）、`SnapResult`、`OverlayRect`、`OverlaySegment`、`OverlayPainter`、`OverlayFrame`（含 `AnchorToScreen`/`ScreenToAnchor`/`ShiftAnchor`/`SnapPoint`/`MeasureTextWidth`）、`OverlaySpec`
