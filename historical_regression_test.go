@@ -3,6 +3,7 @@ package klinechart
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -222,5 +223,96 @@ func TestHistoricalV1AxisPanSlabAndSyncGuards(t *testing.T) {
 	}
 	if app.Find("id:guard-2-plot").Drawing != c2Plot {
 		t.Fatal("clearing remote sync cursor re-recorded c2-plot")
+	}
+}
+
+func TestTailHandoffOffscreenAppend(t *testing.T) {
+	for _, delta := range []int{-20, -21, -100} {
+		t.Run(fmt.Sprint(delta), func(t *testing.T) {
+			bars := makeTestBars(302)
+			var c *Chart
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				c = New(cx, Options{Height: 400, TestID: "handoff"})
+				if err := c.SetData(bars[:300]); err != nil {
+					t.Fatal(err)
+				}
+				c.SetRightOffsetBars(20)
+				c.SetLastPriceLineVisible(true)
+				c.SetPaneLegendsVisible(true)
+				_ = c.SetTooltipMode(TooltipFixed)
+				c.SetVolumeStyle(func(b Bar, i int) VolumeStyle {
+					if i == 299 {
+						return VolumeStyle{Color: core.RGBA(0xCC33FF, 1), Custom: true}
+					}
+					return VolumeStyle{}
+				})
+				return c.View()
+			}, nsgotest.Size(900, 400))
+			app.Settle()
+			app.Post(func() { c.PanBars(delta) })
+			app.Settle()
+			colorCount := func() int {
+				count := 0
+				for _, layer := range []string{"plot", "tail"} {
+					canvases := app.Query("id:handoff-" + layer)
+					if len(canvases) == 0 || canvases[0].Drawing == nil {
+						continue
+					}
+					for _, op := range canvases[0].Drawing.Ops {
+						if op.Color == core.RGBA(0xCC33FF, 1) {
+							count++
+						}
+					}
+				}
+				return count
+			}
+			wantColor := 0
+			if delta == -20 {
+				wantColor = 1
+			}
+			if got := colorCount(); got != wantColor {
+				t.Fatalf("before append: unique volume color = %d, want %d", got, wantColor)
+			}
+			before := c.VisibleRange()
+			plot := app.Find("id:handoff-plot").Drawing
+			app.Post(func() {
+				if err := c.UpdateBar(bars[300]); err != nil {
+					t.Fatal(err)
+				}
+			})
+			app.Settle()
+			got := app.Find("id:handoff-plot").Drawing
+			if (got != plot) != (delta == -20) {
+				t.Fatalf("delta %d: visible %v -> %v; plot handoff changed = %v", delta, before, c.VisibleRange(), got != plot)
+			}
+			if before != c.VisibleRange() {
+				t.Fatal("append moved historical viewport")
+			}
+			if count := colorCount(); count != wantColor {
+				t.Fatalf("first append: unique volume color = %d, want %d", count, wantColor)
+			}
+			app.Post(func() {
+				if err := c.UpdateBar(bars[301]); err != nil {
+					t.Fatal(err)
+				}
+			})
+			app.Settle()
+			if app.Find("id:handoff-plot").Drawing != got {
+				t.Fatal("second append re-recorded plot")
+			}
+			if count := colorCount(); count != wantColor {
+				t.Fatalf("second append: unique volume color = %d, want %d", count, wantColor)
+			}
+			app.Post(func() { c.invalidateAll() })
+			app.Settle()
+			if count := colorCount(); count != wantColor {
+				t.Fatalf("full refresh: unique volume color = %d, want %d", count, wantColor)
+			}
+			app.Post(func() { c.ScrollToLatest() })
+			app.Settle()
+			if !c.FollowingLatest() {
+				t.Fatal("following not restored")
+			}
+		})
 	}
 }

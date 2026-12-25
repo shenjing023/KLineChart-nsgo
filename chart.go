@@ -496,8 +496,19 @@ func (c *Chart) UpdateBar(b Bar) error {
 	}
 
 	if !c.vp.Following() && !c.vp.FitAll() && beforeSnap.Layout != nil {
-		afterVis := c.vp.Projection(beforeSnap.Layout.PlotWidth).Visible()
+		afterProjection := c.vp.Projection(beforeSnap.Layout.PlotWidth)
+		afterVis := afterProjection.Visible()
 		if afterVis.From < afterVis.To && c.store.Len()-1 >= afterVis.To {
+			// An append may move the old tail into the base plot without changing the visible range.
+			afterLayout := *beforeSnap.Layout
+			if appended {
+				afterLayout.Time = afterProjection
+				if render.ComputeTailRegion(*beforeSnap.Layout, nBefore).Valid && !render.ComputeTailRegion(afterLayout, c.store.Len()).Valid {
+					c.clearPanSlab()
+					c.commit(gfx.DirtyData | gfx.DirtyViewport | gfx.DirtyScale)
+					return nil
+				}
+			}
 			// Off-screen append or replacement while browsing history leaves the visible plot untouched,
 			// while still synchronizing latest-bar readouts (last price, legends, fixed tooltip).
 			if c.showLastPrice || c.showLegends || c.tooltipMode == TooltipFixed {
