@@ -23,9 +23,10 @@ func naiveRangeAgg(bars []Bar, from, to int) RangeSummary {
 		SumVolume: bars[from].Volume,
 		FirstOpen: bars[from].Open,
 		LastClose: bars[to-1].Close,
-		MinIndex:  from,
-		MaxIndex:  from,
-		Valid:     true,
+		MinClose:  bars[from].Close, MaxClose: bars[from].Close, MinCloseIndex: from, MaxCloseIndex: from,
+		MinIndex: from,
+		MaxIndex: from,
+		Valid:    true,
 	}
 	for i := from + 1; i < to; i++ {
 		if bars[i].Low < out.MinLow {
@@ -35,6 +36,14 @@ func naiveRangeAgg(bars []Bar, from, to int) RangeSummary {
 		if bars[i].High > out.MaxHigh {
 			out.MaxHigh = bars[i].High
 			out.MaxIndex = i
+		}
+		if bars[i].Close < out.MinClose {
+			out.MinClose = bars[i].Close
+			out.MinCloseIndex = i
+		}
+		if bars[i].Close > out.MaxClose {
+			out.MaxClose = bars[i].Close
+			out.MaxCloseIndex = i
 		}
 		if bars[i].Volume > out.MaxVolume {
 			out.MaxVolume = bars[i].Volume
@@ -48,6 +57,7 @@ func assertRangeSummaryEqual(t *testing.T, got, want RangeSummary) {
 	t.Helper()
 	if got.Valid != want.Valid ||
 		got.MinIndex != want.MinIndex || got.MaxIndex != want.MaxIndex ||
+		got.MinClose != want.MinClose || got.MaxClose != want.MaxClose || got.MinCloseIndex != want.MinCloseIndex || got.MaxCloseIndex != want.MaxCloseIndex ||
 		got.MinLow != want.MinLow || got.MaxHigh != want.MaxHigh ||
 		got.MaxVolume != want.MaxVolume || got.FirstOpen != want.FirstOpen ||
 		got.LastClose != want.LastClose {
@@ -247,5 +257,81 @@ func BenchmarkStoreQueryLOD100K(b *testing.B) {
 	for b.Loop() {
 		buf = s.QueryLODInto(0, 100_000, 300, buf)
 		benchLODSink = buf
+	}
+}
+
+func TestExactLODBucketEdgesAndCloseOrder(t *testing.T) {
+	const step = 60_000
+	bars := makeBars(1_700_000_000_000, 10000, step)
+	var s Store
+	if err := s.Replace(bars[300:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Prepend(bars[:300]); err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []int{63, 64, 65} {
+		from, to := 3, 3+w*100
+		got := s.QueryLOD(from, to, 100)
+		if len(got) != 100 {
+			t.Fatalf("width=%d len=%d", w, len(got))
+		}
+		for i, b := range got {
+			if b.From != from+i*w || b.To != from+(i+1)*w {
+				t.Fatalf("width=%d bucket=%+v", w, b)
+			}
+			want := naiveRangeAgg(bars, b.From, b.To)
+			if b.MinClose != want.MinClose || b.MaxClose != want.MaxClose || b.MinCloseIndex != want.MinCloseIndex || b.MaxCloseIndex != want.MaxCloseIndex || b.StartTime != bars[b.From].Timestamp || b.EndTime != bars[b.To-1].Timestamp {
+				t.Fatalf("wrong close/time extrema: %+v %+v", b, want)
+			}
+			if math.Abs(b.SumVolume-want.SumVolume) > 1e-6 {
+				t.Fatal("wrong volume")
+			}
+		}
+	}
+}
+
+func TestReplaceReuseAtomicTimeline(t *testing.T) {
+	bars := makeBars(1_700_000_000_000, 20000, 60_000)
+	var s Store
+	if err := s.Replace(bars); err != nil {
+		t.Fatal(err)
+	}
+	oldChunk := s.chunks[0]
+	oldRev, oldTime := s.Rev(), s.TimeRev()
+	bad := append([]Bar(nil), bars...)
+	bad[len(bad)-1].Close = math.NaN()
+	if err := s.Replace(bad); err == nil {
+		t.Fatal("invalid replace accepted")
+	}
+	if s.chunks[0] != oldChunk || s.Rev() != oldRev || s.TimeRev() != oldTime || s.Bar(0) != bars[0] || s.Bar(len(bars)-1) != bars[len(bars)-1] {
+		t.Fatal("invalid replace mutated store")
+	}
+	if err := s.Replace(bars); err != nil {
+		t.Fatal(err)
+	}
+	if s.chunks[0] != oldChunk {
+		t.Fatal("chunk not reused")
+	}
+	last := s.Bar(s.Len() - 1)
+	last.Volume++
+	oldTime = s.TimeRev()
+	if _, _, err := s.Update(last); err != nil {
+		t.Fatal(err)
+	}
+	if s.TimeRev() != oldTime {
+		t.Fatal("same timestamp changed time revision")
+	}
+	if err := s.Replace(bars[:11]); err != nil {
+		t.Fatal(err)
+	}
+	if s.Len() != 11 || s.Bar(10) != bars[10] {
+		t.Fatal("short replace wrong")
+	}
+	if err := s.Replace(bars); err != nil {
+		t.Fatal(err)
+	}
+	if s.Len() != len(bars) || s.Bar(len(bars)-1) != bars[len(bars)-1] {
+		t.Fatal("long replace wrong")
 	}
 }

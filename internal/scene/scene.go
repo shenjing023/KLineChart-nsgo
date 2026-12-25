@@ -252,7 +252,7 @@ type Model struct {
 
 	// Reusable scratch buffers for ComputeScales to avoid per-commit slice allocations.
 	lodBuf    []data.OHLCVBucket
-	cmpLodBuf []AlignedBucket
+	cmpCaches map[SeriesID]*AlignedLODCache
 	cmpIdxBuf []int
 }
 
@@ -585,6 +585,7 @@ func (m *Model) AddSeries(spec SeriesSpec) error {
 
 // RemoveSeries removes series id.
 func (m *Model) RemoveSeries(id SeriesID) bool {
+	delete(m.cmpCaches, id)
 	for i := range m.series {
 		if m.series[i].ID == id {
 			m.series = append(m.series[:i], m.series[i+1:]...)
@@ -628,7 +629,12 @@ func (m *Model) Panes() []PaneSpec {
 
 // Series returns a defensive copy of all configured series.
 func (m *Model) Series() []SeriesSpec {
-	return append([]SeriesSpec(nil), m.series...)
+	return m.SeriesInto(nil)
+}
+
+// SeriesInto returns a defensive copy while reusing caller-owned storage.
+func (m *Model) SeriesInto(dst []SeriesSpec) []SeriesSpec {
+	return append(dst[:0], m.series...)
 }
 
 func axisGutterWidth(a AxisSpec) float64 {
@@ -809,14 +815,15 @@ func (m *Model) ComputeScales(primary *data.Store, eng *compute.Engine, layout L
 		base    float64
 		hasBase bool
 	}
-	acc := make(map[AxisKey]*accum)
+	type entry struct {
+		key AxisKey
+		accum
+	}
+	var buf [16]entry
+	acc := buf[:0]
 	for _, p := range layout.Panes {
 		for _, a := range p.Axes {
-			acc[AxisKey{Pane: p.ID, Axis: a.Spec.ID}] = &accum{
-				spec: a.Spec,
-				low:  math.Inf(1),
-				high: math.Inf(-1),
-			}
+			acc = append(acc, entry{AxisKey{Pane: p.ID, Axis: a.Spec.ID}, accum{spec: a.Spec, low: math.Inf(1), high: math.Inf(-1)}})
 		}
 	}
 
@@ -833,8 +840,14 @@ func (m *Model) ComputeScales(primary *data.Store, eng *compute.Engine, layout L
 			continue
 		}
 		key := AxisKey{Pane: s.Pane, Axis: s.Axis}
-		st, ok := acc[key]
-		if !ok {
+		var st *accum
+		for i := range acc {
+			if acc[i].key == key {
+				st = &acc[i].accum
+				break
+			}
+		}
+		if st == nil {
 			continue
 		}
 		manual := st.spec.ManualScale != nil
@@ -881,8 +894,8 @@ func (m *Model) ComputeScales(primary *data.Store, eng *compute.Engine, layout L
 		case SourceCompareStore:
 			if primary != nil && s.Source.Store != nil && visible.To > visible.From {
 				if lodActive {
-					m.cmpLodBuf = AlignLODForPrimaryInto(primary, s.Source.Store, primaryBuckets, s.Align, m.cmpLodBuf)
-					for _, bk := range m.cmpLodBuf {
+					aligned := AlignCached(&m.cmpCaches, s.ID, primary, s.Source.Store, primaryBuckets, s.Align)
+					for _, bk := range aligned {
 						if !bk.Valid {
 							continue
 						}
@@ -917,7 +930,8 @@ func (m *Model) ComputeScales(primary *data.Store, eng *compute.Engine, layout L
 	}
 
 	result := make(map[AxisKey]PriceScale, len(acc))
-	for key, st := range acc {
+	for _, e := range acc {
+		key, st := e.key, e.accum
 		if st.spec.ManualScale != nil {
 			result[key] = PriceScale{
 				Low:  st.spec.ManualScale.Low,

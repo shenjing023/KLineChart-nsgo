@@ -2,16 +2,18 @@ package data
 
 // OHLCVBucket summarizes one contiguous sub-range of bars for panoramic LOD rendering.
 type OHLCVBucket struct {
-	From      int
-	To        int
-	StartTime int64
-	EndTime   int64
-	Open      float64
-	High      float64
-	Low       float64
-	Close     float64
-	MaxVolume float64
-	SumVolume float64
+	From                         int
+	To                           int
+	StartTime                    int64
+	EndTime                      int64
+	Open                         float64
+	High                         float64
+	Low                          float64
+	Close                        float64
+	MaxVolume                    float64
+	SumVolume                    float64
+	MinClose, MaxClose           float64
+	MinCloseIndex, MaxCloseIndex int
 }
 
 // QueryLOD compresses [from, to) into at most maxBuckets contiguous OHLCV buckets.
@@ -39,24 +41,46 @@ func (s *Store) QueryLODInto(from, to, maxBuckets int, dst []OHLCVBucket) []OHLC
 	if cap(dst) < buckets {
 		dst = make([]OHLCVBucket, 0, buckets)
 	}
+	baseStart := s.chunks[0].start
+	cIndex := (from + baseStart) >> ChunkShift
+	c := s.chunks[cIndex]
+	off := (from + baseStart) & ChunkMask
 	for k := range buckets {
 		bFrom := from + (k*n)/buckets
 		bTo := from + ((k+1)*n)/buckets
 		if bFrom >= bTo {
 			continue
 		}
-		sum := s.RangeAgg(bFrom, bTo)
+		// Walk the blocks monotonically, preserving the exact logical bucket
+		// edges and the same pyramid merging order as RangeAgg.
+		startTS := c.timestamps[off]
+		var endTS int64
+		var sum RangeSummary
+		remaining := bTo - bFrom
+		for remaining > 0 {
+			take := min(remaining, c.end-off)
+			mergeChunkRange(&sum, c, off, off+take, (cIndex<<ChunkShift)-baseStart)
+			endTS = c.timestamps[off+take-1]
+			off += take
+			remaining -= take
+			if off == c.end && (remaining > 0 || bTo < to) {
+				cIndex++
+				c = s.chunks[cIndex]
+				off = c.start
+			}
+		}
 		dst = append(dst, OHLCVBucket{
 			From:      bFrom,
 			To:        bTo,
-			StartTime: s.Timestamp(bFrom),
-			EndTime:   s.Timestamp(bTo - 1),
+			StartTime: startTS,
+			EndTime:   endTS,
 			Open:      sum.FirstOpen,
 			High:      sum.MaxHigh,
 			Low:       sum.MinLow,
 			Close:     sum.LastClose,
 			MaxVolume: sum.MaxVolume,
 			SumVolume: sum.SumVolume,
+			MinClose:  sum.MinClose, MaxClose: sum.MaxClose, MinCloseIndex: sum.MinCloseIndex, MaxCloseIndex: sum.MaxCloseIndex,
 		})
 	}
 	return dst

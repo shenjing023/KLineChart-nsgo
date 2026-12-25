@@ -4,7 +4,9 @@ package data
 import (
 	"errors"
 	"math"
+	"runtime"
 	"slices"
+	"sync"
 
 	"github.com/shenjing023/KLineChart-nsgo/model"
 )
@@ -49,7 +51,7 @@ func Finite(v float64) bool {
 }
 
 func finiteBounded(v float64) bool {
-	return Finite(v) && math.Abs(v) <= MaxMagnitude
+	return v >= -MaxMagnitude && v <= MaxMagnitude
 }
 
 // ValidateBar checks a single bar's numeric invariants.
@@ -79,15 +81,17 @@ func Validate(bars []Bar) error {
 
 // AggNode summarizes a contiguous slice of bars inside one chunk.
 type AggNode struct {
-	MinLow    float64
-	MaxHigh   float64
-	MaxVolume float64
-	SumVolume float64
-	FirstOpen float64
-	LastClose float64
-	MinPos    uint16
-	MaxPos    uint16
-	Valid     bool
+	MinLow                   float64
+	MaxHigh                  float64
+	MaxVolume                float64
+	SumVolume                float64
+	FirstOpen                float64
+	LastClose                float64
+	MinClose, MaxClose       float64
+	MinCloseOff, MaxCloseOff uint16
+	MinPos                   uint16
+	MaxPos                   uint16
+	Valid                    bool
 }
 
 type chunk struct {
@@ -251,6 +255,7 @@ func (s *Store) Volume(i int) float64 {
 
 // Replace atomically validates and replaces the entire series.
 func (s *Store) Replace(bars []Bar) error {
+	// No write, reuse, or worker launch until the entire input is valid.
 	if err := Validate(bars); err != nil {
 		return err
 	}
@@ -263,33 +268,47 @@ func (s *Store) Replace(bars []Bar) error {
 		s.timeRev++
 		return nil
 	}
-
-	if len(bars) <= ChunkSize {
-		c := newChunk(len(bars))
-		c.start = 0
-		c.end = len(bars)
-		c.writeBars(0, bars)
-		c.rebuildAllAgg()
-		s.chunks = []*chunk{c}
-		s.count = len(bars)
-		s.syncChunkBounds()
-		s.rev++
-		s.timeRev++
-		return nil
-	}
-
 	nChunks := (len(bars) + ChunkSize - 1) / ChunkSize
-	chunks := make([]*chunk, nChunks)
-	for ci := range nChunks {
+	if len(s.chunks) > nChunks {
+		clear(s.chunks[nChunks:])
+	}
+	chunks := slices.Grow(s.chunks[:0], nChunks)[:nChunks]
+	build := func(ci int) {
 		from := ci * ChunkSize
 		to := min(len(bars), from+ChunkSize)
 		size := ChunkSize
-		c := newChunk(size)
+		if nChunks == 1 {
+			size = len(bars)
+		}
+		c := chunks[ci]
+		if c == nil {
+			c = newChunk(size)
+		} else if len(c.timestamps) < size {
+			c.grow(size)
+		}
 		c.start = 0
 		c.end = to - from
 		c.writeBars(0, bars[from:to])
 		c.rebuildAllAgg()
 		chunks[ci] = c
+	}
+	workers := min(runtime.GOMAXPROCS(0), nChunks)
+	if len(bars) >= 16384 && workers > 1 {
+		var wg sync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func(w int) {
+				defer wg.Done()
+				for ci := w; ci < nChunks; ci += workers {
+					build(ci)
+				}
+			}(w)
+		}
+		wg.Wait()
+	} else {
+		for ci := range nChunks {
+			build(ci)
+		}
 	}
 	s.chunks = chunks
 	s.count = len(bars)
@@ -297,6 +316,46 @@ func (s *Store) Replace(bars []Bar) error {
 	s.rev++
 	s.timeRev++
 	return nil
+}
+
+// SameTimeline confirms exact time-axis equality without assuming hash equality
+// implies identity. Callers cache the result against both TimeRev values.
+func (s *Store) SameTimeline(other *Store) bool {
+	if s == other {
+		return true
+	}
+	if other == nil || s.count != other.count {
+		return false
+	}
+	if s.count == 0 {
+		return true
+	}
+	i, j := 0, 0
+	a, b := s.chunks[i], other.chunks[j]
+	ai, bi := a.start, b.start
+	for left := s.count; left > 0; {
+		n := min(a.end-ai, b.end-bi)
+		if !slices.Equal(a.timestamps[ai:ai+n], b.timestamps[bi:bi+n]) {
+			return false
+		}
+		left -= n
+		ai += n
+		bi += n
+		if left == 0 {
+			return true
+		}
+		if ai == a.end {
+			i++
+			a = s.chunks[i]
+			ai = a.start
+		}
+		if bi == b.end {
+			j++
+			b = other.chunks[j]
+			bi = b.start
+		}
+	}
+	return true
 }
 
 // Prepend atomically validates and inserts an older history page before bar 0.

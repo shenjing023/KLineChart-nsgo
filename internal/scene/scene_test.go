@@ -3,6 +3,7 @@ package scene
 import (
 	"errors"
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -400,4 +401,53 @@ func TestSceneLogDegenerateManualBoundsEnumsAndAlignExactLOD(t *testing.T) {
 			t.Fatalf("AlignExact LOD bucket[%d] unexpectedly valid for disjoint timestamps: %+v", i, pt)
 		}
 	}
+}
+
+func TestAlignedLODCacheIsolationAndTimeRev(t *testing.T) {
+	const step int64 = 60000
+	var p, a, b data.Store
+	bars := make([]data.Bar, 257)
+	for i := range bars {
+		bars[i] = data.Bar{Timestamp: 1000000 + int64(i)*step, Open: 1, Close: 2, High: 3, Low: 1, Volume: 2}
+	}
+	if err := p.Replace(bars); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Replace(bars); err != nil {
+		t.Fatal(err)
+	}
+	for i := range bars {
+		bars[i].Low = 10
+		bars[i].High = 30
+		bars[i].Open = 20
+		bars[i].Close = 25
+	}
+	if err := b.Replace(bars); err != nil {
+		t.Fatal(err)
+	}
+	buckets := p.QueryLOD(0, p.Len(), 32)
+	var caches map[SeriesID]*AlignedLODCache
+	check := func(id SeriesID, sec *data.Store, mode AlignMode) {
+		got := AlignCached(&caches, id, &p, sec, buckets, mode)
+		want := AlignLODForPrimaryInto(&p, sec, buckets, mode, nil)
+		if !slices.Equal(got, want) {
+			t.Fatalf("id=%s mode=%v got %v want %v", id, mode, got, want)
+		}
+	}
+	check("a", &a, AlignExact)
+	check("b", &b, AlignExact)
+	check("a", &a, AlignExact)
+	last := a.Bar(a.Len() - 1)
+	last.Close = last.Low
+	if _, _, err := a.Update(last); err != nil {
+		t.Fatal(err)
+	}
+	check("a", &a, AlignExact)
+	check("a", &b, AlignExact)
+	bars[1].Timestamp += step / 2
+	if err := b.Replace(bars); err != nil {
+		t.Fatal(err)
+	}
+	check("b", &b, AlignExact)
+	check("b", &b, AlignFloor)
 }

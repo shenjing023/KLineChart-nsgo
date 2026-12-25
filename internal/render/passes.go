@@ -129,22 +129,27 @@ type markerLODKey struct {
 // Pipeline executes the single-track pass sequence selected by Scope while
 // reusing scratch buffers to keep steady-state recording near zero-allocation.
 type Pipeline struct {
-	wicks        [3][]gfx.Rect
-	bodies       [3][]gfx.Rect
-	rectsA       []gfx.Rect
-	rectsB       []gfx.Rect
-	segs         []gfx.Segment
-	pts          []gfx.Point
-	poly         []gfx.Point
-	lodBuf       []data.OHLCVBucket
-	m4Buf        []compute.OutputBucket
-	cmpLodBuf    []scene.AlignedBucket
-	cmpIdxBuf    []int
-	seriesBuf    []scene.SeriesSpec
-	markerSeen   map[markerLODKey]struct{}
-	markerRects  map[gfx.Color][]gfx.Rect
-	markerStack  map[uint64]int
-	markerColors []gfx.Color
+	wicks         [3][]gfx.Rect
+	bodies        [3][]gfx.Rect
+	rectsA        []gfx.Rect
+	rectsB        []gfx.Rect
+	segs          []gfx.Segment
+	pts           []gfx.Point
+	poly          []gfx.Point
+	lodBuf        []data.OHLCVBucket
+	m4Buf         []compute.OutputBucket
+	cmpLodBuf     []scene.AlignedBucket
+	cmpCaches     map[scene.SeriesID]*scene.AlignedLODCache
+	cmpIdxBuf     []int
+	seriesBuf     []scene.SeriesSpec
+	markerSeen    map[markerLODKey]struct{}
+	markerRects   map[gfx.Color][]gfx.Rect
+	markerStack   map[uint64]int
+	markerColors  []gfx.Color
+	markerPrimary *data.Store
+	markerTimeRev uint64
+	markerTS      []int64
+	markerIndices []int
 }
 
 // Execute runs all passes selected by scope in canonical Z-order.
@@ -474,8 +479,7 @@ func (pl *Pipeline) passSeries(p gfx.Painter, req *FrameRequest) {
 	}
 
 	// Copy and sort series by ZIndex stably into reusable buffer.
-	all := req.Model.Series()
-	pl.seriesBuf = append(pl.seriesBuf[:0], all...)
+	pl.seriesBuf = req.Model.SeriesInto(pl.seriesBuf)
 	sort.SliceStable(pl.seriesBuf, func(i, j int) bool {
 		return pl.seriesBuf[i].ZIndex < pl.seriesBuf[j].ZIndex
 	})
@@ -780,28 +784,13 @@ func (pl *Pipeline) drawPrimaryOHLCLOD(p gfx.Painter, req *FrameRequest, top, bo
 	colors := [3]gfx.Color{t.Rising, t.Falling, t.Unchanged}
 
 	if req.PriceStyle == PriceLine || req.PriceStyle == PriceArea {
-		store := req.Primary
 		pl.pts = pl.pts[:0]
 		for _, bk := range pl.lodBuf {
 			if bk.From >= bk.To {
 				continue
 			}
-			minC := store.Close(bk.From)
-			maxC := minC
-			minIdx, maxIdx := bk.From, bk.From
-			for i := bk.From + 1; i < bk.To; i++ {
-				cv := store.Close(i)
-				if cv < minC {
-					minC = cv
-					minIdx = i
-				}
-				if cv > maxC {
-					maxC = cv
-					maxIdx = i
-				}
-			}
 			xm := originX + g.Time.X(float64(bk.From+bk.To)*0.5)
-			pl.appendLODExtrema(xm, scale.Y(minC, top, bottom), scale.Y(maxC, top, bottom), minIdx <= maxIdx)
+			pl.appendLODExtrema(xm, scale.Y(bk.MinClose, top, bottom), scale.Y(bk.MaxClose, top, bottom), bk.MinCloseIndex <= bk.MaxCloseIndex)
 		}
 		pl.fillAreaAndStroke(p, t.Average[1], 1.3, nil, gfx.JoinBevel, req.PriceStyle == PriceArea, 0.18, bottom)
 		return
@@ -1117,7 +1106,7 @@ func (pl *Pipeline) drawCompareLOD(p gfx.Painter, req *FrameRequest, spec scene.
 	if lineW <= 0 {
 		lineW = 1.3
 	}
-	pl.cmpLodBuf = scene.AlignLODForPrimaryInto(req.Primary, spec.Source.Store, pl.lodBuf, spec.Align, pl.cmpLodBuf)
+	pl.cmpLodBuf = scene.AlignCached(&pl.cmpCaches, spec.ID, req.Primary, spec.Source.Store, pl.lodBuf, spec.Align)
 	pl.pts = pl.pts[:0]
 	for i, bk := range pl.cmpLodBuf {
 		if !bk.Valid {
@@ -1140,6 +1129,34 @@ func (pl *Pipeline) appendMergedPt(pt gfx.Point) {
 		}
 	}
 	pl.pts = append(pl.pts, pt)
+}
+
+// markerIndicesFor resolves timestamps once per timeline/marker sequence.
+func (pl *Pipeline) markerIndicesFor(store *data.Store, markers []MarkerItem) []int {
+	same := pl.markerPrimary == store && pl.markerTimeRev == store.TimeRev() && len(pl.markerTS) == len(markers)
+	if same {
+		for i, m := range markers {
+			if pl.markerTS[i] != m.Timestamp {
+				same = false
+				break
+			}
+		}
+	}
+	if same {
+		return pl.markerIndices
+	}
+	pl.markerPrimary, pl.markerTimeRev = store, store.TimeRev()
+	pl.markerTS = pl.markerTS[:0]
+	pl.markerIndices = pl.markerIndices[:0]
+	for _, m := range markers {
+		idx, ok := store.Index(m.Timestamp)
+		if !ok {
+			idx = -1
+		}
+		pl.markerTS = append(pl.markerTS, m.Timestamp)
+		pl.markerIndices = append(pl.markerIndices, idx)
+	}
+	return pl.markerIndices
 }
 
 func (pl *Pipeline) passMarkers(p gfx.Painter, req *FrameRequest) {
@@ -1170,6 +1187,7 @@ func (pl *Pipeline) passMarkers(p gfx.Painter, req *FrameRequest) {
 	}
 	firstTS := store.Timestamp(vis.From)
 	lastTS := store.Timestamp(vis.To - 1)
+	indices := pl.markerIndicesFor(store, req.Markers)
 
 	// Group markers per pane so each pane issues only one ClipRect.
 	for _, pane := range g.Panes {
@@ -1184,12 +1202,12 @@ func (pl *Pipeline) passMarkers(p gfx.Painter, req *FrameRequest) {
 			pl.markerRects[col] = s[:0]
 		}
 		pl.markerColors = pl.markerColors[:0]
-		for _, m := range req.Markers {
+		for mi, m := range req.Markers {
 			if m.Pane != pane.ID || m.Timestamp < firstTS || m.Timestamp > lastTS {
 				continue
 			}
-			idx, ok := store.Index(m.Timestamp)
-			if !ok || idx < vis.From || idx >= vis.To {
+			idx := indices[mi]
+			if idx < vis.From || idx >= vis.To {
 				continue
 			}
 			x := originX + g.Time.Center(idx)

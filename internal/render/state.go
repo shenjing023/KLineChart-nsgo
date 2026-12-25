@@ -85,8 +85,14 @@ type FrameState struct {
 func (fs *FrameState) Commit(mask gfx.DirtyMask, in CommitInput) FrameSnapshot {
 	needLayout := fs.layout == nil || mask.Has(gfx.DirtyLayout|gfx.DirtyViewport|gfx.DirtyData)
 	if needLayout && in.Model != nil {
-		l := in.Model.Layout(in.Width, in.Height, in.VP)
-		fs.layout = &l
+		if fs.layout == nil || mask.Has(gfx.DirtyLayout) || fs.layout.Width != in.Width || fs.layout.Height != in.Height {
+			l := in.Model.Layout(in.Width, in.Height, in.VP)
+			fs.layout = &l
+		} else {
+			l := *fs.layout
+			l.Time = in.VP.Projection(l.PlotWidth)
+			fs.layout = &l
+		}
 	}
 	needScales := fs.scales == nil || needLayout || mask.Has(gfx.DirtyScale)
 	if needScales && in.Model != nil && fs.layout != nil {

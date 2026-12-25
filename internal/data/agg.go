@@ -2,15 +2,17 @@ package data
 
 // RangeSummary holds aggregated OHLCV statistics over a contiguous logical range.
 type RangeSummary struct {
-	MinLow    float64
-	MaxHigh   float64
-	MaxVolume float64
-	SumVolume float64
-	FirstOpen float64
-	LastClose float64
-	MinIndex  int
-	MaxIndex  int
-	Valid     bool
+	MinLow                       float64
+	MaxHigh                      float64
+	MaxVolume                    float64
+	SumVolume                    float64
+	FirstOpen                    float64
+	LastClose                    float64
+	MinClose, MaxClose           float64
+	MinCloseIndex, MaxCloseIndex int
+	MinIndex                     int
+	MaxIndex                     int
+	Valid                        bool
 }
 
 func mergeAggNode(a, b AggNode) AggNode {
@@ -27,6 +29,14 @@ func mergeAggNode(a, b AggNode) AggNode {
 	if b.MaxHigh > a.MaxHigh {
 		a.MaxHigh = b.MaxHigh
 		a.MaxPos = b.MaxPos
+	}
+	if b.MinClose < a.MinClose {
+		a.MinClose = b.MinClose
+		a.MinCloseOff = b.MinCloseOff
+	}
+	if b.MaxClose > a.MaxClose {
+		a.MaxClose = b.MaxClose
+		a.MaxCloseOff = b.MaxCloseOff
 	}
 	if b.MaxVolume > a.MaxVolume {
 		a.MaxVolume = b.MaxVolume
@@ -49,6 +59,8 @@ func mergeSummaryNode(dst *RangeSummary, node AggNode, chunkLogicalBase int) {
 		dst.SumVolume = node.SumVolume
 		dst.FirstOpen = node.FirstOpen
 		dst.LastClose = node.LastClose
+		dst.MinClose, dst.MaxClose = node.MinClose, node.MaxClose
+		dst.MinCloseIndex, dst.MaxCloseIndex = chunkLogicalBase+int(node.MinCloseOff), chunkLogicalBase+int(node.MaxCloseOff)
 		dst.MinIndex = minIdx
 		dst.MaxIndex = maxIdx
 		dst.Valid = true
@@ -61,6 +73,14 @@ func mergeSummaryNode(dst *RangeSummary, node AggNode, chunkLogicalBase int) {
 	if node.MaxHigh > dst.MaxHigh {
 		dst.MaxHigh = node.MaxHigh
 		dst.MaxIndex = maxIdx
+	}
+	if node.MinClose < dst.MinClose {
+		dst.MinClose = node.MinClose
+		dst.MinCloseIndex = chunkLogicalBase + int(node.MinCloseOff)
+	}
+	if node.MaxClose > dst.MaxClose {
+		dst.MaxClose = node.MaxClose
+		dst.MaxCloseIndex = chunkLogicalBase + int(node.MaxCloseOff)
 	}
 	if node.MaxVolume > dst.MaxVolume {
 		dst.MaxVolume = node.MaxVolume
@@ -79,6 +99,8 @@ func scanChunkAgg(c *chunk, lo, hi int) AggNode {
 	sumVol := c.volumes[lo]
 	minPos := uint16(lo)
 	maxPos := uint16(lo)
+	minClose, maxClose := c.closes[lo], c.closes[lo]
+	minCloseOff, maxCloseOff := uint16(lo), uint16(lo)
 	for p := lo + 1; p < hi; p++ {
 		if l := c.lows[p]; l < minLow {
 			minLow = l
@@ -87,6 +109,13 @@ func scanChunkAgg(c *chunk, lo, hi int) AggNode {
 		if h := c.highs[p]; h > maxHigh {
 			maxHigh = h
 			maxPos = uint16(p)
+		}
+		cv := c.closes[p]
+		if cv < minClose {
+			minClose, minCloseOff = cv, uint16(p)
+		}
+		if cv > maxClose {
+			maxClose, maxCloseOff = cv, uint16(p)
 		}
 		v := c.volumes[p]
 		if v > maxVol {
@@ -101,9 +130,10 @@ func scanChunkAgg(c *chunk, lo, hi int) AggNode {
 		SumVolume: sumVol,
 		FirstOpen: c.opens[lo],
 		LastClose: c.closes[hi-1],
-		MinPos:    minPos,
-		MaxPos:    maxPos,
-		Valid:     true,
+		MinClose:  minClose, MaxClose: maxClose, MinCloseOff: minCloseOff, MaxCloseOff: maxCloseOff,
+		MinPos: minPos,
+		MaxPos: maxPos,
+		Valid:  true,
 	}
 }
 
