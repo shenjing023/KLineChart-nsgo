@@ -1,8 +1,9 @@
 package render
 
 import (
+	"cmp"
 	"math"
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/shenjing023/KLineChart-nsgo/internal/compute"
@@ -129,6 +130,7 @@ type markerLODKey struct {
 // Pipeline executes the single-track pass sequence selected by Scope while
 // reusing scratch buffers to keep steady-state recording near zero-allocation.
 type Pipeline struct {
+	labels        labelCache
 	wicks         [3][]gfx.Rect
 	bodies        [3][]gfx.Rect
 	rectsA        []gfx.Rect
@@ -269,16 +271,8 @@ func (pl *Pipeline) passGrid(p gfx.Painter, req *FrameRequest) {
 			continue
 		}
 		limit := min(5, max(2, int((ax.Bottom-ax.Top)/20)))
-		minStep := math.Pow10(-ax.Spec.Precision)
-		vals, count := scene.PriceTicks(scale, limit, minStep)
-		lastLabel := ""
-		for _, v := range vals[:count] {
-			lbl := FormatAxisValue(scale, v, ax.Spec.Precision, ax.Spec.UnitSuffix)
-			if lbl == lastLabel {
-				continue
-			}
-			lastLabel = lbl
-			y := px.StrokeY(scale.Y(v, ax.Top, ax.Bottom))
+		for _, tick := range pl.labels.axis(scale, limit, ax.Spec.Precision, ax.Spec.UnitSuffix) {
+			y := px.StrokeY(scale.Y(tick.value, ax.Top, ax.Bottom))
 			pl.segs = append(pl.segs, gfx.Segment{X1: plotLeft, Y1: y, X2: plotRight, Y2: y})
 		}
 	}
@@ -361,16 +355,9 @@ func (pl *Pipeline) passAxisLabels(p gfx.Painter, req *FrameRequest, skipTitles,
 				continue
 			}
 			limit := min(5, max(2, int((ax.Bottom-ax.Top)/20)))
-			minStep := math.Pow10(-ax.Spec.Precision)
-			vals, count := scene.PriceTicks(scale, limit, minStep)
-			lastLabel := ""
-			for _, v := range vals[:count] {
-				lbl := FormatAxisValue(scale, v, ax.Spec.Precision, ax.Spec.UnitSuffix)
-				if lbl == lastLabel {
-					continue
-				}
-				lastLabel = lbl
-				y := px.StrokeY(scale.Y(v, ax.Top, ax.Bottom))
+			for _, tick := range pl.labels.axis(scale, limit, ax.Spec.Precision, ax.Spec.UnitSuffix) {
+				lbl := tick.label
+				y := px.StrokeY(scale.Y(tick.value, ax.Top, ax.Bottom))
 				if y < ax.Top+4 || y > ax.Bottom-4 {
 					continue
 				}
@@ -427,7 +414,7 @@ func (pl *Pipeline) passTimeAxis(p gfx.Painter, req *FrameRequest) {
 				align = gfx.AlignRight
 				x = min(originX+g.PlotWidth-2, x)
 			}
-			p.DrawText(FormatDate(store.Timestamp(idx), req.Timezone, fmtStr), gfx.Point{X: x, Y: at + 14}, FontSmall, req.Theme.Muted, align, gfx.BaselineMiddle)
+			p.DrawText(pl.labels.date(store.Timestamp(idx), req.Timezone, fmtStr), gfx.Point{X: x, Y: at + 14}, FontSmall, req.Theme.Muted, align, gfx.BaselineMiddle)
 		}
 		if len(pl.segs) > 0 {
 			p.StrokeSegments(req.Theme.Grid, px.Width(), nil, pl.segs)
@@ -445,7 +432,7 @@ func (pl *Pipeline) passTimeAxis(p gfx.Painter, req *FrameRequest) {
 		x := originX + localX
 		tx := px.StrokeX(x)
 		pl.segs = append(pl.segs, gfx.Segment{X1: tx, Y1: at, X2: tx, Y2: at + 4})
-		p.DrawText(FormatDate(store.Timestamp(i), req.Timezone, fmtStr), gfx.Point{X: x, Y: at + 14}, FontSmall, req.Theme.Muted, gfx.AlignCenter, gfx.BaselineMiddle)
+		p.DrawText(pl.labels.date(store.Timestamp(i), req.Timezone, fmtStr), gfx.Point{X: x, Y: at + 14}, FontSmall, req.Theme.Muted, gfx.AlignCenter, gfx.BaselineMiddle)
 	}
 	if len(pl.segs) > 0 {
 		p.StrokeSegments(req.Theme.Grid, px.Width(), nil, pl.segs)
@@ -488,9 +475,7 @@ func (pl *Pipeline) passSeries(p gfx.Painter, req *FrameRequest) {
 
 	// Copy and sort series by ZIndex stably into reusable buffer.
 	pl.seriesBuf = req.Model.SeriesInto(pl.seriesBuf)
-	sort.SliceStable(pl.seriesBuf, func(i, j int) bool {
-		return pl.seriesBuf[i].ZIndex < pl.seriesBuf[j].ZIndex
-	})
+	slices.SortStableFunc(pl.seriesBuf, func(a, b scene.SeriesSpec) int { return cmp.Compare(a.ZIndex, b.ZIndex) })
 
 	// Determine effective horizontal range for discrete vs continuous series.
 	barR := vis
@@ -655,7 +640,7 @@ func (pl *Pipeline) drawPrimaryOHLC(p gfx.Painter, req *FrameRequest, top, botto
 				}
 				lx, w := px.SpanX(x-bodyW/2, bodyW)
 				ty, h := px.SpanY(yO, yC)
-				p.RoundRectPanel(gfx.Rect{X: lx, Y: ty, W: w, H: h}, 0, 0, colors[slot], pw)
+				pl.bodies[toneRising] = append(pl.bodies[toneRising], gfx.Rect{X: lx, Y: ty, W: w, H: h})
 			} else {
 				if b.High != b.Low {
 					lx, w := px.SpanX(x-pw/2, pw)
@@ -665,6 +650,17 @@ func (pl *Pipeline) drawPrimaryOHLC(p gfx.Painter, req *FrameRequest, top, botto
 				lx, w := px.SpanX(x-bodyW/2, bodyW)
 				ty, h := px.SpanY(yO, yC)
 				pl.bodies[slot] = append(pl.bodies[slot], gfx.Rect{X: lx, Y: ty, W: w, H: h})
+			}
+		}
+		// Only batch live native strokes with enough empty physical-pixel
+		// separation; the export Tape and overlapping/transparent paths
+		// retain individual rectangle strokes and the same Z order.
+		hollow := pl.bodies[toneRising]
+		if np, ok := p.(*NSGoPainter); ok && colors[toneRising].Alpha() == 255 && disjointStrokeRects(hollow, pw) {
+			np.strokeRects(colors[toneRising], pw, hollow)
+		} else {
+			for _, r := range hollow {
+				p.RoundRectPanel(r, 0, 0, colors[toneRising], pw)
 			}
 		}
 		if len(pl.segs) > 0 {
@@ -1308,7 +1304,7 @@ func (pl *Pipeline) passMarkers(p gfx.Painter, req *FrameRequest) {
 				p.DrawText(m.Text, gfx.Point{X: x, Y: ty}, FontSmall, col, gfx.AlignCenter, gfx.BaselineMiddle)
 			}
 		}
-		sort.Slice(pl.markerColors, func(i, j int) bool { return pl.markerColors[i] < pl.markerColors[j] })
+		slices.Sort(pl.markerColors)
 		for _, col := range pl.markerColors {
 			if rects := pl.markerRects[col]; len(rects) > 0 {
 				p.FillRects(col, rects)

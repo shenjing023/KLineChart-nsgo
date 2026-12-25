@@ -453,3 +453,108 @@ func TestPipelineForgetComparisonReleasesCache(t *testing.T) {
 		t.Fatal("pipeline retains detached comparison")
 	}
 }
+
+func TestBoundedLabelCacheMatchesCanonical(t *testing.T) {
+	var c labelCache
+	for i := 0; i < 65; i++ {
+		scale := scene.PriceScale{Low: float64(i) - 20, High: float64(i) + 30, Base: 40, Mode: scene.ScaleLinear}
+		switch i % 3 {
+		case 1:
+			scale.Low, scale.Mode = 1, scene.ScaleLog
+		case 2:
+			scale.Mode = scene.ScalePercent
+		}
+		limit, precision := 2+i%4, i%5
+		suffix := ""
+		if i%2 == 0 {
+			suffix = "USD"
+		}
+		vals, n := scene.PriceTicks(scale, limit, math.Pow10(-precision))
+		want := make([]formattedTick, 0, n)
+		last := ""
+		for _, v := range vals[:n] {
+			lbl := FormatAxisValue(scale, v, precision, suffix)
+			if lbl != last {
+				want = append(want, formattedTick{value: v, label: lbl})
+				last = lbl
+			}
+		}
+		for range 2 {
+			got := c.axis(scale, limit, precision, suffix)
+			if len(got) != len(want) {
+				t.Fatalf("tick cardinality mismatch")
+			}
+			for j, g := range got {
+				if g != want[j] {
+					t.Fatalf("tick cache mismatch: %+v vs %+v", g, want[j])
+				}
+			}
+		}
+	}
+	ts := int64(1_790_000_000_000)
+	locs := []*time.Location{nil, time.FixedZone("Shanghai", 8*3600), time.FixedZone("New York", -5*3600)}
+	for i := 0; i < 70; i++ {
+		for _, loc := range locs {
+			v := ts + int64(i)*60_000
+			for _, f := range []string{"15:04", "2006-01-02 15:04", "01-02", "2006-01"} {
+				if got, want := c.date(v, loc, f), FormatDate(v, loc, f); got != want {
+					t.Fatalf("date cache mismatch %q vs %q", got, want)
+				}
+			}
+		}
+	}
+}
+
+func TestHollowStrokeBatchGuard(t *testing.T) {
+	safe := []gfx.Rect{{X: 2, Y: 2, W: 3, H: 10}, {X: 8, Y: 3, W: 3, H: 7}}
+	if !disjointStrokeRects(safe, 1) {
+		t.Fatal("disjoint opaque stroke geometry should allow batching")
+	}
+	near := []gfx.Rect{{X: 2, Y: 2, W: 3, H: 10}, {X: 5.5, Y: 3, W: 3, H: 7}}
+	if disjointStrokeRects(near, 1) {
+		t.Fatal("overlapping antialias coverage must not batch")
+	}
+	a, b := core.NewDrawing(nil), core.NewDrawing(nil)
+	pa, pb := NewNSGoPainter(a), NewNSGoPainter(b)
+	for _, r := range safe {
+		pa.RoundRectPanel(r, 0, 0, gfx.RGB(1, 2, 3), 1)
+	}
+	pb.strokeRects(gfx.RGB(1, 2, 3), 1, safe)
+	if len(b.Ops) >= len(a.Ops) {
+		t.Fatalf("batch did not reduce commands: %d vs %d", len(b.Ops), len(a.Ops))
+	}
+}
+
+func BenchmarkHollowRectRecording(b *testing.B) {
+	rects := make([]gfx.Rect, 128)
+	for i := range rects {
+		rects[i] = gfx.Rect{X: float64(8 * i), Y: 10 + float64(i%5), W: 3, H: 15}
+	}
+	if !disjointStrokeRects(rects, 1) {
+		b.Fatal("invalid disjoint fixture")
+	}
+	for _, batch := range []bool{false, true} {
+		name := "individual"
+		if batch {
+			name = "batch"
+		}
+		b.Run(name, func(b *testing.B) {
+			d := core.NewDrawing(nil)
+			p := NewNSGoPainter(d)
+			col := gfx.RGB(255, 90, 20)
+			b.ReportAllocs()
+			for b.Loop() {
+				d.Reset()
+				p.Reset(d)
+				if batch {
+					p.strokeRects(col, 1, rects)
+				} else {
+					for _, r := range rects {
+						p.RoundRectPanel(r, 0, 0, col, 1)
+					}
+				}
+			}
+			b.ReportMetric(float64(len(d.Ops)), "commands/op")
+		})
+	}
+}

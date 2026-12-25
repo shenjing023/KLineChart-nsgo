@@ -310,3 +310,30 @@ func (m ScopeTextMeasurer) MeasureText(text string, spec gfx.FontSpec) gfx.TextM
 		Descent: float64(tm.Descent),
 	}
 }
+
+// disjointStrokeRects requires enough physical-pixel clearance that even
+// antialiased stroke edges cannot share pixels. The input is in X order.
+func disjointStrokeRects(rects []gfx.Rect, width float64) bool {
+	if len(rects) < 2 || width <= 0 {
+		return false
+	}
+	for i, r := range rects {
+		if r.Empty() || (i > 0 && r.X-(rects[i-1].X+rects[i-1].W) < 2*width) {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *NSGoPainter) strokeRects(c gfx.Color, width float64, rects []gfx.Rect) {
+	if len(rects) == 0 || c.Alpha() == 0 || width <= 0 {
+		return
+	}
+	p.d.BeginPath()
+	for _, r := range rects {
+		p.d.Rect(float32(r.X), float32(r.Y), float32(r.W), float32(r.H))
+	}
+	p.syncDash(nil)
+	p.stroke(c, width)
+	p.d.Stroke()
+}
