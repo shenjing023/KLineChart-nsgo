@@ -317,6 +317,10 @@ func (a *workstationApp) toggleFitAll() {
 	}
 }
 
+func comparisonAxisOptions() chart.AxisOptions {
+	return chart.AxisOptions{ID: "left", Side: chart.AxisLeft, Mode: chart.ScaleLinear, Precision: 0}
+}
+
 func (a *workstationApp) refreshCompareSeries() {
 	a.c.RemoveCompareSeries("ws-hs300")
 	if !a.compareOn.Get() {
@@ -328,12 +332,7 @@ func (a *workstationApp) refreshCompareSeries() {
 		}
 		return
 	}
-	_ = a.c.AddAxis(chart.PricePane, chart.AxisOptions{
-		ID:        "left",
-		Side:      chart.AxisLeft,
-		Mode:      chart.ScaleLinear,
-		Precision: 0,
-	})
+	_ = a.c.AddAxis(chart.PricePane, comparisonAxisOptions())
 	col := lookupSkin(a.skinSig.Get()).accent
 	if len(a.compareBars) != len(a.curBars) {
 		a.compareBars = buildCompareBars(a.curBars)

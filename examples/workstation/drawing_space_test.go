@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -168,6 +169,92 @@ func TestDisplayToggleRemovesUnusedCoordinateSpace(t *testing.T) {
 		dp := chart.DataPoint{Pane: chart.PricePane, Axis: "left", Timestamp: host.curBars[host.end-10].Timestamp, Value: 3500}
 		if _, ok := host.c.DataToScreen(dp); ok {
 			t.Fatal("unused comparison axis should still be removed")
+		}
+	})
+	app.Settle()
+}
+
+// Saving while optional series are disabled must also survive a fresh process
+// with no optional indicators or comparison enabled.
+func TestDisabledDrawingSpacesSurviveRestart(t *testing.T) {
+	bars := demoBars()
+	path := filepath.Join(t.TempDir(), "drawing-spaces.json")
+	var host *workstationApp
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		var node core.Node
+		host, node = newWorkstation(cx, bars, demoDataID, path, hostOptions{})
+		return node
+	}, nsgotest.Size(1190, 760))
+	app.Settle()
+	var want chart.OverlayDocument
+	app.Post(func() {
+		host.setExtraIndicator("RSI")
+		host.toggleCompare()
+		ts := host.curBars[host.end-10].Timestamp
+		for _, ov := range []chart.Overlay{
+			{ID: "extra-drawing", Kind: chart.OverlayHorizontalLine, Pane: "extra", Points: []chart.Anchor{{Timestamp: ts, Value: 50}}},
+			{ID: "compare-drawing", Kind: chart.OverlayHorizontalLine, Pane: chart.PricePane, Axis: "left", Points: []chart.Anchor{{Timestamp: ts, Value: 3500}}},
+		} {
+			if err := host.c.AddOverlay(ov); err != nil {
+				t.Fatal(err)
+			}
+		}
+		want = host.c.SnapshotOverlays()
+		host.setExtraIndicator("")
+		host.toggleCompare()
+		host.saveDrawings()
+	})
+	app.Settle()
+	onDisk, err := readDrawings(path)
+	if err != nil || !reflect.DeepEqual(onDisk, want) {
+		t.Fatalf("disabled display save: %v %v", onDisk, err)
+	}
+	var fresh *workstationApp
+	restarted := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		var node core.Node
+		fresh, node = newWorkstation(cx, bars, demoDataID, path, hostOptions{})
+		return node
+	}, nsgotest.Size(1190, 760))
+	restarted.Settle()
+	restarted.Post(func() {
+		if !fresh.savedOK || !reflect.DeepEqual(fresh.c.SnapshotOverlays(), want) ||
+			!fresh.c.PaneCollapsed("extra") || fresh.extraInd.Get() != "" || fresh.compareOn.Get() {
+			t.Fatal("restart failed to restore hidden drawing coordinate spaces")
+		}
+		fresh.setExtraIndicator("RSI")
+		fresh.toggleCompare()
+		if fresh.c.PaneCollapsed("extra") || !reflect.DeepEqual(fresh.c.SnapshotOverlays(), want) {
+			t.Fatal("reopening after restart changed persisted drawings")
+		}
+	})
+	restarted.Settle()
+}
+
+func TestStartupDrawingSpacesRollbackOnInvalidDocument(t *testing.T) {
+	bars := demoBars()
+	ts := bars[len(bars)/2].Timestamp
+	path := filepath.Join(t.TempDir(), "invalid-spaces.json")
+	doc := chart.OverlayDocument{Version: chart.OverlayDocumentVersion, Symbol: demoDataID.Symbol, Interval: demoDataID.Interval,
+		Overlays: []chart.Overlay{
+			{ID: "extra-valid", Kind: chart.OverlayHorizontalLine, Pane: "extra", Points: []chart.Anchor{{Timestamp: ts, Value: 50}}},
+			{ID: "left-valid", Kind: chart.OverlayHorizontalLine, Pane: chart.PricePane, Axis: "left", Points: []chart.Anchor{{Timestamp: ts, Value: 3500}}},
+			{ID: "invalid-space", Kind: chart.OverlayHorizontalLine, Pane: "unregistered", Points: []chart.Anchor{{Timestamp: ts, Value: 10}}},
+		}}
+	if err := writeDrawings(path, doc); err != nil {
+		t.Fatal(err)
+	}
+	var host *workstationApp
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		var node core.Node
+		host, node = newWorkstation(cx, bars, demoDataID, path, hostOptions{})
+		return node
+	}, nsgotest.Size(1190, 760))
+	app.Settle()
+	app.Post(func() {
+		dp := chart.DataPoint{Pane: chart.PricePane, Axis: "left", Timestamp: ts, Value: 3500}
+		_, hasLeft := host.c.DataToScreen(dp)
+		if host.savedOK || len(host.c.SnapshotOverlays().Overlays) != 0 || workstationHasPane(host.c, "extra") || hasLeft {
+			t.Fatal("invalid document leaked partial drawing space or overlay")
 		}
 	})
 	app.Settle()
