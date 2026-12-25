@@ -58,6 +58,39 @@ func (p PriceScale) Y(v, top, bottom float64) float64 {
 	return top + ((p.High-v)/(p.High-p.Low))*(bottom-top)
 }
 
+// YProjector precomputes log mode/bounds for one render loop. It is a
+// value snapshot, so PanSlab or a subsequent scale change cannot mutate it.
+// Keep the original division order to preserve pixel rounding.
+type YProjector struct {
+	low, high, span, top, bottom, logHigh, logSpan float64
+	log                                            bool
+}
+
+func (p PriceScale) ProjectY(top, bottom float64) YProjector {
+	q := YProjector{low: p.Low, high: p.High, span: p.High - p.Low, top: top, bottom: bottom}
+	if p.Mode == ScaleLog && p.Low > 0 && p.High > p.Low && data.Finite(p.Low) && data.Finite(p.High) {
+		q.logHigh = math.Log10(p.High)
+		q.logSpan = q.logHigh - math.Log10(p.Low)
+		q.log = q.logSpan > 0
+	}
+	return q
+}
+func (q YProjector) At(v float64) float64 {
+	if q.high == q.low {
+		return (q.top + q.bottom) / 2
+	}
+	if q.log {
+		if v <= 0 {
+			v = q.low * 1e-6
+			if v <= 0 {
+				v = math.SmallestNonzeroFloat64
+			}
+		}
+		return q.top + ((q.logHigh-math.Log10(v))/q.logSpan)*(q.bottom-q.top)
+	}
+	return q.top + ((q.high-v)/q.span)*(q.bottom-q.top)
+}
+
 // ValueAt maps logical Y coordinate y on [top, bottom] back to a domain value.
 func (p PriceScale) ValueAt(y, top, bottom float64) float64 {
 	if bottom == top {

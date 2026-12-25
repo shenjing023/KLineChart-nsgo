@@ -174,7 +174,7 @@ func (pl *Pipeline) Execute(p gfx.Painter, scope Scope, req *FrameRequest) {
 	// Live axis text lives outside the plot clip. Record it before paths,
 	// avoiding Drawing.FillText's replay of the accumulated path history.
 	// Preserve the export/PanSlab pass order, including overlay labels.
-	earlyAxes := scope == ScopeBasePlot
+	earlyAxes := !req.ForExport && scope&ScopeBasePlot == ScopeBasePlot
 	if earlyAxes {
 		pl.passAxisLabels(p, req, true, true)
 		pl.passTimeAxis(p, req)
@@ -577,6 +577,7 @@ func (pl *Pipeline) passSeries(p gfx.Painter, req *FrameRequest) {
 }
 
 func (pl *Pipeline) drawPrimaryOHLC(p gfx.Painter, req *FrameRequest, top, bottom float64, scale scene.PriceScale, barR, connR scene.Range, originX float64) {
+	project := scale.ProjectY(top, bottom)
 	g := req.Layout
 	store := req.Primary
 	px := req.Pixel
@@ -600,11 +601,11 @@ func (pl *Pipeline) drawPrimaryOHLC(p gfx.Painter, req *FrameRequest, top, botto
 			x := originX + g.Time.Center(i)
 			if b.High != b.Low {
 				lx, w := px.SpanX(x-pw/2, pw)
-				ty, h := px.SpanY(scale.Y(b.High, top, bottom), scale.Y(b.Low, top, bottom))
+				ty, h := px.SpanY(project.At(b.High), project.At(b.Low))
 				pl.wicks[slot] = append(pl.wicks[slot], gfx.Rect{X: lx, Y: ty, W: w, H: h})
 			}
 			lx, w := px.SpanX(x-bodyW/2, bodyW)
-			ty, h := px.SpanY(scale.Y(b.Open, top, bottom), scale.Y(b.Close, top, bottom))
+			ty, h := px.SpanY(project.At(b.Open), project.At(b.Close))
 			pl.bodies[slot] = append(pl.bodies[slot], gfx.Rect{X: lx, Y: ty, W: w, H: h})
 		}
 		// Keep wicks and bodies in separate fills so translucent themes retain compositing.
@@ -631,10 +632,10 @@ func (pl *Pipeline) drawPrimaryOHLC(p gfx.Painter, req *FrameRequest, top, botto
 			b := store.Bar(i)
 			slot := toneFor(b.Open, b.Close)
 			x := originX + g.Time.Center(i)
-			yO := scale.Y(b.Open, top, bottom)
-			yC := scale.Y(b.Close, top, bottom)
-			yH := scale.Y(b.High, top, bottom)
-			yL := scale.Y(b.Low, top, bottom)
+			yO := project.At(b.Open)
+			yC := project.At(b.Close)
+			yH := project.At(b.High)
+			yL := project.At(b.Low)
 			if slot == toneRising {
 				hiBody, loBody := min(yO, yC), max(yO, yC)
 				wx := px.StrokeX(x)
@@ -684,10 +685,10 @@ func (pl *Pipeline) drawPrimaryOHLC(p gfx.Painter, req *FrameRequest, top, botto
 					continue
 				}
 				x := px.StrokeX(originX + g.Time.Center(i))
-				yH := scale.Y(b.High, top, bottom)
-				yL := scale.Y(b.Low, top, bottom)
-				yO := px.StrokeY(scale.Y(b.Open, top, bottom))
-				yC := px.StrokeY(scale.Y(b.Close, top, bottom))
+				yH := project.At(b.High)
+				yL := project.At(b.Low)
+				yO := px.StrokeY(project.At(b.Open))
+				yC := px.StrokeY(project.At(b.Close))
 				pl.segs = append(pl.segs,
 					gfx.Segment{X1: x, Y1: yH, X2: x, Y2: yL},
 					gfx.Segment{X1: x - tickHalf, Y1: yO, X2: x, Y2: yO},
@@ -716,7 +717,7 @@ func (pl *Pipeline) drawPrimaryOHLC(p gfx.Painter, req *FrameRequest, top, botto
 			for i := r.From; i < r.To; i++ {
 				pl.pts = append(pl.pts, gfx.Point{
 					X: originX + g.Time.Center(i),
-					Y: scale.Y(store.Close(i), top, bottom),
+					Y: project.At(store.Close(i)),
 				})
 			}
 			pl.fillAreaAndStroke(p, t.Average[1], 1.5, nil, gfx.JoinMiter, req.PriceStyle == PriceArea, 0.18, bottom)
@@ -775,6 +776,7 @@ func flushToneRects(p gfx.Painter, colors [3]gfx.Color, buckets *[3][]gfx.Rect) 
 }
 
 func (pl *Pipeline) drawPrimaryOHLCLOD(p gfx.Painter, req *FrameRequest, top, bottom float64, scale scene.PriceScale, originX float64) {
+	project := scale.ProjectY(top, bottom)
 	if len(pl.lodBuf) == 0 {
 		return
 	}
@@ -790,7 +792,7 @@ func (pl *Pipeline) drawPrimaryOHLCLOD(p gfx.Painter, req *FrameRequest, top, bo
 				continue
 			}
 			xm := originX + g.Time.X(float64(bk.From+bk.To)*0.5)
-			pl.appendLODExtrema(xm, scale.Y(bk.MinClose, top, bottom), scale.Y(bk.MaxClose, top, bottom), bk.MinCloseIndex <= bk.MaxCloseIndex)
+			pl.appendLODExtrema(xm, project.At(bk.MinClose), project.At(bk.MaxClose), bk.MinCloseIndex <= bk.MaxCloseIndex)
 		}
 		pl.fillAreaAndStroke(p, t.Average[1], 1.3, nil, gfx.JoinBevel, req.PriceStyle == PriceArea, 0.18, bottom)
 		return
@@ -807,13 +809,14 @@ func (pl *Pipeline) drawPrimaryOHLCLOD(p gfx.Painter, req *FrameRequest, top, bo
 		cx := (x0 + x1) * 0.5
 		bw := max(pw, min(2.0, (x1-x0)*0.7))
 		lx, w := px.SpanX(cx-bw/2, bw)
-		ty, h := px.SpanY(scale.Y(bk.High, top, bottom), scale.Y(bk.Low, top, bottom))
+		ty, h := px.SpanY(project.At(bk.High), project.At(bk.Low))
 		pl.wicks[slot] = append(pl.wicks[slot], gfx.Rect{X: lx, Y: ty, W: w, H: h})
 	}
 	flushToneRects(p, colors, &pl.wicks)
 }
 
 func (pl *Pipeline) drawPrimaryVolume(p gfx.Painter, req *FrameRequest, top, bottom float64, scale scene.PriceScale, barR scene.Range, originX float64) {
+	project := scale.ProjectY(top, bottom)
 	if barR.From >= barR.To {
 		return
 	}
@@ -827,7 +830,7 @@ func (pl *Pipeline) drawPrimaryVolume(p gfx.Painter, req *FrameRequest, top, bot
 		t.Unchanged.WithAlphaFrac(0.68),
 	}
 	bodyW := CandleWidth(g.Time.Space())
-	zeroY := scale.Y(0, top, bottom)
+	zeroY := project.At(0)
 
 	if req.VolumeStyleFn == nil {
 		for s := range 3 {
@@ -838,7 +841,7 @@ func (pl *Pipeline) drawPrimaryVolume(p gfx.Painter, req *FrameRequest, top, bot
 			if b.Volume <= 0 {
 				continue
 			}
-			y := scale.Y(b.Volume, top, bottom)
+			y := project.At(b.Volume)
 			if zeroY <= y {
 				continue
 			}
@@ -858,7 +861,7 @@ func (pl *Pipeline) drawPrimaryVolume(p gfx.Painter, req *FrameRequest, top, bot
 		if b.Volume <= 0 {
 			continue
 		}
-		y := scale.Y(b.Volume, top, bottom)
+		y := project.At(b.Volume)
 		if zeroY <= y {
 			continue
 		}
@@ -877,6 +880,7 @@ func (pl *Pipeline) drawPrimaryVolume(p gfx.Painter, req *FrameRequest, top, bot
 }
 
 func (pl *Pipeline) drawPrimaryVolumeLOD(p gfx.Painter, req *FrameRequest, top, bottom float64, scale scene.PriceScale, originX float64) {
+	project := scale.ProjectY(top, bottom)
 	if len(pl.lodBuf) == 0 {
 		return
 	}
@@ -888,7 +892,7 @@ func (pl *Pipeline) drawPrimaryVolumeLOD(p gfx.Painter, req *FrameRequest, top, 
 		t.Falling.WithAlphaFrac(0.68),
 		t.Unchanged.WithAlphaFrac(0.68),
 	}
-	zeroY := scale.Y(0, top, bottom)
+	zeroY := project.At(0)
 	for s := range 3 {
 		pl.bodies[s] = pl.bodies[s][:0]
 	}
@@ -897,7 +901,7 @@ func (pl *Pipeline) drawPrimaryVolumeLOD(p gfx.Painter, req *FrameRequest, top, 
 		if bk.SumVolume <= 0 {
 			continue
 		}
-		y := scale.Y(bk.SumVolume, top, bottom)
+		y := project.At(bk.SumVolume)
 		if zeroY <= y {
 			continue
 		}
@@ -914,6 +918,7 @@ func (pl *Pipeline) drawPrimaryVolumeLOD(p gfx.Painter, req *FrameRequest, top, 
 }
 
 func (pl *Pipeline) drawComputeNormal(p gfx.Painter, req *FrameRequest, spec scene.SeriesSpec, style SeriesStyle, out *compute.OutputStore, top, bottom float64, scale scene.PriceScale, barR, connR scene.Range, originX float64) {
+	project := scale.ProjectY(top, bottom)
 	g := req.Layout
 	px := req.Pixel
 	colIdx := spec.Source.Output
@@ -927,7 +932,7 @@ func (pl *Pipeline) drawComputeNormal(p gfx.Painter, req *FrameRequest, spec sce
 		if barR.From >= barR.To {
 			return
 		}
-		zeroY := scale.Y(0, top, bottom)
+		zeroY := project.At(0)
 		bodyW := max(px.Width(), CandleWidth(g.Time.Space())*0.75)
 		posCol := style.Color
 		negCol := style.FallingColor
@@ -941,7 +946,7 @@ func (pl *Pipeline) drawComputeNormal(p gfx.Painter, req *FrameRequest, spec sce
 			if !data.Finite(v) {
 				continue
 			}
-			y := scale.Y(v, top, bottom)
+			y := project.At(v)
 			lx, w := px.SpanX(originX+g.Time.Center(i)-bodyW/2, bodyW)
 			ty, h := px.SpanY(y, zeroY)
 			if v >= 0 {
@@ -969,7 +974,7 @@ func (pl *Pipeline) drawComputeNormal(p gfx.Painter, req *FrameRequest, spec sce
 				continue
 			}
 			x := originX + g.Time.Center(i)
-			y := scale.Y(v, top, bottom)
+			y := project.At(v)
 			pl.rectsA = append(pl.rectsA, gfx.Rect{X: x - dot/2, Y: y - dot/2, W: dot, H: dot})
 		}
 		if len(pl.rectsA) > 0 {
@@ -993,7 +998,7 @@ func (pl *Pipeline) drawComputeNormal(p gfx.Painter, req *FrameRequest, spec sce
 			}
 			pl.pts = append(pl.pts, gfx.Point{
 				X: originX + g.Time.Center(i),
-				Y: scale.Y(v, top, bottom),
+				Y: project.At(v),
 			})
 		}
 		flush()
@@ -1001,6 +1006,7 @@ func (pl *Pipeline) drawComputeNormal(p gfx.Painter, req *FrameRequest, spec sce
 }
 
 func (pl *Pipeline) drawComputeLOD(p gfx.Painter, req *FrameRequest, spec scene.SeriesSpec, style SeriesStyle, out *compute.OutputStore, top, bottom float64, scale scene.PriceScale, vis scene.Range, originX float64) {
+	project := scale.ProjectY(top, bottom)
 	g := req.Layout
 	px := req.Pixel
 	maxB := scene.LODBucketCount(g.PlotWidth)
@@ -1014,7 +1020,7 @@ func (pl *Pipeline) drawComputeLOD(p gfx.Painter, req *FrameRequest, spec scene.
 	}
 
 	if spec.Kind == scene.SeriesHistogram {
-		zeroY := scale.Y(0, top, bottom)
+		zeroY := project.At(0)
 		posCol := style.Color
 		negCol := style.FallingColor
 		if negCol == 0 {
@@ -1036,7 +1042,7 @@ func (pl *Pipeline) drawComputeLOD(p gfx.Painter, req *FrameRequest, spec scene.
 			bw := max(pw, (x1-x0)*0.75)
 			cx := (x0 + x1) * 0.5
 			lx, w := px.SpanX(cx-bw/2, bw)
-			ty, h := px.SpanY(scale.Y(v, top, bottom), zeroY)
+			ty, h := px.SpanY(project.At(v), zeroY)
 			if v >= 0 {
 				pl.rectsA = append(pl.rectsA, gfx.Rect{X: lx, Y: ty, W: w, H: h})
 			} else {
@@ -1063,12 +1069,13 @@ func (pl *Pipeline) drawComputeLOD(p gfx.Painter, req *FrameRequest, spec scene.
 			// Break polyline across NaN gaps while still plotting valid extrema inside the bucket.
 			pl.flushPolyline(p, style.Color, lineW, style.Dash, gfx.JoinBevel)
 		}
-		pl.appendLODExtrema(xm, scale.Y(bk.Min, top, bottom), scale.Y(bk.Max, top, bottom), bk.MinIndex <= bk.MaxIndex)
+		pl.appendLODExtrema(xm, project.At(bk.Min), project.At(bk.Max), bk.MinIndex <= bk.MaxIndex)
 	}
 	pl.flushPolyline(p, style.Color, lineW, style.Dash, gfx.JoinBevel)
 }
 
 func (pl *Pipeline) drawCompareNormal(p gfx.Painter, req *FrameRequest, spec scene.SeriesSpec, style SeriesStyle, top, bottom float64, scale scene.PriceScale, connR scene.Range, originX float64) {
+	project := scale.ProjectY(top, bottom)
 	if connR.From >= connR.To {
 		return
 	}
@@ -1091,13 +1098,14 @@ func (pl *Pipeline) drawCompareNormal(p gfx.Painter, req *FrameRequest, spec sce
 		}
 		pl.pts = append(pl.pts, gfx.Point{
 			X: originX + g.Time.Center(connR.From+off),
-			Y: scale.Y(v, top, bottom),
+			Y: project.At(v),
 		})
 	}
 	pl.flushPolyline(p, style.Color, lineW, style.Dash, gfx.JoinMiter)
 }
 
 func (pl *Pipeline) drawCompareLOD(p gfx.Painter, req *FrameRequest, spec scene.SeriesSpec, style SeriesStyle, top, bottom float64, scale scene.PriceScale, originX float64) {
+	project := scale.ProjectY(top, bottom)
 	if len(pl.lodBuf) == 0 {
 		return
 	}
@@ -1115,7 +1123,7 @@ func (pl *Pipeline) drawCompareLOD(p gfx.Painter, req *FrameRequest, spec scene.
 		}
 		src := pl.lodBuf[i]
 		xm := originX + g.Time.X(float64(src.From+src.To)*0.5)
-		pl.appendMergedPt(gfx.Point{X: xm, Y: scale.Y(bk.Close, top, bottom)})
+		pl.appendMergedPt(gfx.Point{X: xm, Y: project.At(bk.Close)})
 	}
 	pl.flushPolyline(p, style.Color, lineW, style.Dash, gfx.JoinBevel)
 }

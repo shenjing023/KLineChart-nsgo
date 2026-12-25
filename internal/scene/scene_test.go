@@ -2,6 +2,7 @@ package scene
 
 import (
 	"errors"
+	"maps"
 	"math"
 	"slices"
 	"testing"
@@ -450,4 +451,38 @@ func TestAlignedLODCacheIsolationAndTimeRev(t *testing.T) {
 	}
 	check("b", &b, AlignExact)
 	check("b", &b, AlignFloor)
+}
+
+func TestPreparedYAndScaleScratchOwnership(t *testing.T) {
+	for _, scale := range []PriceScale{{Low: 1, High: 100, Mode: ScaleLog}, {Low: -1, High: 1, Mode: ScaleLog}, {Low: 2, High: 8, Mode: ScaleLinear}, {Low: 5, High: 5, Mode: ScaleLinear}, {Low: 1, High: 10, Mode: ScalePercent, Base: 5}} {
+		q := scale.ProjectY(22, 500)
+		for _, v := range []float64{-2, 0, 0.5, 2, 4, 8, 100} {
+			if x, y := scale.Y(v, 22, 500), q.At(v); x != y {
+				t.Fatalf("scale %+v value %v prepared=%v original=%v", scale, v, y, x)
+			}
+		}
+	}
+	var store data.Store
+	bars := []data.Bar{{Timestamp: 1, Open: 1, High: 3, Low: 1, Close: 2, Volume: 100}}
+	if err := store.Replace(bars); err != nil {
+		t.Fatal(err)
+	}
+	m := DefaultStockPreset(2)
+	var vp Viewport
+	vp.Reset(1)
+	vp.Resize(1000)
+	l := m.Layout(1100, 600, vp)
+	old := m.ComputeScales(&store, nil, l, l.Time.Visible())
+	original := maps.Clone(old)
+	var scratch map[AxisKey]PriceScale
+	scratch = m.ComputeScalesInto(&store, nil, l, l.Time.Visible(), scratch)
+	last := bars[0]
+	last.High = 30
+	if _, _, err := store.Update(last); err != nil {
+		t.Fatal(err)
+	}
+	scratch = m.ComputeScalesInto(&store, nil, l, l.Time.Visible(), scratch)
+	if !maps.Equal(old, original) || maps.Equal(old, scratch) {
+		t.Fatal("scratch overwrote published scale or failed to widen")
+	}
 }

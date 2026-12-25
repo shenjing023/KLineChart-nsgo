@@ -808,6 +808,12 @@ func LODBucketCount(plotWidth float64) int {
 // pyramid aggregation for primary bars/indicators and LOD-aware alignment for
 // comparison stores.
 func (m *Model) ComputeScales(primary *data.Store, eng *compute.Engine, layout LayoutSnapshot, visible Range) map[AxisKey]PriceScale {
+	return m.ComputeScalesInto(primary, eng, layout, visible, nil)
+}
+
+// ComputeScalesInto writes into caller-owned scratch; a published Frame/PanSlab
+// map must never be passed here because its snapshots must stay immutable.
+func (m *Model) ComputeScalesInto(primary *data.Store, eng *compute.Engine, layout LayoutSnapshot, visible Range, result map[AxisKey]PriceScale) map[AxisKey]PriceScale {
 	type accum struct {
 		spec    AxisSpec
 		low     float64
@@ -929,7 +935,11 @@ func (m *Model) ComputeScales(primary *data.Store, eng *compute.Engine, layout L
 		}
 	}
 
-	result := make(map[AxisKey]PriceScale, len(acc))
+	if result == nil {
+		result = make(map[AxisKey]PriceScale, len(acc))
+	} else {
+		clear(result)
+	}
 	for _, e := range acc {
 		key, st := e.key, e.accum
 		if st.spec.ManualScale != nil {
