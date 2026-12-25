@@ -131,8 +131,12 @@ type markerLODKey struct {
 type markerStackKey struct {
 	axis  scene.AxisID
 	index int
-	above bool
 }
+
+// Each side reserves a contiguous interval; start and edge encode stacking
+// direction. A zero-length interval denotes an unoccupied side.
+type markerExtent struct{ start, edge float64 }
+type markerStack [2]markerExtent
 
 // Pipeline executes the single-track pass sequence selected by Scope while
 // reusing scratch buffers to keep steady-state recording near zero-allocation.
@@ -154,7 +158,7 @@ type Pipeline struct {
 	seriesBuf     []scene.SeriesSpec
 	markerSeen    map[markerLODKey]struct{}
 	markerRects   map[gfx.Color][]gfx.Rect
-	markerStack   map[markerStackKey]float64
+	markerStack   map[markerStackKey]markerStack
 	markerColors  []gfx.Color
 	markerPrimary *data.Store
 	markerTimeRev uint64
@@ -1251,7 +1255,7 @@ func (pl *Pipeline) passMarkers(p gfx.Painter, req *FrameRequest) {
 		pl.markerRects = make(map[gfx.Color][]gfx.Rect, 4)
 	}
 	if pl.markerStack == nil {
-		pl.markerStack = make(map[markerStackKey]float64, 32)
+		pl.markerStack = make(map[markerStackKey]markerStack, 32)
 	}
 	firstTS := store.Timestamp(vis.From)
 	lastTS := store.Timestamp(vis.To - 1)
@@ -1360,8 +1364,37 @@ func (pl *Pipeline) passMarkers(p gfx.Painter, req *FrameRequest) {
 			if textOnly {
 				glyphHalf = 0
 			}
-			key := markerStackKey{axis: axisID, index: idx, above: m.Above}
-			edge, stacked := pl.markerStack[key]
+			key := markerStackKey{axis: axisID, index: idx}
+			stack := pl.markerStack[key]
+			side := 0
+			if m.Above {
+				side = 1
+			}
+			own, other := stack[side], stack[1-side]
+			stacked := own.start != own.edge
+			edge := own.edge
+			if stacked {
+				// Reuse the direction chosen for the first visible marker,
+				// including groups mixing plain glyphs and text-only markers.
+				direction = 1
+				if own.edge < own.start {
+					direction = -1
+				}
+			} else if anchored {
+				minHalf := glyphHalf
+				if textOnly {
+					minHalf = 6
+				}
+				// If the displaced anchor cannot fit even the bare glyph
+				// on its intended side, pack inward from that boundary.
+				// Use projected space, not the sign of the domain value.
+				if direction < 0 && anchor-minHalf < aTop {
+					direction, anchored = 1, false
+				} else if direction > 0 && anchor+minHalf > aBot {
+					direction, anchored = -1, false
+				}
+			}
+			otherTop, otherBottom := min(other.start, other.edge), max(other.start, other.edge)
 			var y, low, high float64
 			for {
 				low, high = glyphHalf, glyphHalf
@@ -1392,6 +1425,16 @@ func (pl *Pipeline) passMarkers(p gfx.Painter, req *FrameRequest) {
 				case aBot-aTop >= low+high:
 					y = min(max(y, aTop+low), aBot-high)
 				}
+				// Opposite sides can now share a boundary. Keep the
+				// already accepted interval, and try the next free
+				// position in this group's direction; otherwise omit.
+				if otherTop != otherBottom && y-low < otherBottom && y+high > otherTop {
+					if direction > 0 {
+						y = otherBottom + low + 2
+					} else {
+						y = otherTop - high - 2
+					}
+				}
 				if y-low >= aTop && y+high <= aBot {
 					break
 				}
@@ -1404,10 +1447,19 @@ func (pl *Pipeline) passMarkers(p gfx.Painter, req *FrameRequest) {
 				continue
 			}
 			if direction > 0 {
-				pl.markerStack[key] = y + high
+				if !stacked {
+					own.start = y - low
+				}
+				own.edge = y + high
 			} else {
-				pl.markerStack[key] = y - low
+				if !stacked {
+					own.start = y + high
+				}
+				own.edge = y - low
 			}
+
+			stack[side] = own
+			pl.markerStack[key] = stack
 
 			if lodActive {
 				if len(pl.markerRects[col]) == 0 {
