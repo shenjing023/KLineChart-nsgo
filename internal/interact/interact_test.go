@@ -545,3 +545,41 @@ func TestUndoBudgetAfterLargeRestoreUndoRedo(t *testing.T) {
 		t.Fatalf("clear budget: %d", n)
 	}
 }
+
+func TestHistoryAccountingMatchesExact(t *testing.T) {
+	store, _, _, ctx := makeInteractFixture(t, 100)
+	ctrl := NewController(nil, nil)
+	s := ctrl.Store()
+	rng := rand.New(rand.NewSource(91))
+	for i := 0; i < 1000; i++ {
+		switch rng.Intn(7) {
+		case 0:
+			_ = s.Add(Overlay{ID: fmt.Sprint(i), Kind: KindHorizontalLine, Points: []scene.Anchor{{Timestamp: store.Timestamp(0), Value: 100}}}, ctrl.Registry(), ctx.HasPaneAxis)
+		case 1:
+			if s.Len() > 0 {
+				ov := s.Items()[0]
+				ov.Points[0].Value++
+				_ = s.Update(ov, ctrl.Registry(), ctx.HasPaneAxis)
+			}
+		case 2:
+			s.Undo()
+		case 3:
+			s.Redo()
+		case 4:
+			if s.Len() > 0 {
+				s.Remove(s.Items()[0].ID)
+			}
+		case 5:
+			if s.Len() > 0 {
+				ov := s.Items()[0]
+				ov.Points[0].Value++
+				s.PreviewReplace(ov)
+			}
+		case 6:
+			s.Clear()
+		}
+		if a, b := s.inactiveBytes(), s.retainedHistoryBytes(); a != b || a > MaxUndoBytes {
+			t.Fatalf("step %d accounting=%d exact=%d", i, a, b)
+		}
+	}
+}

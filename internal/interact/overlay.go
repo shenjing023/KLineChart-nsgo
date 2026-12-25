@@ -335,11 +335,13 @@ type OverlayDocument struct {
 // OverlayStore owns persistent overlays and a CoW immutable []*Overlay snapshot
 // undo/redo stack bounded by MaxUndoDepth and MaxUndoBytes.
 type OverlayStore struct {
-	items     []*Overlay
-	undoStack [][]*Overlay
-	redoStack [][]*Overlay
-	byID      map[string]int
-	rev       uint64
+	items                       []*Overlay
+	undoStack                   [][]*Overlay
+	redoStack                   [][]*Overlay
+	byID                        map[string]int
+	rev                         uint64
+	historyRefs                 map[*Overlay]int
+	historyUnique, historySlots int
 }
 
 func (s *OverlayStore) indexByID(id string) int {
@@ -405,18 +407,65 @@ func (s *OverlayStore) retainedHistoryBytes() int {
 	return total
 }
 
-// trimHistory maintains the non-active snapshot budget after every transition.
-// Clear discarded backing entries so they cannot retain historical overlays.
+// Ref counts represent all snapshots (including currently active overlays).
+// Subtract live unique entries before enforcing the inactive budget, eliminating
+// the per-pointer-move map allocations of a full deduplicating traversal.
+func (s *OverlayStore) addHistory(snap []*Overlay) {
+	if s.historyRefs == nil {
+		s.historyRefs = make(map[*Overlay]int)
+	}
+	s.historySlots += len(snap) * 8
+	for _, o := range snap {
+		if s.historyRefs[o] == 0 {
+			s.historyUnique += overlayApproxBytes(o)
+		}
+		s.historyRefs[o]++
+	}
+}
+func (s *OverlayStore) removeHistory(snap []*Overlay) {
+	s.historySlots -= len(snap) * 8
+	for _, o := range snap {
+		n := s.historyRefs[o] - 1
+		if n <= 0 {
+			delete(s.historyRefs, o)
+			s.historyUnique -= overlayApproxBytes(o)
+		} else {
+			s.historyRefs[o] = n
+		}
+	}
+}
+func (s *OverlayStore) inactiveBytes() int {
+	n := s.historyUnique + s.historySlots
+	for _, o := range s.items {
+		if s.historyRefs[o] > 0 {
+			n -= overlayApproxBytes(o)
+		}
+	}
+	return n
+}
+func (s *OverlayStore) rebuildHistoryAccounting() {
+	clear(s.historyRefs)
+	s.historyUnique, s.historySlots = 0, 0
+	for _, v := range s.undoStack {
+		s.addHistory(v)
+	}
+	for _, v := range s.redoStack {
+		s.addHistory(v)
+	}
+}
 func (s *OverlayStore) trimHistory() {
 	for len(s.undoStack) > MaxUndoDepth {
+		s.removeHistory(s.undoStack[0])
 		s.undoStack[0] = nil
 		s.undoStack = s.undoStack[1:]
 	}
-	for s.retainedHistoryBytes() > MaxUndoBytes {
+	for s.inactiveBytes() > MaxUndoBytes {
 		if len(s.undoStack) != 0 {
+			s.removeHistory(s.undoStack[0])
 			s.undoStack[0] = nil
 			s.undoStack = s.undoStack[1:]
 		} else if len(s.redoStack) != 0 {
+			s.removeHistory(s.redoStack[0])
 			s.redoStack[0] = nil
 			s.redoStack = s.redoStack[1:]
 		} else {
@@ -428,6 +477,10 @@ func (s *OverlayStore) trimHistory() {
 func (s *OverlayStore) pushSnapshot(prev []*Overlay) {
 	s.changed()
 	s.undoStack = append(s.undoStack, prev)
+	s.addHistory(prev)
+	for _, v := range s.redoStack {
+		s.removeHistory(v)
+	}
 	clear(s.redoStack)
 	s.redoStack = s.redoStack[:0]
 	s.trimHistory()
@@ -548,7 +601,7 @@ func (s *OverlayStore) PreviewReplace(ov Overlay) {
 	next := slices.Clone(s.items)
 	next[idx] = &cp
 	s.items = next
-	s.changed()
+	s.rev++
 	s.trimHistory()
 }
 
@@ -583,6 +636,8 @@ func (s *OverlayStore) Reset() {
 	s.items = nil
 	s.undoStack = nil
 	s.redoStack = nil
+	clear(s.historyRefs)
+	s.historyUnique, s.historySlots = 0, 0
 	s.changed()
 }
 
@@ -592,9 +647,11 @@ func (s *OverlayStore) Undo() bool {
 		return false
 	}
 	prev := s.undoStack[len(s.undoStack)-1]
+	s.removeHistory(prev)
 	s.undoStack[len(s.undoStack)-1] = nil
 	s.undoStack = s.undoStack[:len(s.undoStack)-1]
 	s.redoStack = append(s.redoStack, s.items)
+	s.addHistory(s.items)
 	s.items = prev
 	s.changed()
 	s.trimHistory()
@@ -607,9 +664,11 @@ func (s *OverlayStore) Redo() bool {
 		return false
 	}
 	next := s.redoStack[len(s.redoStack)-1]
+	s.removeHistory(next)
 	s.redoStack[len(s.redoStack)-1] = nil
 	s.redoStack = s.redoStack[:len(s.redoStack)-1]
 	s.undoStack = append(s.undoStack, s.items)
+	s.addHistory(s.items)
 	s.items = next
 	s.changed()
 	s.trimHistory()
@@ -651,6 +710,7 @@ func (s *OverlayStore) prune(drop func(*Overlay) bool) bool {
 	nextRedo, redoChanged := pruneSnapshotStack(s.redoStack, drop, s.items)
 	s.undoStack = nextUndo
 	s.redoStack = nextRedo
+	s.rebuildHistoryAccounting()
 	if liveChanged {
 		s.changed()
 	}
