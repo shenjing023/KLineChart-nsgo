@@ -5,12 +5,15 @@ import (
 	"golang.org/x/image/font"
 	"golang.org/x/image/math/fixed"
 	"image"
+	"image/draw"
 	"math"
+	"math/rand/v2"
 	"sync"
 	"testing"
 
 	"github.com/shenjing023/KLineChart-nsgo/internal/gfx"
 	"golang.org/x/image/font/gofont/gomono"
+	"golang.org/x/image/vector"
 )
 
 func TestResolveParamsValidation(t *testing.T) {
@@ -154,5 +157,103 @@ func TestCachedASCIIIntegerGlyphMatchesFace(t *testing.T) {
 		if !bytes.Equal(a.Pix, b.Pix) {
 			t.Fatalf("cached face changed pixels for %q", text)
 		}
+	}
+}
+
+func TestFixedPolygonMaskSrcEqualsZeroOver(t *testing.T) {
+	rng := rand.New(rand.NewPCG(11, 29))
+	var reused image.Alpha
+	for _, extent := range [][2]int{{3, 3}, {15, 17}, {84, 31}, {127, 64}, {512, 39}, {511, 512}} {
+		w, h := extent[0], extent[1]
+		for range 16 {
+			pts := make([]gfx.Point, 4)
+			for i := range pts {
+				pts[i] = gfx.Point{X: rng.Float64()*float64(w+2) - 1, Y: rng.Float64()*float64(h+2) - 1}
+			}
+			build := func() *vector.Rasterizer {
+				r := vector.NewRasterizer(w, h)
+				r.MoveTo(float32(pts[0].X), float32(pts[0].Y))
+				for _, p := range pts[1:] {
+					r.LineTo(float32(p.X), float32(p.Y))
+				}
+				r.ClosePath()
+				return r
+			}
+			a := image.NewAlpha(image.Rect(0, 0, w, h))
+			build().Draw(a, a.Bounds(), image.Opaque, image.Point{})
+			b := resizeAlpha(&reused, w, h, false)
+			for i := range b.Pix {
+				b.Pix[i] = byte(i%251 + 1)
+			}
+			r := build()
+			r.DrawOp = draw.Src
+			r.Draw(b, b.Bounds(), image.Opaque, image.Point{})
+			if !bytes.Equal(a.Pix, b.Pix) {
+				t.Fatalf("Src != zero Over at %dx%d", w, h)
+			}
+		}
+	}
+}
+
+func TestOptimizedRectangleCoverageMatchesScalar(t *testing.T) {
+	rng := rand.New(rand.NewPCG(4, 77))
+	for range 300 {
+		a, b := image.NewRGBA(image.Rect(0, 0, 35, 23)), image.NewRGBA(image.Rect(0, 0, 35, 23))
+		for i := 0; i < len(a.Pix); i += 4 {
+			alpha := byte(rng.IntN(256))
+			a.Pix[i], a.Pix[i+1], a.Pix[i+2], a.Pix[i+3] = byte(int(alpha)/3), byte(int(alpha)/2), alpha, alpha
+		}
+		copy(b.Pix, a.Pix)
+		x0, x1 := rng.Float64()*40-3, rng.Float64()*40-3
+		y0, y1 := rng.Float64()*27-2, rng.Float64()*27-2
+		if x0 > x1 {
+			x0, x1 = x1, x0
+		}
+		if y0 > y1 {
+			y0, y1 = y1, y0
+		}
+		col := rgba8{r: byte(rng.IntN(256)), g: byte(rng.IntN(256)), b: byte(rng.IntN(256)), a: byte(rng.IntN(256))}
+		clip := image.Rect(2, 1, 34, 22)
+		s := session{dst: a, cur: state{clip: clip}}
+		s.fillRectPhysical(x0, y0, x1, y1, col)
+		for y := clip.Min.Y; y < clip.Max.Y; y++ {
+			for x := clip.Min.X; x < clip.Max.X; x++ {
+				cx := min(float64(x+1), x1) - max(float64(x), x0)
+				cy := min(float64(y+1), y1) - max(float64(y), y0)
+				if cx > 0 && cy > 0 {
+					blendPixelSlice(b.Pix[b.PixOffset(x, y):], col, uint8(math.Round(cx*cy*255)))
+				}
+			}
+		}
+		if !bytes.Equal(a.Pix, b.Pix) {
+			t.Fatalf("rectangle coverage changed: %g,%g,%g,%g color=%+v", x0, y0, x1, y1, col)
+		}
+	}
+}
+func TestPooledRasterNoStalePixelsOrOwnershipLeak(t *testing.T) {
+	var a, b gfx.Tape
+	const w, h = 801, 401
+	a.FillRects(gfx.RGB(10, 20, 30), []gfx.Rect{{W: w, H: h}})
+	a.StrokePolyline(gfx.RGBA(100, 200, 40, 128), 2.7, nil, gfx.JoinMiter, []gfx.Point{{X: 20, Y: 100}, {X: 700, Y: 380}, {X: 5, Y: 30}})
+	b.FillRects(gfx.RGBA(240, 200, 10, 115), []gfx.Rect{{W: w, H: h}})
+	b.FillRects(gfx.RGBA(80, 30, 10, 50), []gfx.Rect{{X: 12.1, Y: 13.5, W: 11.5, H: 3.7}})
+	refA, refB := Rasterize(&a, w, h, 1.5, nil), Rasterize(&b, w, h, 1.5, nil)
+	orig := append([]byte(nil), refA.Pix...)
+	for i := 0; i < 8; i++ {
+		tape, ref := &a, refA
+		if i%2 == 1 {
+			tape, ref = &b, refB
+		}
+		if err := WithRasterized(tape, w, h, 1.5, nil, func(img *image.RGBA) error {
+			if !bytes.Equal(img.Pix, ref.Pix) {
+				t.Fatal("pooled image contained stale pixels")
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !bytes.Equal(orig, refA.Pix) {
+		t.Fatal("independent image mutated")
 	}
 }
