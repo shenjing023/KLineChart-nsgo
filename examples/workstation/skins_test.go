@@ -433,3 +433,99 @@ func TestWorkstationChartFillsTallWindow(t *testing.T) {
 		t.Fatalf("chart did not expand to fill tall window: height=%v, want >=850", got)
 	}
 }
+
+func TestToolButtonsTransferFocusAndCommandsExecuteOnce(t *testing.T) {
+	var host *workstationApp
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		var node core.Node
+		host, node = newWorkstation(cx, demoBars(), demoDataID, "", hostOptions{})
+		return node
+	}, nsgotest.Size(1190, 760), nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}))
+	for _, split := range []bool{false, true} {
+		app.Post(func() { host.splitEnabled.Set(split) })
+		app.Settle()
+		for _, skin := range []skinID{skinObsidian, skinPaper, skinStudio, skinTerminal} {
+			app.Press("id:skin-" + string(skin))
+			app.Press("id:trend")
+			if host.c.ActiveDrawingKind() != chart.OverlayTrendLine {
+				t.Fatalf("%s split=%v trend not armed", skin, split)
+			}
+			base := app.Find("id:work-chart-plot").Drawing
+			app.Key("escape")
+			if host.c.ActiveTool() != chart.ToolIdle {
+				t.Fatalf("%s split=%v Escape did not cancel toolbar tool", skin, split)
+			}
+			if app.Find("id:work-chart-plot").Drawing != base {
+				t.Fatal("Escape re-recorded plot")
+			}
+			app.Key("h")
+			if host.c.ActiveDrawingKind() != chart.OverlayHorizontalLine {
+				t.Fatalf("%s split=%v H did not arm immediately after Esc", skin, split)
+			}
+			if host.subChart != nil && host.subChart.ActiveTool() != chart.ToolIdle {
+				t.Fatal("primary command armed secondary")
+			}
+			app.Key("escape")
+			app.Press("id:measure")
+			app.Key("escape")
+			if host.c.ActiveTool() != chart.ToolIdle {
+				t.Fatal("Escape did not cancel measure")
+			}
+			app.Press("id:box-zoom")
+			app.Key("escape")
+			if host.c.ActiveTool() != chart.ToolIdle {
+				t.Fatal("Escape did not cancel box zoom")
+			}
+			app.Post(func() { host.c.ClearOverlays() })
+			app.Press("id:horizontal")
+			clickAt(app, "id:work-chart", core.Point{X: 200, Y: 160})
+			app.Key("h")
+			clickAt(app, "id:work-chart", core.Point{X: 230, Y: 190})
+			if n := len(host.c.SnapshotOverlays().Overlays); n != 2 {
+				t.Fatalf("%s split=%v expected 2 drawings got %d", skin, split, n)
+			}
+			app.Key("ctrl+z")
+			if n := len(host.c.SnapshotOverlays().Overlays); n != 1 {
+				t.Fatalf("undo count=%d", n)
+			}
+			app.Key("ctrl+y")
+			if n := len(host.c.SnapshotOverlays().Overlays); n != 2 {
+				t.Fatalf("redo count=%d", n)
+			}
+			app.Key("escape")
+			if split {
+				app.Focus("id:work-sub-chart")
+				app.Key("h")
+				if host.subChart.ActiveTool() != chart.ToolIdle || host.c.ActiveTool() != chart.ToolIdle {
+					t.Fatal("secondary focus invoked primary command")
+				}
+			}
+		}
+		if split {
+			app.Post(func() { host.splitEnabled.Set(false) })
+			app.Settle()
+			if host.subChart != nil {
+				t.Fatal("secondary chart retained after close")
+			}
+			app.Press("id:trend")
+			app.Key("escape")
+			app.Key("h")
+			if host.c.ActiveDrawingKind() != chart.OverlayHorizontalLine {
+				t.Fatal("shortcut did not survive split close")
+			}
+		}
+	}
+	app.Press("id:skin-studio")
+	for range 2 {
+		app.Press("id:split-toggle")
+		app.Find("id:work-sub-chart")
+		app.Press("id:split-toggle")
+		app.Press("id:trend")
+		app.Key("escape")
+		app.Key("h")
+		if host.c.ActiveDrawingKind() != chart.OverlayHorizontalLine {
+			t.Fatal("duplicate or missing shortcut after remount")
+		}
+		app.Key("escape")
+	}
+}

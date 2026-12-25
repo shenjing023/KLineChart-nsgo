@@ -84,6 +84,33 @@ func (a *workstationApp) handleKeyDown(e core.KeyEvent) bool {
 	return false
 }
 
+// bindChartShortcuts is installed once with the workstation owner, not with
+// dynamic skins or the secondary chart. The focused chart still handles its
+// own Esc/Delete/navigation/undo/redo; only host commands are bound here.
+func (a *workstationApp) bindChartShortcuts() {
+	opts := core.KeyOptions{FocusWithin: &a.mainChartRef, When: core.KeyNotEditing}
+	bind := func(stroke, key string) {
+		a.cx.OnKeyWith(stroke, opts, func() { a.handleKeyDown(core.KeyEvent{Key: key}) })
+	}
+	for _, key := range []string{"h", "t", "v", "r", "f", "a", "l", "c", "e", "n", "k", "p", "m", "g", "i"} {
+		bind(key, key)
+		bind("shift+"+key, key)
+	}
+	for _, key := range []string{"1", "2", "3", "4", "+", "=", "-", "_"} {
+		bind(key, key)
+	}
+	bind("shift+=", "+")
+	bind("shift++", "+")
+	bind("shift+-", "_")
+	bind("shift+_", "_")
+	bind("space", "Space")
+}
+
+// The main chart stays mounted as skins and split layout change.
+func (a *workstationApp) focusMainChart() {
+	core.MoveFocusWithin(a.cx, &a.mainChartRef, core.FocusDirNext, true)
+}
+
 func (a *workstationApp) handleLayout(b core.Bounds) {
 	if b.Size.Width <= 0 || b.Size.Height <= 0 || b.Size == a.lastSize {
 		return
@@ -128,6 +155,7 @@ func (a *workstationApp) chartStageNodes() []core.Node {
 	return []core.Node{
 		// Main chart slot stays mounted across all skin switches.
 		core.View{
+			Ref: &a.mainChartRef,
 			StyleFunc: func() core.Style {
 				st := a.layoutMemo.Get()
 				mainR, _, _ := splitRects(st.frame.chart, a.splitVisible.Get())
