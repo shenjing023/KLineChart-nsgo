@@ -202,103 +202,205 @@ func (s windowSum) mean(n int, at func(int) float64) float64 {
 	return result
 }
 
-// ringWelford computes rolling mean and population variance with shifted
-// reference d = x - ref to prevent catastrophic cancellation on high-price
-// narrow-range series (e.g. 100000 +/- 0.01). Used strictly in batch ComputeRange.
+// shiftedMoments keeps a local reference. The accumulated magnitudes bound
+// rounding error even after an outlier has left the window: the bound accounts
+// for every addition/removal since rebuilding, not just the current sum.
+type shiftedMoments struct {
+	ref, sum, squares, magSquares float64
+}
+
+func (m *shiftedMoments) add(v, sign float64) {
+	d := v - m.ref
+	q := d * d
+	m.sum += sign * d
+	m.squares += sign * q
+	m.magSquares += q
+	if q == 0 && d != 0 {
+		m.magSquares = math.Inf(1)
+	}
+}
+
+func (m *shiftedMoments) replace(old, v float64) {
+	a, b := old-m.ref, v-m.ref
+	aa, bb := a*a, b*b
+	m.sum += b - a
+	m.squares += bb - aa
+	m.magSquares += aa + bb
+	if (aa == 0 && a != 0) || (bb == 0 && b != 0) {
+		m.magSquares = math.Inf(1)
+	}
+}
+
+func (m shiftedMoments) result(n int) (float64, float64, bool) {
+	f := float64(n)
+	d := m.sum / f
+	mean := m.ref + d
+	q := m.squares / f
+	variance := q - d*d
+	history := m.magSquares / f
+	// At most 2*4096+2000 shifted operations between rebuilds.
+	// Their squared magnitudes bound the variance error (including
+	// cancellation when a past extreme is removed). Cauchy-Schwarz
+	// similarly bounds the absolute error of the shifted sum by the
+	// root of the accumulated squared magnitudes. These conservative
+	// fixed guards avoid computing an expensive error estimate per row.
+	if !(variance >= history*1e-3 && variance <= math.MaxFloat64 &&
+		mean*mean >= history*1e-6 && math.Abs(mean) <= math.MaxFloat64) {
+		return 0, 0, false
+	}
+	if variance < 0x1p-1022 && (m.sum != 0 || m.magSquares != 0) {
+		return 0, 0, false
+	}
+	return mean, math.Sqrt(variance), true
+}
+
+// exactMoments is a bounded, incremental fallback for ill-conditioned windows.
+// Binary64 values are integer multiples of 2^-1074. Both sum and sum of
+// squares are exact; n*sumSquares-sum² forms population variance without
+// cancellation before the floating-point square root. No per-window rescan.
+type exactMoments struct {
+	sum, squares, term, square, n, numerator big.Int
+	v, divisor                               big.Float
+}
+
+func (m *exactMoments) add(v float64, sign int) {
+	u := math.Float64bits(v)
+	shift := int((u >> 52) & 0x7ff)
+	mantissa := u & ((1 << 52) - 1)
+	if shift > 0 {
+		mantissa |= 1 << 52
+		shift--
+	}
+	m.term.SetUint64(mantissa)
+	m.term.Lsh(&m.term, uint(shift))
+	m.square.Mul(&m.term, &m.term)
+	if (u>>63 != 0) != (sign < 0) {
+		m.term.Neg(&m.term)
+	}
+	m.sum.Add(&m.sum, &m.term)
+	if sign < 0 {
+		m.squares.Sub(&m.squares, &m.square)
+	} else {
+		m.squares.Add(&m.squares, &m.square)
+	}
+}
+
+func (m *exactMoments) result(n int) (float64, float64) {
+	// 2304 bits cover the complete scaled binary64 mean plus division.
+	m.divisor.SetPrec(2304).SetInt64(int64(n))
+	m.v.SetPrec(2304).SetInt(&m.sum)
+	m.v.SetMantExp(&m.v, -1074)
+	m.v.Quo(&m.v, &m.divisor)
+	mean, _ := m.v.Float64()
+
+	m.n.SetInt64(int64(n))
+	m.numerator.Mul(&m.squares, &m.n)
+	m.square.Mul(&m.sum, &m.sum)
+	m.numerator.Sub(&m.numerator, &m.square)
+	m.v.SetPrec(256).SetInt(&m.numerator)
+	m.v.Sqrt(&m.v)
+	m.v.SetMantExp(&m.v, -1074)
+	m.v.Quo(&m.v, &m.divisor)
+	std, _ := m.v.Float64()
+	return mean, std
+}
+
+// ringWelford maintains bounded rolling work. A periodic rebuild suppresses
+// ordinary drift. One early recovery per period is allowed; repeated or
+// intrinsically ill-conditioned windows switch to exact rolling moments.
 type ringWelford struct {
-	period int
-	buf    []float64
-	pos    int
-	count  int
-	ref    float64
-	sumD   float64
-	sumD2  float64
-	steps  int
+	period, pos, count, steps, sinceRecovery int
+	buf                                      []float64
+	m                                        shiftedMoments
+	exact                                    *exactMoments
 }
 
 func newRingWelford(period int) ringWelford {
-	return ringWelford{period: period, buf: make([]float64, period)}
+	return ringWelford{period: period, buf: make([]float64, period), sinceRecovery: period}
 }
-
 func (r *ringWelford) reset() {
-	r.pos = 0
-	r.count = 0
-	r.ref = 0
-	r.sumD = 0
-	r.sumD2 = 0
+	r.pos, r.count, r.steps = 0, 0, 0
+	r.sinceRecovery = r.period
+	r.m = shiftedMoments{}
+	r.exact = nil
+}
+func (r *ringWelford) rebuild() {
+	r.m = shiftedMoments{ref: r.buf[0]}
+	for _, v := range r.buf[:r.count] {
+		r.m.add(v, 1)
+	}
 	r.steps = 0
 }
-
-func (r *ringWelford) reanchor() {
-	if r.count == 0 {
-		return
-	}
-	mean := 0.0
-	for i := range r.count {
-		mean += r.buf[i]
-	}
-	mean /= float64(r.count)
-	r.ref = mean
-	sd, sd2 := 0.0, 0.0
-	for i := range r.count {
-		d := r.buf[i] - r.ref
-		sd += d
-		sd2 += d * d
-	}
-	r.sumD = sd
-	r.sumD2 = sd2
-	r.steps = 0
-}
-
-func (r *ringWelford) push(v float64) (mean, stddev float64, ok bool) {
+func (r *ringWelford) push(v float64) (float64, float64, bool) {
 	if !data.Finite(v) {
 		r.reset()
 		return math.NaN(), math.NaN(), false
 	}
 	if r.count == 0 {
-		r.ref = v
+		r.m.ref = v
 	}
-	if r.count < r.period {
-		r.buf[r.pos] = v
-		r.pos++
-		if r.pos == r.period {
-			r.pos = 0
-		}
-		r.count++
-		d := v - r.ref
-		r.sumD += d
-		r.sumD2 += d * d
-	} else {
+	full := r.count == r.period
+	if full {
 		old := r.buf[r.pos]
-		r.buf[r.pos] = v
-		r.pos++
-		if r.pos == r.period {
-			r.pos = 0
+		if r.exact != nil {
+			r.exact.add(old, -1)
+		} else {
+			r.m.replace(old, v)
 		}
-		dOld := old - r.ref
-		dNew := v - r.ref
-		r.sumD += dNew - dOld
-		r.sumD2 += dNew*dNew - dOld*dOld
+	} else {
+		r.count++
+	}
+	r.buf[r.pos] = v
+	r.pos++
+	if r.pos == r.period {
+		r.pos = 0
+	}
+	if r.exact != nil {
+		r.exact.add(v, 1)
 		r.steps++
-		if r.steps >= reanchorInterval || r.sumD2 < 0 {
-			r.reanchor()
+		// Inspect at most once per completed window. A transient outlier must
+		// not make an otherwise normal remaining series permanently expensive.
+		if r.steps >= r.period {
+			r.rebuild()
+			if mean, std, ok := r.m.result(r.period); ok {
+				r.exact = nil
+				r.sinceRecovery = r.period
+				return mean, std, true
+			}
 		}
+		mean, std := r.exact.result(r.period)
+		return mean, std, true
+	}
+	if !full {
+		r.m.add(v, 1)
 	}
 	if r.count < r.period {
 		return math.NaN(), math.NaN(), false
 	}
-	pf := float64(r.period)
-	avgD := r.sumD / pf
-	mean = r.ref + avgD
-	variance := r.sumD2/pf - avgD*avgD
-	if variance < 0 {
-		// Re-anchor and compute exact two-pass variance when rounding dips below zero.
-		r.reanchor()
-		avgD = r.sumD / pf
-		mean = r.ref + avgD
-		variance = max(0, r.sumD2/pf-avgD*avgD)
+	r.steps++
+	if r.sinceRecovery < r.period {
+		r.sinceRecovery++
 	}
-	return mean, math.Sqrt(variance), true
+	if r.steps >= reanchorInterval {
+		r.rebuild()
+	}
+	if mean, std, ok := r.m.result(r.period); ok {
+		return mean, std, true
+	}
+	if r.sinceRecovery >= r.period {
+		r.rebuild()
+		r.sinceRecovery = 0
+		if mean, std, ok := r.m.result(r.period); ok {
+			return mean, std, true
+		}
+	}
+	r.steps = 0
+	r.exact = new(exactMoments)
+	for _, x := range r.buf {
+		r.exact.add(x, 1)
+	}
+	mean, std := r.exact.result(r.period)
+	return mean, std, true
 }
 
 type dequeItem struct {
