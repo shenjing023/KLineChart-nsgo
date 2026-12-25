@@ -1070,3 +1070,60 @@ func TestDraftDragOverOverlay(t *testing.T) {
 		}
 	}
 }
+
+func TestBoxZoomIntersectsVisibleData(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		n          int
+		fit        bool
+		start, end int
+		want       *[2]int
+		outside    bool
+	}{
+		{"right blank", 200, false, 180, 204, &[2]int{180, 199}, false},
+		{"reverse", 200, false, 204, 180, &[2]int{180, 199}, false},
+		{"pure blank", 200, false, 204, 210, nil, false},
+		{"single bar", 200, false, 199, 204, nil, false},
+		{"left blank", 20, false, -5, 5, &[2]int{0, 5}, false},
+		{"full fit", 200, true, 10, 199, &[2]int{10, 199}, false},
+		{"empty", 0, false, 0, 5, nil, false},
+		{"release outside", 200, false, 180, 204, &[2]int{180, 199}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, m, vp, ctx := makeInteractFixture(t, tc.n)
+			if tc.fit {
+				vp.SetFitAll(true)
+				ctx.Layout = m.Layout(1280, 720, vp)
+				ctx.Scales = m.ComputeScales(store, nil, ctx.Layout, ctx.Layout.Time.Visible())
+			}
+			ctrl := NewController(nil, nil)
+			ctrl.SetTool(ToolBoxZoom, "")
+			p := func(i int) gfx.Point { return gfx.Point{X: ctx.Layout.PlotLeft + ctx.Layout.Time.Center(i), Y: 200} }
+			start, end := p(tc.start), p(tc.end)
+			if tc.outside {
+				end.X = ctx.Layout.PlotRight() + 100
+			}
+			if tc.n == 0 {
+				start.X = ctx.Layout.PlotLeft + 20
+				end.X = start.X + 50
+			}
+			ctrl.OnMouseDown(ctx, start, Modifiers{})
+			if ctrl.Gesture() != GestureBoxZoomDrag {
+				t.Fatalf("fixture did not start box zoom at %+v; hit %+v", start, ctrl.HitTest(ctx, start))
+			}
+			if move := ctrl.OnMouseMove(ctx, end, true, Modifiers{}); move.FocusRange != nil {
+				t.Fatal("move emitted focus range")
+			}
+			got := ctrl.OnMouseUp(ctx, end, Modifiers{})
+			if !reflect.DeepEqual(got.FocusRange, tc.want) {
+				t.Fatalf("got %v want %v", got.FocusRange, tc.want)
+			}
+			if ctrl.BoxZoom().Active || ctrl.ToolMode() != ToolIdle {
+				t.Fatal("box zoom did not exit")
+			}
+			if late := ctrl.OnMouseUp(ctx, end, Modifiers{}); late.FocusRange != nil {
+				t.Fatal("late release focused range again")
+			}
+		})
+	}
+}

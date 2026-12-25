@@ -37,6 +37,8 @@
 - 10 种内置常量：`OverlayHorizontalLine`、`OverlayVerticalLine`、`OverlayTrendLine`、`OverlayRayLine`、`OverlayExtendedLine`、`OverlayHorizontalRay`、`OverlayRectangle`、`OverlayParallelChannel`、`OverlayFibonacciRetracement`、`OverlayTextAnnotation`
 - 覆盖层与工具操作：`ToolMode`（`ToolIdle` / `ToolDrawing` / `ToolMeasure` / `ToolBoxZoom`）、`MagnetMode`（`MagnetOff` / `MagnetWeak` / `MagnetStrong`）、`(*Chart).RegisterOverlay`、`(*Chart).AddOverlay`、`(*Chart).UpdateOverlay`、`(*Chart).RemoveOverlay`、`(*Chart).ClearOverlays`、`(*Chart).SelectedOverlay`、`(*Chart).SelectOverlay`、`(*Chart).SnapshotOverlays`、`(*Chart).RestoreOverlays`、`(*Chart).Undo`、`(*Chart).Redo`、`(*Chart).CanUndo`、`(*Chart).CanRedo`、`(*Chart).SetTool`、`(*Chart).ActiveTool`、`(*Chart).ActiveDrawingKind`、`(*Chart).SetMagnetMode`、`(*Chart).MagnetMode`、`(*Chart).CancelMeasure`
 
+- 框选缩放按绘图区内至少 8 逻辑点的横向选区与真实可见数据的交集执行；交集不足两根不缩放，左右拖动结果一致。
+
 ### 2.6 多图联动与纯 Go PNG 导出
 - 联动组：`SyncOptions`、`SyncGroup`、`NewSyncGroup`、`(*SyncGroup).Add`、`(*SyncGroup).Remove`、`(*SyncGroup).Charts`、`(*SyncGroup).SyncCrosshair`、`(*SyncGroup).SetSyncCrosshair`、`(*SyncGroup).SyncTimeRange`、`(*SyncGroup).SetSyncTimeRange`、`(*Chart).SyncedTimestamp`、`(*Chart).SetSyncLatestBarEnd`
 - 普通联动范围完全越出目标历史时，定位相应历史边缘并保留正常柱距；同周期全景联动不变。

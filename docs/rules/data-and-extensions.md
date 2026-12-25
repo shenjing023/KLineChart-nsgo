@@ -32,7 +32,7 @@
 ## 4. 画线、磁铁、测距与标记规范
 
 1. **混合数据坐标锚定**：所有画线仅以 `Anchor{Timestamp, OffsetBars, Value}` 及 `(Pane, Axis)` 持久化为 `OverlayDocument`（`Version: 2`），绝不保存像素坐标或数组下标。离屏画线不得污染当前可见区价格轴量程。
-2. **交互正交与互斥**：`ToolIdle`、`ToolDrawing`、`ToolMeasure` 与 `ToolBoxZoom` 互斥；`Esc` 按当前活动手势/工具/选中态逐级退出。
+2. **交互正交与互斥**：`ToolIdle`、`ToolDrawing`、`ToolMeasure` 与 `ToolBoxZoom` 互斥；框选缩放只使用与真实可见数据相交的槽位，绘图区内宽度至少 8 逻辑点且交集至少两根；`Esc` 按当前活动手势/工具/选中态逐级退出。
 3. **磁铁吸附**：仅在绘制落点、拖动端点或测距时计算主图 OHLC 吸附（弱磁铁 `≤ 16 pt`，强磁铁强制吸附，`Ctrl` 临时反转），空闲悬停零探测开销。
 4. **CoW 快照撤销/重做**：覆盖层变更推入不可变 `[]*Overlay` CoW 快照撤销栈（上限 200 步且总字节预算 `≤ 4 MiB`）；拖动整线/端点期间经 `PreviewReplace` 原地预览、松手合并为单次快照、取消零分配回滚；更换不同品种/周期的 `SetSeries` 清空历史栈，同序列 `SetSeries` 和 `SetData` 保留；有效 `RestoreOverlays` 计入单次撤销（空覆盖空幂等），`UpdateOverlay` 禁止更改种类或跨 `(Pane, Axis)` 迁移（返回 `ErrOverlay`）；插件拖动必须保持起始 ID、种类及归一化窗格和轴，任何非法预览均回滚整个拖动并吸收剩余事件，不产生撤销记录；`RemovePane` / `RemoveAxis` 在无活跃数据系列时移除目标并级联清理对应窗格或轴的覆盖层、选中态、标记及撤销栈中孤立条目。
 5. **标记层（`BarMarker`）**：不参与价格轴自动量程计算；同时间戳同侧自动堆叠；无标记时零额外渲染开销。

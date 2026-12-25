@@ -913,13 +913,17 @@ func (c *Controller) OnMouseUp(ctx FrameContext, pt gfx.Point, mods Modifiers) E
 
 	case GestureBoxZoomDrag:
 		c.gesture = GestureNone
-		x0 := min(c.boxZoom.StartX, pt.X) - ctx.Layout.PlotLeft
-		x1 := max(c.boxZoom.StartX, pt.X) - ctx.Layout.PlotLeft
+		x0 := max(0, min(c.boxZoom.StartX, pt.X)-ctx.Layout.PlotLeft)
+		x1 := min(ctx.Layout.PlotWidth, max(c.boxZoom.StartX, pt.X)-ctx.Layout.PlotLeft)
 		c.boxZoom = BoxZoomState{}
 		res.Dirty |= gfx.DirtyOverlayUI
 		if x1-x0 >= 8 {
-			i0, ok0 := ctx.Layout.Time.Pick(max(0, x0))
-			i1, ok1 := ctx.Layout.Time.Pick(min(ctx.Layout.PlotWidth-0.01, x1))
+			// Intersect the unclamped selected slots with real visible bars.
+			// The plot's right edge is open, so pick immediately inside it.
+			i0, ok0 := ctx.Layout.Time.PickUnclamped(x0)
+			i1, ok1 := ctx.Layout.Time.PickUnclamped(min(math.Nextafter(ctx.Layout.PlotWidth, 0), x1))
+			vis := ctx.Layout.Time.Visible()
+			i0, i1 = max(i0, vis.From), min(i1, vis.To-1)
 			if ok0 && ok1 && i1 > i0 {
 				rng := [2]int{i0, i1}
 				res.FocusRange = &rng

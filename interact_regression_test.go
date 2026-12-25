@@ -228,3 +228,55 @@ func TestDraftPanOverExistingRectangle(t *testing.T) {
 	})
 	app.Settle()
 }
+
+func TestChartBoxZoomAcrossRightWhitespace(t *testing.T) {
+	bars := makeTestBars(200)
+	var c *Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = New(cx, Options{Height: 400, TestID: "box-whitespace"})
+		if err := c.SetData(bars); err != nil {
+			t.Fatal(err)
+		}
+		c.SetRightOffsetBars(20)
+		return c.View()
+	}, nsgotest.Size(1280, 400))
+	app.Settle()
+	original := c.VisibleRange()
+	run := func(reverse bool) Range {
+		t.Helper()
+		var start, end gfx.Point
+		app.Post(func() {
+			c.SetTool(ToolBoxZoom, "")
+			ctx := c.interactContext(true)
+			start = gfx.Point{X: ctx.Layout.PlotLeft + ctx.Layout.Time.Center(170), Y: 180}
+			end = gfx.Point{X: ctx.Layout.PlotLeft + ctx.Layout.Time.Center(204), Y: 180}
+			if reverse {
+				start, end = end, start
+			}
+			c.applyInteractResult(c.interact.OnMouseDown(ctx, start, interact.Modifiers{}))
+		})
+		app.Settle()
+		before := app.Find("id:box-whitespace-plot").Drawing
+		app.Post(func() {
+			c.applyInteractResult(c.interact.OnMouseMove(c.interactContext(true), end, true, interact.Modifiers{}))
+		})
+		app.Settle()
+		if app.Find("id:box-whitespace-plot").Drawing != before {
+			t.Fatal("box preview re-recorded plot")
+		}
+		app.Post(func() {
+			c.applyInteractResult(c.interact.OnMouseUp(c.interactContext(true), end, interact.Modifiers{}))
+		})
+		app.Settle()
+		return c.VisibleRange()
+	}
+	a := run(false)
+	if a == original || a.From > 170 || a.To != 200 {
+		t.Fatalf("range %v did not retain selected historical tail", a)
+	}
+	app.Post(func() { _ = c.SetData(bars) })
+	app.Settle()
+	if b := run(true); b != a {
+		t.Fatalf("reverse range %v differs from forward %v", b, a)
+	}
+}
