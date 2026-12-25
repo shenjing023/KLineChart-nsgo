@@ -752,14 +752,19 @@ func (c *Controller) OnMouseMove(ctx FrameContext, pt gfx.Point, buttonDown bool
 			handle = -1
 		}
 		updated, snap := spec.ApplyDrag(curOv, frame, handle, c.drag.startOv, c.pressPt, pt)
-		if updated.ID == c.drag.startOv.ID && updated.Kind == c.drag.startOv.Kind {
-			if clean, err := ValidateOverlay(updated, c.reg, ctx.HasPaneAxis); err == nil {
-				c.drag.overlayMoved = true
-				c.store.PreviewReplace(clean)
-				res.Dirty |= gfx.DirtyDrawings
-				c.setMagnetSnap(snap, &res)
-			}
+		clean, err := validateOverlayReplacement(updated, c.drag.startOv, c.reg, ctx.HasPaneAxis)
+		if err != nil {
+			// An invalid plugin result interrupts the entire drag. In
+			// particular, release must not commit the last valid preview.
+			c.rollbackGestureInto(&res)
+			c.gesture = GestureConsumed
+			c.suppressClick = true
+			return res
 		}
+		c.drag.overlayMoved = true
+		c.store.PreviewReplace(clean)
+		res.Dirty |= gfx.DirtyDrawings
+		c.setMagnetSnap(snap, &res)
 		return res
 
 	case GestureNone, GestureConsumed:
@@ -897,7 +902,7 @@ func (c *Controller) OnMouseUp(ctx FrameContext, pt gfx.Point, mods Modifiers) E
 		if moved {
 			if cur, ok := c.store.Get(startOv.ID); ok {
 				if math.Hypot(pt.X-c.pressPt.X, pt.Y-c.pressPt.Y) >= 1 {
-					if clean, err := ValidateOverlay(cur, c.reg, ctx.HasPaneAxis); err == nil {
+					if clean, err := validateOverlayReplacement(cur, startOv, c.reg, ctx.HasPaneAxis); err == nil {
 						c.store.CommitDrag(startOv, clean)
 						res.MetaChanged = true
 					} else {

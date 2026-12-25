@@ -55,7 +55,7 @@
 | `ErrPane` | 非法/重复/保留/非空/未知窗格 ID，或超过 8 个自定义窗格 |
 | `ErrAxis` | 非法/重复/默认不可删/被引用/未知轴 ID，或非法叠加占比/手工量程 |
 | `ErrIndicator` | 非法节点定义、环依赖、重复/未知 ID，或超过 16 个活动指标 |
-| `ErrOverlay` | 非法覆盖层、未知种类、跨 `(Pane, Axis)` 原地变更、非法 `Props` JSON/超 16 KiB、超 512 条上限 |
+| `ErrOverlay` | 非法覆盖层、未知种类、更改既有覆盖层种类或跨 `(Pane, Axis)` 原地变更、非法 `Props` JSON/超 16 KiB、超 512 条上限 |
 | `ErrExport` | `nil` writer、越界逻辑尺寸/倍率，或总物理像素超 `16,000,000 px` |
 | `ErrSync` | `nil`/已释放/跨组重复图表，或超过 8 图上限 |
 | `ErrInvalidDocument` | `Version != 2`（含旧版 `v1`）、跨品种、缺窗格/轴、越界 `OffsetBars` 或畸形内容 |
@@ -65,6 +65,6 @@
 1. **单线程引擎契约**：所有 `*Chart` 与 `*SyncGroup` 方法仅在 NSGo 引擎线程调用；后台行情与历史分页通过 `core.Scope.Post` 回投；`PreparePNG` 在引擎线程录制不可变 `gfx.Tape` 后返回的编码闭包可在任意后台 goroutine 并发执行且不持有 `*core.Scope`。
 2. **动态挂载隔离**：在 `core.Dynamic` 中创建/配置子 `*Chart` 时必须包裹 `core.Untracked`。
 3. **分层信号与挂载门控隔离**：高频渲染修订直连按层拆分的画布信号（`baseRev`/`tailRev`/`lastPriceRev`/`chromeRev`/`overlayRev`/`measureRev`/`interactUIRev`/`cursorRev`），可选图层挂载状态统一在 `Chart.commit()` 末尾同步至 6 路布尔信号；宿主工具栏与画线列表查询仅订阅低频 `toolRev` 与 `overlayMetaRev`，平移、悬停与十字线移动不触发宿主工具栏重建。
-4. **Version 2 原子恢复、不可变撤销与窗格级联清理**：`RestoreOverlays` 仅接受 `Version == 2` 且 `Overlays != nil`（显式空切片 `[]` 清空现有画线，缺失 `overlays` 字段返回 `ErrInvalidDocument`）；跨品种文档整批拒绝，同品种跨周期文档允许共享恢复；任一校验失败整批原子拒绝并保持现有画线不变。撤销栈采用 CoW 不可变切片快照（上限 200 步与 4 MiB 堆预算），有效 `RestoreOverlays` 计入单步可撤销记录（空覆盖空保持幂等），`UpdateOverlay` 禁止更改既有覆盖层归一化后的 `(Pane, Axis)`（返回 `ErrOverlay`）。`RemovePane` 与 `RemoveAxis` 在存在活跃数据系列时返回 `ErrPane`/`ErrAxis`，移除成功后级联清理该窗格或轴上的覆盖层、选中态、标记及对应撤销历史。`SyncGroup.Add` 对同一组重复加入保持幂等，跨组加入返回 `ErrSync`。
+4. **Version 2 原子恢复、不可变撤销与窗格级联清理**：`RestoreOverlays` 仅接受 `Version == 2` 且 `Overlays != nil`（显式空切片 `[]` 清空现有画线，缺失 `overlays` 字段返回 `ErrInvalidDocument`）；跨品种文档整批拒绝，同品种跨周期文档允许共享恢复；任一校验失败整批原子拒绝并保持现有画线不变。撤销栈采用 CoW 不可变切片快照（上限 200 步与 4 MiB 堆预算），有效 `RestoreOverlays` 计入单步可撤销记录（空覆盖空保持幂等），`UpdateOverlay` 禁止更改既有覆盖层种类及归一化后的 `(Pane, Axis)`（返回 `ErrOverlay`）。插件 `ApplyDrag` 必须保持起始覆盖层的 ID、种类、窗格及轴；非法结果回滚该次完整拖动，不产生撤销记录，剩余移动与松手被吸收。空轴与默认轴等价。`RemovePane` 与 `RemoveAxis` 在存在活跃数据系列时返回 `ErrPane`/`ErrAxis`，移除成功后级联清理该窗格或轴上的覆盖层、选中态、标记及对应撤销历史。`SyncGroup.Add` 对同一组重复加入保持幂等，跨组加入返回 `ErrSync`。
 
 覆盖层撤销/重做的 4 MiB 非活动历史快照预算在每次状态转换后强制检查；超限先驱逐最早条目，单个超过预算的非活动快照也会被丢弃。

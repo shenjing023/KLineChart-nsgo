@@ -524,6 +524,20 @@ func ValidateOverlay(ov Overlay, reg *Registry, hasPaneAxis func(scene.PaneID, s
 	return ov.Clone(), nil
 }
 
+// validateOverlayReplacement allows an existing drawing to change its contents,
+// never its identity or normalized coordinate space. Drag preview and commit
+// use the same invariant as the public Update operation.
+func validateOverlayReplacement(ov, existing Overlay, reg *Registry, hasPaneAxis func(scene.PaneID, scene.AxisID) bool) (Overlay, error) {
+	clean, err := ValidateOverlay(ov, reg, hasPaneAxis)
+	if err != nil {
+		return Overlay{}, err
+	}
+	if clean.ID != existing.ID || clean.Kind != existing.Kind || clean.Pane != existing.Pane || clean.Axis != existing.Axis {
+		return Overlay{}, ErrOverlay
+	}
+	return clean, nil
+}
+
 // Add validates and appends ov, recording the prior immutable snapshot on the undo stack.
 func (s *OverlayStore) Add(ov Overlay, reg *Registry, hasPaneAxis func(scene.PaneID, scene.AxisID) bool) error {
 	if len(s.items) >= MaxOverlays {
@@ -545,19 +559,16 @@ func (s *OverlayStore) Add(ov Overlay, reg *Registry, hasPaneAxis func(scene.Pan
 	return nil
 }
 
-// Update validates and replaces an existing overlay by ID. Rejects changing Pane or Axis.
+// Update validates and replaces an existing overlay by ID, preserving kind, pane and axis.
 func (s *OverlayStore) Update(ov Overlay, reg *Registry, hasPaneAxis func(scene.PaneID, scene.AxisID) bool) error {
 	idx := s.indexByID(ov.ID)
 	if idx < 0 {
 		return ErrOverlay
 	}
-	clean, err := ValidateOverlay(ov, reg, hasPaneAxis)
+	existing := s.items[idx]
+	clean, err := validateOverlayReplacement(ov, *existing, reg, hasPaneAxis)
 	if err != nil {
 		return err
-	}
-	existing := s.items[idx]
-	if existing.Pane != clean.Pane || existing.Axis != clean.Axis {
-		return ErrOverlay
 	}
 	// Share unchanged Props backing slice across CoW snapshots to keep retained heap bounded.
 	if len(existing.Props) > 0 && bytes.Equal(existing.Props, clean.Props) {

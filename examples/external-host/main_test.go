@@ -412,3 +412,112 @@ func TestThemeCompatibility(t *testing.T) {
 		t.Fatal("setting the same theme twice re-recorded the plot")
 	}
 }
+
+// boundaryRiskRewardSpec uses only public plugin APIs and deliberately returns
+// a different coordinate space after one valid preview.
+type boundaryRiskRewardSpec struct {
+	riskRewardSpec
+	change func(*chart.Overlay)
+}
+
+func (*boundaryRiskRewardSpec) Kind() string { return "host_drag_boundary" }
+func (s *boundaryRiskRewardSpec) ApplyDrag(ov chart.Overlay, f chart.OverlayFrame, handle int, start chart.Overlay, startPt, curPt chart.PlotPoint) (chart.Overlay, chart.SnapResult) {
+	out, snap := s.riskRewardSpec.ApplyDrag(ov, f, handle, start, startPt, curPt)
+	if s.change != nil && curPt.X-startPt.X > 10 {
+		s.change(&out)
+	}
+	return out, snap
+}
+func TestExternalHostPluginDragCannotMigrate(t *testing.T) {
+	bars := generateBars(time.Date(2026, time.January, 5, 0, 0, 0, 0, shanghaiLocation()), 100, 0, 100)
+	spec := &boundaryRiskRewardSpec{}
+	var c *chart.Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = chart.New(cx, chart.Options{Height: 600, TestID: "boundary-plugin"})
+		if err := c.SetData(bars); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.AddAxis(chart.PricePane, chart.AxisOptions{ID: "left", Side: chart.AxisLeft, Mode: chart.ScaleLinear}); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.RegisterOverlay(spec); err != nil {
+			t.Fatal(err)
+		}
+		return c.View()
+	}, nsgotest.Size(1000, 600))
+	app.Settle()
+	var p chart.PlotPoint
+	var before []byte
+	app.Post(func() {
+		ov := chart.Overlay{ID: "one", Kind: spec.Kind(), Pane: chart.PricePane, Points: []chart.Anchor{{Timestamp: bars[65].Timestamp, Value: bars[65].Low}, {Timestamp: bars[80].Timestamp, Value: bars[80].High}}}
+		if err := c.AddOverlay(ov); err != nil {
+			t.Fatal(err)
+		}
+		p, _ = c.DataToScreen(chart.DataPoint{Pane: chart.PricePane, Timestamp: ov.Points[0].Timestamp, Value: ov.Points[0].Value})
+		before, _ = json.Marshal(c.SnapshotOverlays())
+	})
+	app.Settle()
+	pt := func(dx float64) core.Point { return core.Point{X: core.Points(p.X + dx), Y: core.Points(p.Y)} }
+	for _, tc := range []struct {
+		name   string
+		change func(*chart.Overlay)
+	}{
+		{"pane", func(ov *chart.Overlay) { ov.Pane = chart.VolumePane }},
+		{"axis", func(ov *chart.Overlay) { ov.Axis = "left" }},
+		{"id", func(ov *chart.Overlay) { ov.ID = "illegal" }},
+		{"kind", func(ov *chart.Overlay) { ov.Kind = chart.OverlayTrendLine }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app.Post(func() { spec.change = tc.change })
+			app.MouseDownAt("id:boundary-plugin", pt(0), core.MouseButtonLeft)
+			app.HoverAt("id:boundary-plugin", pt(5))
+			app.HoverAt("id:boundary-plugin", pt(20))
+			app.Post(func() {
+				got, _ := json.Marshal(c.SnapshotOverlays())
+				if !bytes.Equal(got, before) {
+					t.Fatalf("illegal preview changed document: %s", got)
+				}
+			})
+			app.HoverAt("id:boundary-plugin", pt(8))
+			app.MouseUpAt("id:boundary-plugin", pt(20), core.MouseButtonLeft)
+			app.Post(func() {
+				got, _ := json.Marshal(c.SnapshotOverlays())
+				if !bytes.Equal(got, before) {
+					t.Fatalf("illegal commit changed document: %s", got)
+				}
+			})
+		})
+	}
+	app.Post(func() {
+		if !c.Undo() || c.CanUndo() || len(c.SnapshotOverlays().Overlays) != 0 {
+			t.Fatal("invalid drag recorded history")
+		}
+		if !c.Redo() {
+			t.Fatal("redo add failed")
+		}
+		spec.change = nil
+	})
+	app.MouseDownAt("id:boundary-plugin", pt(0), core.MouseButtonLeft)
+	app.HoverAt("id:boundary-plugin", pt(30))
+	app.MouseUpAt("id:boundary-plugin", pt(30), core.MouseButtonLeft)
+	app.Post(func() {
+		if !c.Undo() {
+			t.Fatal("legal drag not undoable")
+		}
+		got, _ := json.Marshal(c.SnapshotOverlays())
+		if !bytes.Equal(got, before) {
+			t.Fatalf("legal drag undo mismatch: %s", got)
+		}
+		if !c.Redo() {
+			t.Fatal("legal drag redo failed")
+		}
+		doc := c.SnapshotOverlays()
+		if len(doc.Overlays) != 1 || doc.Overlays[0].Pane != chart.PricePane || doc.Overlays[0].Axis != chart.DefaultAxis {
+			t.Fatal("legal drag migrated")
+		}
+		if err := c.RestoreOverlays(doc); err != nil {
+			t.Fatal(err)
+		}
+	})
+	app.Settle()
+}

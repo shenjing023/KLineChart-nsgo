@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -614,5 +615,111 @@ func TestOverlayColdLookupAndIndependentGeometryInvalidation(t *testing.T) {
 	}
 	if prior.screen == post.screen {
 		t.Fatal("viewport change failed to refresh screen projection")
+	}
+}
+
+// boundaryDragSpec exercises a registered plugin that can return a legal preview
+// followed by an invalid identity/coordinate-space change during the same drag.
+type boundaryDragSpec struct{ mutate func(*Overlay) }
+
+func (*boundaryDragSpec) Kind() string                                               { return "test-boundary-drag" }
+func (*boundaryDragSpec) MinPoints() int                                             { return 2 }
+func (*boundaryDragSpec) MaxPoints() int                                             { return 2 }
+func (*boundaryDragSpec) UnboundedTime() bool                                        { return false }
+func (*boundaryDragSpec) Paint(gfx.Painter, Overlay, OverlayFrame, bool, bool, bool) {}
+func (*boundaryDragSpec) HitTest(ov Overlay, f OverlayFrame, pt gfx.Point) (int, bool) {
+	p, ok := f.AnchorToScreen(ov.Points[0])
+	return 0, ok && math.Hypot(p.X-pt.X, p.Y-pt.Y) <= 8
+}
+func (s *boundaryDragSpec) ApplyDrag(_ Overlay, _ OverlayFrame, _ int, start Overlay, startPt, curPt gfx.Point) (Overlay, SnapResult) {
+	next := start.Clone()
+	next.Points[0].Value++
+	if s.mutate != nil && curPt.X-startPt.X > 10 {
+		s.mutate(&next)
+	}
+	return next, SnapResult{}
+}
+func TestPluginDragBoundaryRollback(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Overlay)
+	}{
+		{"pane", func(ov *Overlay) { ov.Pane = scene.VolumePane }},
+		{"axis", func(ov *Overlay) { ov.Axis = "left" }},
+		{"id", func(ov *Overlay) { ov.ID = "other" }},
+		{"kind", func(ov *Overlay) { ov.Kind = KindTrendLine }},
+		{"point", func(ov *Overlay) { ov.Points[0].Value = math.NaN() }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, _, _, ctx := makeInteractFixture(t, 200)
+			originalHas := ctx.HasPaneAxis
+			ctx.HasPaneAxis = func(pane scene.PaneID, axis scene.AxisID) bool {
+				return originalHas(pane, axis) || pane == scene.PricePane && axis == "left"
+			}
+			ctrl := NewController(nil, nil)
+			spec := &boundaryDragSpec{mutate: tc.mutate}
+			if err := ctrl.Registry().Register(spec); err != nil {
+				t.Fatal(err)
+			}
+			ov := Overlay{ID: "p", Kind: spec.Kind(), Pane: scene.PricePane, Axis: scene.DefaultAxis, Points: []scene.Anchor{{Timestamp: store.Timestamp(180), Value: 100}, {Timestamp: store.Timestamp(185), Value: 101}}}
+			if err := ctrl.Store().Add(ov, ctrl.Registry(), ctx.HasPaneAxis); err != nil {
+				t.Fatal(err)
+			}
+			frame, _ := ctrl.frameFor(ctx, ov.Pane, ov.Axis)
+			p, _ := frame.AnchorToScreen(ov.Points[0])
+			before, _ := ctrl.Store().Get("p")
+			depth := len(ctrl.Store().undoStack)
+			ctrl.OnMouseDown(ctx, p, Modifiers{})
+			ctrl.OnMouseMove(ctx, gfx.Point{X: p.X + 5, Y: p.Y}, true, Modifiers{})
+			if preview, _ := ctrl.Store().Get("p"); preview.Points[0].Value != 101 || len(ctrl.Store().undoStack) != depth {
+				t.Fatalf("legal preview not applied without history: %+v", preview)
+			}
+			ctrl.OnMouseMove(ctx, gfx.Point{X: p.X + 20, Y: p.Y}, true, Modifiers{})
+			if got, _ := ctrl.Store().Get("p"); !reflect.DeepEqual(got, before) || ctrl.Gesture() != GestureConsumed {
+				t.Fatalf("illegal preview not rolled back: %+v gesture=%v", got, ctrl.Gesture())
+			}
+			ctrl.OnMouseMove(ctx, gfx.Point{X: p.X + 2, Y: p.Y}, true, Modifiers{})
+			ctrl.OnMouseUp(ctx, gfx.Point{X: p.X + 20, Y: p.Y}, Modifiers{})
+			if got, _ := ctrl.Store().Get("p"); !reflect.DeepEqual(got, before) || len(ctrl.Store().undoStack) != depth || ctrl.Store().CanRedo() {
+				t.Fatalf("invalid drag committed: %+v depth=%d", got, len(ctrl.Store().undoStack))
+			}
+			spec.mutate = func(ov *Overlay) { ov.Axis = "" }
+			ctrl.OnMouseDown(ctx, p, Modifiers{})
+			for i := 0; i < 100; i++ {
+				ctrl.OnMouseMove(ctx, gfx.Point{X: p.X + 20 + float64(i%2), Y: p.Y}, true, Modifiers{})
+			}
+			if len(ctrl.Store().undoStack) != depth {
+				t.Fatal("preview added history")
+			}
+			ctrl.OnMouseUp(ctx, gfx.Point{X: p.X + 20, Y: p.Y}, Modifiers{})
+			if len(ctrl.Store().undoStack) != depth+1 || !ctrl.Store().Undo() {
+				t.Fatal("legal drag did not create one step")
+			}
+			if got, _ := ctrl.Store().Get("p"); !reflect.DeepEqual(got, before) {
+				t.Fatal("undo changed original")
+			}
+			if !ctrl.Store().Redo() {
+				t.Fatal("redo failed")
+			}
+			if got, _ := ctrl.Store().Get("p"); got.Axis != scene.DefaultAxis || got.Points[0].Value != 101 {
+				t.Fatalf("redo=%+v", got)
+			}
+		})
+	}
+}
+func TestUpdateOverlayRejectsKindChange(t *testing.T) {
+	store, _, _, ctx := makeInteractFixture(t, 200)
+	ctrl := NewController(nil, nil)
+	ov := Overlay{ID: "o", Kind: KindTrendLine, Pane: scene.PricePane, Axis: scene.DefaultAxis, Points: []scene.Anchor{{Timestamp: store.Timestamp(180), Value: 100}, {Timestamp: store.Timestamp(185), Value: 101}}}
+	if err := ctrl.Store().Add(ov, ctrl.Registry(), ctx.HasPaneAxis); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := ctrl.Store().Get("o")
+	ov.Kind = KindRectangle
+	if err := ctrl.Store().Update(ov, ctrl.Registry(), ctx.HasPaneAxis); err != ErrOverlay {
+		t.Fatalf("kind change err=%v", err)
+	}
+	if got, _ := ctrl.Store().Get("o"); !reflect.DeepEqual(got, before) || len(ctrl.Store().undoStack) != 1 {
+		t.Fatal("rejected update modified overlay/history")
 	}
 }
