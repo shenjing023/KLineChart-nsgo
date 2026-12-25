@@ -213,12 +213,13 @@ type Controller struct {
 	pressHit      HitResult
 	drag          dragSession
 
-	selectedID string
-	hover      HitResult
-	measure    MeasureState
-	boxZoom    BoxZoomState
-	magnet     MagnetMode
-	magnetSnap *SnapResult
+	selectedID    string
+	hover         HitResult
+	hoverStoreRev uint64
+	measure       MeasureState
+	boxZoom       BoxZoomState
+	magnet        MagnetMode
+	magnetSnap    *SnapResult
 
 	shiftHeld bool
 	ctrlHeld  bool
@@ -863,6 +864,7 @@ func (c *Controller) OnMouseMove(ctx FrameContext, pt gfx.Point, buttonDown bool
 			c.hover = nextHover
 			res.Dirty |= gfx.DirtyHover
 		}
+		c.hoverStoreRev = c.store.rev
 	}
 	return res
 }

@@ -216,6 +216,9 @@ func (c *Chart) commit(mask gfx.DirtyMask) {
 	}
 	prevCursor := c.frame.Snapshot().Cursor
 	c.frame.Commit(mask, c.commitInput())
+	if mask.Has(gfx.DirtyDrawings) && c.interact.NeedsHoverRefresh() {
+		mask |= c.interact.RefreshHover(c.interactContext(true))
+	}
 	c.scope.Batch(func() {
 		// 1. Base plot (never touched by DirtyCursor, DirtyHover, DirtyMeasure, DirtyDrawings, DirtyLastPrice, or same-range DirtyTail).
 		if mask.Has(gfx.DirtyData | gfx.DirtyViewport | gfx.DirtyScale | gfx.DirtyLayout | gfx.DirtyTheme) {

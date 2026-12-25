@@ -369,7 +369,11 @@ func (rectangleSpec) Paint(p gfx.Painter, ov Overlay, f OverlayFrame, selected, 
 	col, lw, _, fillAlpha := resolveStyle(ov, f, hovered)
 	if n == 2 {
 		r := gfx.Rect{X: min(pts[0].X, pts[1].X), Y: min(pts[0].Y, pts[1].Y), W: math.Abs(pts[1].X - pts[0].X), H: math.Abs(pts[1].Y - pts[0].Y)}
-		p.RoundRectPanel(r, 0, col.WithAlphaFrac(fillAlpha), col, lw)
+		fill := gfx.Color(0)
+		if !hovered {
+			fill = col.WithAlphaFrac(fillAlpha)
+		}
+		p.RoundRectPanel(r, 0, fill, col, lw)
 	}
 	if selected || draft {
 		paintHandles(p, pts[:n], col, f.BGColor)
@@ -423,7 +427,9 @@ func (parallelChannelSpec) Paint(p gfx.Painter, ov Overlay, f OverlayFrame, sele
 	} else if n == 3 {
 		q0, q1 := channelOffsets(pts[0], pts[1], pts[2])
 		poly := [4]gfx.Point{pts[0], pts[1], q1, q0}
-		p.FillPolygon(col.WithAlphaFrac(fillAlpha), poly[:])
+		if !hovered {
+			p.FillPolygon(col.WithAlphaFrac(fillAlpha), poly[:])
+		}
 		edges := [2]gfx.Segment{
 			{X1: pts[0].X, Y1: pts[0].Y, X2: pts[1].X, Y2: pts[1].Y},
 			{X1: q0.X, Y1: q0.Y, X2: q1.X, Y2: q1.Y},
@@ -433,7 +439,9 @@ func (parallelChannelSpec) Paint(p gfx.Painter, ov Overlay, f OverlayFrame, sele
 			X1: (pts[0].X + q0.X) / 2, Y1: (pts[0].Y + q0.Y) / 2,
 			X2: (pts[1].X + q1.X) / 2, Y2: (pts[1].Y + q1.Y) / 2,
 		}}
-		p.StrokeSegments(col.WithAlphaFrac(0.6), 1.0, channelMidDash, mid[:])
+		if !hovered {
+			p.StrokeSegments(col.WithAlphaFrac(0.6), 1.0, channelMidDash, mid[:])
+		}
 	}
 	if selected || draft {
 		paintHandles(p, pts[:n], col, f.BGColor)
@@ -484,8 +492,10 @@ func (fibSpec) Paint(p gfx.Painter, ov Overlay, f OverlayFrame, selected, hovere
 			}
 			segs[segCount] = gfx.Segment{X1: x0, Y1: y, X2: x1, Y2: y}
 			segCount++
-			lbl := strconv.FormatFloat(r*100, 'f', 1, 64) + "% (" + strconv.FormatFloat(val, 'f', f.Precision, 64) + ")"
-			p.DrawText(lbl, gfx.Point{X: x0 + 4, Y: y - 7}, fontSpec, col, gfx.AlignLeft, gfx.BaselineMiddle)
+			if !hovered {
+				lbl := strconv.FormatFloat(r*100, 'f', 1, 64) + "% (" + strconv.FormatFloat(val, 'f', f.Precision, 64) + ")"
+				p.DrawText(lbl, gfx.Point{X: x0 + 4, Y: y - 7}, fontSpec, col, gfx.AlignLeft, gfx.BaselineMiddle)
+			}
 		}
 		if segCount > 0 {
 			p.StrokeSegments(col, lw, dash, segs[:segCount])
@@ -562,6 +572,10 @@ func (textAnnotationSpec) Paint(p gfx.Painter, ov Overlay, f OverlayFrame, selec
 		return
 	}
 	col, lw, _, _ := resolveStyle(ov, f, hovered)
+	if hovered {
+		p.RoundRectPanel(rect, 3, 0, col, lw)
+		return
+	}
 	bg := f.BGColor.WithAlphaFrac(0.85)
 	border := gfx.Color(0)
 	if selected || hovered {

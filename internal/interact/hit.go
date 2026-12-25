@@ -166,6 +166,30 @@ func ComputeMeasureStats(store *data.Store, m MeasureState) (MeasureStats, bool)
 	}, true
 }
 
+// NeedsHoverRefresh is checked only when the overlay collection changed;
+// ordinary cursor motion and marker updates do not traverse the store again.
+func (c *Controller) NeedsHoverRefresh() bool {
+	return (c.hover.Kind == HitOverlayBody || c.hover.Kind == HitOverlayHandle) && c.hoverStoreRev != c.store.rev
+}
+
+// RefreshHover revalidates the old pointer target on the current immutable
+// frame. Return DirtyHover even if identity is unchanged: geometry/style may
+// have changed, and the transient canvas must not retain the old command list.
+func (c *Controller) RefreshHover(ctx FrameContext) gfx.DirtyMask {
+	if !c.NeedsHoverRefresh() {
+		return 0
+	}
+	c.hover = HitResult{}
+	if c.tool == ToolIdle && c.gesture == GestureNone {
+		next := c.HitTest(ctx, c.lastPt)
+		if next.Kind != HitPlotArea {
+			c.hover = next
+		}
+	}
+	c.hoverStoreRev = c.store.rev
+	return gfx.DirtyHover
+}
+
 // PaintHoveredOverlay draws the currently hovered overlay highlight onto the transient
 // -interact layer without re-recording -plot or -drawings.
 func (c *Controller) PaintHoveredOverlay(p gfx.Painter, ctx FrameContext, offsetX float64) {
@@ -187,7 +211,14 @@ func (c *Controller) PaintHoveredOverlay(p gfx.Painter, ctx FrameContext, offset
 	frame.OffsetX = offsetX
 	p.Save()
 	p.ClipRect(gfx.Rect{X: ctx.Layout.PlotLeft - offsetX, Y: frame.Pane.Top, W: ctx.Layout.PlotWidth, H: frame.Pane.Bottom - frame.Pane.Top})
-	spec.Paint(p, ov, frame, ov.ID == c.selectedID, true, false)
+	// Built-in persistent handles already live in -drawings. Plugin
+	// callbacks retain their original selected/hovered flags.
+	selected := ov.ID == c.selectedID
+	switch spec.(type) {
+	case axisLineSpec, trendLineSpec, rectangleSpec, parallelChannelSpec, fibSpec, textAnnotationSpec:
+		selected = false
+	}
+	spec.Paint(p, ov, frame, selected, true, false)
 	p.Restore()
 }
 
@@ -233,11 +264,12 @@ func (c *Controller) PaintAll(p gfx.Painter, ctx FrameContext, offsetX float64, 
 			}
 			frame.OffsetX = offsetX
 			selected := !forExport && ov.ID == c.selectedID
-			hovered := !forExport && (c.hover.Kind == HitOverlayBody || c.hover.Kind == HitOverlayHandle) && c.hover.OverlayID == ov.ID
-			if !selected && !hovered && c.paintSingleLine(p, spec, *ov, frame) {
+			if !selected && c.paintSingleLine(p, spec, *ov, frame) {
 				continue
 			}
-			spec.Paint(p, *ov, frame, selected, hovered, false)
+			// Persistent rendering never bakes a transient hover into the
+			// recorded frame, even when an unrelated marker is refreshed.
+			spec.Paint(p, *ov, frame, selected, false, false)
 		}
 		if !forExport && c.draft != nil && c.draft.Pane == pane.ID {
 			if spec, ok := c.reg.Get(c.draft.Kind); ok {

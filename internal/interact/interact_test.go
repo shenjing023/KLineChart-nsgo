@@ -924,3 +924,82 @@ func TestVisibleOverlayGeometryOutsideAnchorRange(t *testing.T) {
 		})
 	}
 }
+
+func TestPersistentAndTransientOverlayPaintAreSeparate(t *testing.T) {
+	for _, kind := range []string{KindRectangle, KindParallelChannel, KindTextAnnotation, KindFibonacciRetracement} {
+		t.Run(kind, func(t *testing.T) {
+			store, _, _, ctx := makeInteractFixture(t, 200)
+			ctrl := NewController(nil, nil)
+			ov := Overlay{ID: "hover", Kind: kind, Pane: scene.PricePane, Axis: scene.DefaultAxis, Text: "label", Points: []scene.Anchor{{Timestamp: store.Timestamp(175), Value: 97}, {Timestamp: store.Timestamp(185), Value: 103}}}
+			if kind == KindParallelChannel {
+				ov.Points = append(ov.Points, scene.Anchor{Timestamp: store.Timestamp(178), Value: 105})
+			}
+			if kind == KindTextAnnotation {
+				ov.Points = ov.Points[:1]
+			}
+			if err := ctrl.Store().Add(ov, ctrl.Registry(), ctx.HasPaneAxis); err != nil {
+				t.Fatal(err)
+			}
+			f, _ := ctrl.frameFor(ctx, ov.Pane, ov.Axis)
+			pt, _ := f.AnchorToScreen(ov.Points[0])
+			var base, whileHovered, highlight, after gfx.Tape
+			ctrl.PaintAll(&base, ctx, 0, false)
+			ctrl.OnMouseMove(ctx, pt, false, Modifiers{})
+			if ctrl.Hover().OverlayID != "hover" {
+				t.Fatal("fixture did not hover overlay")
+			}
+			ctrl.PaintAll(&whileHovered, ctx, 0, false)
+			if !reflect.DeepEqual(base, whileHovered) {
+				t.Fatal("persistent layer contains hover styling")
+			}
+			ctrl.PaintHoveredOverlay(&highlight, ctx, 0)
+			if len(highlight.Ops) == 0 {
+				t.Fatal("missing transient highlight")
+			}
+			for _, op := range highlight.Ops {
+				if op.Kind == gfx.OpFillRects || op.Kind == gfx.OpFillPolygon || op.Kind == gfx.OpDrawText || (op.Kind == gfx.OpRoundRectPanel && op.Color.Alpha() > 0) {
+					t.Fatalf("hover recomposited fill/text: %+v", op)
+				}
+			}
+			ctrl.OnMouseMove(ctx, gfx.Point{X: ctx.Layout.PlotLeft + 1, Y: ctx.Layout.Panes[0].Top + 1}, false, Modifiers{})
+			ctrl.PaintAll(&after, ctx, 0, false)
+			if !reflect.DeepEqual(base, after) {
+				t.Fatal("persistent layer did not restore exactly")
+			}
+		})
+	}
+}
+
+type hoverAuditSpec struct {
+	boundaryDragSpec
+	flags [][3]bool
+}
+
+func (*hoverAuditSpec) Kind() string { return "hover-audit" }
+func (s *hoverAuditSpec) Paint(_ gfx.Painter, _ Overlay, _ OverlayFrame, selected, hovered, draft bool) {
+	s.flags = append(s.flags, [3]bool{selected, hovered, draft})
+}
+func TestOverlayPluginHoverCallbacks(t *testing.T) {
+	store, _, _, ctx := makeInteractFixture(t, 200)
+	ctrl := NewController(nil, nil)
+	spec := &hoverAuditSpec{}
+	if err := ctrl.Registry().Register(spec); err != nil {
+		t.Fatal(err)
+	}
+	ov := Overlay{ID: "p", Kind: spec.Kind(), Pane: scene.PricePane, Axis: scene.DefaultAxis, Points: []scene.Anchor{{Timestamp: store.Timestamp(175), Value: 100}, {Timestamp: store.Timestamp(185), Value: 103}}}
+	if err := ctrl.Store().Add(ov, ctrl.Registry(), ctx.HasPaneAxis); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := ctrl.frameFor(ctx, ov.Pane, ov.Axis)
+	pt, _ := f.AnchorToScreen(ov.Points[0])
+	ctrl.SelectOverlay(ov.ID)
+	ctrl.OnMouseMove(ctx, pt, false, Modifiers{})
+	var tape gfx.Tape
+	ctrl.PaintAll(&tape, ctx, 0, false)
+	ctrl.PaintHoveredOverlay(&tape, ctx, 0)
+	ctrl.PaintAll(&tape, ctx, 0, true)
+	want := [][3]bool{{true, false, false}, {true, true, false}, {false, false, false}}
+	if !reflect.DeepEqual(spec.flags, want) {
+		t.Fatalf("plugin paint flags=%v want %v", spec.flags, want)
+	}
+}
