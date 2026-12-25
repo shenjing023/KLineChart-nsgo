@@ -21,6 +21,8 @@
 | [ADR-0013](0013-public-api-boundary.md) | 根包公开 API 冻结边界与插件适配器收口 | Accepted | 根包 `klinechart`、`boundary_test.go` |
 | [ADR-0014](0014-model-leaf-single-factory-and-cow-undo.md) | 零依赖值叶子包 `model`、单一 `New*` 指标工厂与 CoW 快照撤销栈 | Accepted | `model/`、`internal/*`、根包 `klinechart` |
 
+| [ADR-0015](0015-measured-performance-candidate.md) | 性能候选以正确性、所有权和实测门禁为约束 | Accepted | `internal/*`、`export.go`、`docs/PERFORMANCE.md` |
+
 ## 新增 ADR 规则
 
 当变更涉及以下任意一项时，须在提交 PR 时同步新增 `docs/adr/NNNN-kebab-case.md` 并更新本索引：

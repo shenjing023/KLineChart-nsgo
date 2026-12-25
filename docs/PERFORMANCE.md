@@ -365,3 +365,25 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1
 - `panoramic_100k`（`BenchmarkDiagnosticPanoramic100K`：1280×720 开启双 Y 轴 + 100k 真全览 `FitAll` + MA + BOLL + MACD + 2,000 标记）：`gfx.Tape` `78` 批（预算 ≤ 120）、`core.Drawing.Ops` `6,874` 条（预算 ≤ 8,000）、稳态录制 `1.12–1.50 ms/op`（`3.6 KB / 44 allocs`）。
 - `heavy_dag_100k`（`BenchmarkDiagnosticHeavyDAG100K`：100k 行历史、20 活跃计算节点单行末根更新）：`15.3–24.7 µs/op`、`0 B/op`、`0 allocs/op`。
 - `overlays_512`（`BenchmarkDiagnosticOverlays512`：512 条跨混合坐标覆盖层）：`paint_512` `0.32 ms/op`、`hittest_512` `0.18 ms/op`（`0 B/op`、`0 allocs/op`）。
+
+## 10x 计划第 2–8 批候选复验（2026-12-25）
+
+以下是独立候选代码 `22bef4d727a2eb5180359114d8ed7edaf0a1e8c8`（tree `35d46c39dc6efcd0f5de33a9af8286bfdba0366f`）相对第 1 批基线 `1fc70f6217cd4943746619f25bc860a4de44c2f9` 的 Linux 同机 ABBAABBAAB 实测，每侧 5 样本，Go 1.27.5、NSGo v0.7.0、Xeon Platinum 8573C、GOMAXPROCS=4。这里没有新的 Windows 正式成绩，不能覆盖上方历史实机结论。
+
+| 指标 | 基线中位数 → 候选中位数 | 判定 |
+|---|---:|---|
+| RecordPlot250/reuse | 478.3 → 456.4 µs | 不显著（p=.841），命令 1679→1627 |
+| TailUpdate/MACD/same_range | 151.72 → 89.38 µs | 不显著（p=.056） |
+| 100k 全景录制 / 完整刷新 | 7.837→3.167 / 15.033→4.167 ms | 2.47× / 3.61×（p=.008） |
+| 512 画线稳态命中 / 未命中 / 移动 | 353.994→6.492 / 436.804→5.746 / 364.497→7.858 µs | 54.53× / 76.02× / 46.39×（p=.008） |
+| 512 画线 PaintAll / 首次命中 | 713.1→330.4 / 387.8→871.6 µs | 2.16× / **退化 124.76%**（p=.008） |
+| 100k 列存冷替换 / 重复切换 | 18.527→9.495 / 16.252→5.314 ms | 1.95× / 3.06×（p=.008） |
+| 精确 QueryLOD | 292.8→440.3 µs | **退化 50.40%**（p=.008） |
+| 重 DAG Reset / 前插 200（固定 5x） | 101.20→44.58 / 80.51→39.49 ms | 2.27× / 2.04×（p=.008）；分配 15.180→3.015 MiB / 11065→428.6 KiB |
+| 重 DAG 尾根替换（固定 5x） | 27.055→6.252 µs | p=.421；短时复测 48.045→4.637 µs，p=.008，不能视为稳定 10× |
+| 1080p raster（固定 5x） | 25.09→36.08 ms | p=.151，未证实提速；短时复测 39.16→37.50 ms，p=1 |
+| 1080p total（固定 5x） | 183.1→138.3 ms | 1.32×、p=.016；9.390→2.290 MiB/op，体积 +0.77% |
+
+上述小样本不足以提供 95% 置信区间。绝对性能目标尚未达成，不允许以 Linux 微基准替代 Windows 11 实机。源码候选主模块与独立宿主 race/vet、格式、边界及 lint 0 issues 全绿，双平台构建通过；Linux GTK/Xvfb 100% 原生输入烟测及 Linux PowerShell WinBench 严格判定 15 项通过。尚未取得空闲 Windows 六轮正式 PASS 与四皮肤 × 三 DPI 截图复验。
+
+决策：保留可测量的正确性与候选优化，先排除 QueryLOD 及首次命中回退；继续标准库 PNG BestSpeed + BufferPool（P1a 尚未满足约 1–2ms 门槛，拒绝提前执行 P1b）。并行条带光栅原型逐字节不一致而回退；GPU 保留图层单独实验，无实机收益证据，不进入候选。详细原始 ABBA、profile、失败实验补丁、测试/构建 SHA 已归档在检出目录外随交付包提供。参见 [ADR-0015](adr/0015-measured-performance-candidate.md)。此节不构成合并或发布批准。
