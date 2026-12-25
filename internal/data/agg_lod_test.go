@@ -335,3 +335,37 @@ func TestReplaceReuseAtomicTimeline(t *testing.T) {
 		t.Fatal("long replace wrong")
 	}
 }
+
+func TestLODBucketMatchesRangeAggregationBits(t *testing.T) {
+	bars := makeBars(1_700_000_000_000, 12000, 60_000)
+	// Use noninteger volumes to exercise the exact floating-point grouping
+	// and signed zeros, as well as close ties near chunk boundaries.
+	for i := range bars {
+		bars[i].Volume = float64(i%101) / 7
+		if i%13 == 0 {
+			bars[i].Volume = math.Copysign(0, -1)
+		}
+	}
+	var s Store
+	if err := s.Replace(bars[173:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Prepend(bars[:173]); err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range [][3]int{{0, 10000, 300}, {3, 6503, 100}, {173, 173 + 65*100, 100}, {4094, 4098, 4}, {4113, 8129, 101}, {11990, 12000, 100}, {0, 12000, 1}, {0, 12000, 12000}} {
+		for _, b := range s.QueryLOD(r[0], r[1], r[2]) {
+			q := s.RangeAgg(b.From, b.To)
+			got := []float64{b.Low, b.High, b.MaxVolume, b.SumVolume, b.Open, b.Close, b.MinClose, b.MaxClose}
+			want := []float64{q.MinLow, q.MaxHigh, q.MaxVolume, q.SumVolume, q.FirstOpen, q.LastClose, q.MinClose, q.MaxClose}
+			for i, v := range got {
+				if math.Float64bits(v) != math.Float64bits(want[i]) {
+					t.Fatalf("range=%v bucket=%d:%d field=%d got=%g want=%g", r, b.From, b.To, i, v, want[i])
+				}
+			}
+			if b.MinCloseIndex != q.MinCloseIndex || b.MaxCloseIndex != q.MaxCloseIndex || b.StartTime != s.Timestamp(b.From) || b.EndTime != s.Timestamp(b.To-1) {
+				t.Fatalf("index/timestamp discrepancy: %+v vs %+v", b, q)
+			}
+		}
+	}
+}

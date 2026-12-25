@@ -1,5 +1,7 @@
 package data
 
+import "math"
+
 // OHLCVBucket summarizes one contiguous sub-range of bars for panoramic LOD rendering.
 type OHLCVBucket struct {
 	From                         int
@@ -53,14 +55,17 @@ func (s *Store) QueryLODInto(from, to, maxBuckets int, dst []OHLCVBucket) []OHLC
 		}
 		// Walk the blocks monotonically, preserving the exact logical bucket
 		// edges and the same pyramid merging order as RangeAgg.
-		startTS := c.timestamps[off]
-		var endTS int64
-		var sum RangeSummary
+		close0 := c.closes[off]
+		bk := OHLCVBucket{
+			From: bFrom, To: bTo, StartTime: c.timestamps[off], Open: c.opens[off],
+			High: c.highs[off], Low: c.lows[off], MaxVolume: c.volumes[off], SumVolume: math.Copysign(0, -1),
+			MinClose: close0, MaxClose: close0, MinCloseIndex: bFrom, MaxCloseIndex: bFrom,
+		}
 		remaining := bTo - bFrom
 		for remaining > 0 {
 			take := min(remaining, c.end-off)
-			mergeChunkRange(&sum, c, off, off+take, (cIndex<<ChunkShift)-baseStart)
-			endTS = c.timestamps[off+take-1]
+			mergeChunkLOD(&bk, c, off, off+take, (cIndex<<ChunkShift)-baseStart)
+			bk.EndTime, bk.Close = c.timestamps[off+take-1], c.closes[off+take-1]
 			off += take
 			remaining -= take
 			if off == c.end && (remaining > 0 || bTo < to) {
@@ -69,19 +74,90 @@ func (s *Store) QueryLODInto(from, to, maxBuckets int, dst []OHLCVBucket) []OHLC
 				off = c.start
 			}
 		}
-		dst = append(dst, OHLCVBucket{
-			From:      bFrom,
-			To:        bTo,
-			StartTime: startTS,
-			EndTime:   endTS,
-			Open:      sum.FirstOpen,
-			High:      sum.MaxHigh,
-			Low:       sum.MinLow,
-			Close:     sum.LastClose,
-			MaxVolume: sum.MaxVolume,
-			SumVolume: sum.SumVolume,
-			MinClose:  sum.MinClose, MaxClose: sum.MaxClose, MinCloseIndex: sum.MinCloseIndex, MaxCloseIndex: sum.MaxCloseIndex,
-		})
+		dst = append(dst, bk)
 	}
 	return dst
+}
+
+// mergeLODNode omits the high/low positions and open/close bookkeeping used
+// by range-scale queries. All callers have verified a nonempty physical range.
+func mergeLODNode(dst *OHLCVBucket, node *AggNode, base int) {
+	if node.MinLow < dst.Low {
+		dst.Low = node.MinLow
+	}
+	if node.MaxHigh > dst.High {
+		dst.High = node.MaxHigh
+	}
+	if node.MaxVolume > dst.MaxVolume {
+		dst.MaxVolume = node.MaxVolume
+	}
+	dst.SumVolume += node.SumVolume
+	if node.MinClose < dst.MinClose {
+		dst.MinClose, dst.MinCloseIndex = node.MinClose, base+int(node.MinCloseOff)
+	}
+	if node.MaxClose > dst.MaxClose {
+		dst.MaxClose, dst.MaxCloseIndex = node.MaxClose, base+int(node.MaxCloseOff)
+	}
+}
+
+func mergeLODRaw(dst *OHLCVBucket, c *chunk, lo, hi, base int) {
+	lows, highs, closes, vols := c.lows[lo:hi], c.highs[lo:hi], c.closes[lo:hi], c.volumes[lo:hi]
+	low, high, maxVol := dst.Low, dst.High, dst.MaxVolume
+	minClose, maxClose := dst.MinClose, dst.MaxClose
+	minIdx, maxIdx := dst.MinCloseIndex, dst.MaxCloseIndex
+	sumVol := vols[0]
+	// Keep the same grouping of volume as the range pyramid.
+	_ = highs[len(lows)-1]
+	_ = closes[len(lows)-1]
+	_ = vols[len(lows)-1]
+	for i, l := range lows {
+		if l < low {
+			low = l
+		}
+		if h := highs[i]; h > high {
+			high = h
+		}
+		cv := closes[i]
+		if cv < minClose {
+			minClose, minIdx = cv, base+lo+i
+		}
+		if cv > maxClose {
+			maxClose, maxIdx = cv, base+lo+i
+		}
+		if v := vols[i]; v > maxVol {
+			maxVol = v
+		}
+		if i != 0 {
+			sumVol += vols[i]
+		}
+	}
+	dst.Low, dst.High, dst.MaxVolume = low, high, maxVol
+	dst.MinClose, dst.MaxClose, dst.MinCloseIndex, dst.MaxCloseIndex = minClose, maxClose, minIdx, maxIdx
+	dst.SumVolume += sumVol
+}
+
+func mergeChunkLOD(dst *OHLCVBucket, c *chunk, lo, hi, base int) {
+	if lo == c.start && hi == c.end {
+		mergeLODNode(dst, &c.l2, base)
+		return
+	}
+	for lo < hi {
+		b := lo >> AggL1Shift
+		bEnd := min(c.end, (b+1)<<AggL1Shift)
+		if lo == max(c.start, b<<AggL1Shift) && bEnd <= hi {
+			mergeLODNode(dst, &c.l1[b], base)
+			lo = bEnd
+			continue
+		}
+		g := lo >> AggL0Shift
+		gEnd := min(c.end, (g+1)<<AggL0Shift)
+		if lo == max(c.start, g<<AggL0Shift) && gEnd <= hi {
+			mergeLODNode(dst, &c.l0[g], base)
+			lo = gEnd
+		} else {
+			rawEnd := min(gEnd, hi)
+			mergeLODRaw(dst, c, lo, rawEnd, base)
+			lo = rawEnd
+		}
+	}
 }
