@@ -1270,6 +1270,11 @@ func (pl *Pipeline) passMarkers(p gfx.Painter, req *FrameRequest) {
 			pl.markerRects[col] = s[:0]
 		}
 		pl.markerColors = pl.markerColors[:0]
+		// Dense, time-ordered markers often repeat the exact same LOD
+		// key in consecutive entries. Avoid rehashing that key; the map
+		// still handles arbitrary interleaving and nonadjacent duplicates.
+		var previousLOD markerLODKey
+		hasPreviousLOD := false
 		for mi, m := range req.Markers {
 			if m.Pane != pane.ID || m.Timestamp < firstTS || m.Timestamp > lastTS {
 				continue
@@ -1300,6 +1305,10 @@ func (pl *Pipeline) passMarkers(p gfx.Painter, req *FrameRequest) {
 					color:  col,
 					column: int(math.Floor(x / 6.0)),
 				}
+				if hasPreviousLOD && mk == previousLOD {
+					continue
+				}
+				previousLOD, hasPreviousLOD = mk, true
 				if _, dup := pl.markerSeen[mk]; dup {
 					continue
 				}
