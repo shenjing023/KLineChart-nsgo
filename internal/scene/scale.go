@@ -66,6 +66,7 @@ type YProjector struct {
 	log                                            bool
 }
 
+// ProjectY prepares immutable projection constants for a pane-local render loop.
 func (p PriceScale) ProjectY(top, bottom float64) YProjector {
 	q := YProjector{low: p.Low, high: p.High, span: p.High - p.Low, top: top, bottom: bottom}
 	if p.Mode == ScaleLog && p.Low > 0 && p.High > p.Low && data.Finite(p.Low) && data.Finite(p.High) {
@@ -75,6 +76,8 @@ func (p PriceScale) ProjectY(top, bottom float64) YProjector {
 	}
 	return q
 }
+
+// At projects one domain value to logical Y with the original arithmetic order.
 func (q YProjector) At(v float64) float64 {
 	if q.high == q.low {
 		return (q.top + q.bottom) / 2

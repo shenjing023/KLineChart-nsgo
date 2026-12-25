@@ -649,6 +649,7 @@ type ReadBlock struct {
 	Open, High, Low, Close, Volume []float64
 }
 
+// ReadBlock returns a borrowed read-only suffix of the physical chunk at i.
 func (s *Store) ReadBlock(i int) ReadBlock {
 	if i < 0 || i >= s.count {
 		return ReadBlock{}

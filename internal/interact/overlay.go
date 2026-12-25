@@ -460,16 +460,17 @@ func (s *OverlayStore) trimHistory() {
 		s.undoStack = s.undoStack[1:]
 	}
 	for s.inactiveBytes() > MaxUndoBytes {
-		if len(s.undoStack) != 0 {
+		switch {
+		case len(s.undoStack) != 0:
 			s.removeHistory(s.undoStack[0])
 			s.undoStack[0] = nil
 			s.undoStack = s.undoStack[1:]
-		} else if len(s.redoStack) != 0 {
+		case len(s.redoStack) != 0:
 			s.removeHistory(s.redoStack[0])
 			s.redoStack[0] = nil
 			s.redoStack = s.redoStack[1:]
-		} else {
-			break
+		default:
+			return
 		}
 	}
 }

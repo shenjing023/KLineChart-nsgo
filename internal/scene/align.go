@@ -146,6 +146,7 @@ type alignedBounds struct {
 	start, end int64
 }
 
+// AlignedLODCache owns one comparison stream and its confirmed timeline identity.
 type AlignedLODCache struct {
 	primary, secondary                                   *data.Store
 	primaryTime, secondaryTime, primaryRev, secondaryRev uint64

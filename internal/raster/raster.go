@@ -119,6 +119,7 @@ func physicalSize(width, height int, ratio float64) (int, int, float64) {
 // Independent image exports and immutable Prepared tapes never borrow it.
 var imagePool = make(chan *image.RGBA, 2)
 
+// WithRasterized renders into a bounded leased image for the synchronous consumer.
 func WithRasterized(tape *gfx.Tape, width, height int, ratio float64, fonts *FontEngine, consume func(*image.RGBA) error) error {
 	pw, ph, ratio := physicalSize(width, height, ratio)
 	var dst *image.RGBA
