@@ -1180,3 +1180,56 @@ func TestOverlayDeltaBarsUsesProjectionAndFutureSlots(t *testing.T) {
 		}
 	}
 }
+
+func TestIdleHoverLifecycleDuringPressAndToolActivation(t *testing.T) {
+	store, _, _, ctx := makeInteractFixture(t, 200)
+	ctrl := NewController(nil, nil)
+	ov := Overlay{ID: "hover-lifecycle", Kind: KindRectangle, Pane: scene.PricePane, Axis: scene.DefaultAxis, Points: []scene.Anchor{{Timestamp: store.Timestamp(175), Value: 97}, {Timestamp: store.Timestamp(185), Value: 103}}}
+	if err := ctrl.Store().Add(ov, ctrl.Registry(), ctx.HasPaneAxis); err != nil {
+		t.Fatal(err)
+	}
+	frame, _ := ctrl.frameFor(ctx, ov.Pane, ov.Axis)
+	pt, _ := frame.AnchorToScreen(ov.Points[0])
+	reacquire := func() {
+		t.Helper()
+		ctrl.OnMouseMove(ctx, pt, false, Modifiers{})
+		if ctrl.Hover().OverlayID != ov.ID {
+			t.Fatal("idle move did not establish hover")
+		}
+	}
+	reacquire()
+	if r := ctrl.SetTool(ToolDrawing, "nonexistent-kind"); ctrl.Hover().OverlayID != ov.ID || r.Dirty != 0 || r.ToolChanged {
+		t.Fatal("invalid kind changed hover")
+	}
+	if r := ctrl.SetTool(ToolMode(255), ""); ctrl.Hover().OverlayID != ov.ID || r.Dirty != 0 || r.ToolChanged {
+		t.Fatal("invalid mode changed hover")
+	}
+	if r := ctrl.OnMouseDown(ctx, pt, Modifiers{Shift: true}); !r.Dirty.Has(gfx.DirtyHover) || !r.Dirty.Has(gfx.DirtyOverlayUI) || ctrl.Hover().Kind != HitNone {
+		t.Fatal("Shift box gesture retained idle hover or lost box feedback")
+	}
+	ctrl.OnMouseMove(ctx, gfx.Point{X: pt.X + 40, Y: pt.Y}, true, Modifiers{Shift: true})
+	if ctrl.Hover().Kind != HitNone || !ctrl.BoxZoom().Active {
+		t.Fatal("box gesture mounted idle hover")
+	}
+	ctrl.OnMouseMove(ctx, pt, false, Modifiers{})
+	if ctrl.Hover().Kind != HitNone || ctrl.BoxZoom().Active {
+		t.Fatal("lost-button rollback retained idle hover or box")
+	}
+	reacquire()
+	if r := ctrl.SetTool(ToolMeasure, ""); !r.Dirty.Has(gfx.DirtyHover) || ctrl.Hover().Kind != HitNone {
+		t.Fatal("tool switch failed to dirty hover")
+	}
+	ctrl.OnMouseMove(ctx, pt, false, Modifiers{})
+	if ctrl.Hover().Kind != HitNone {
+		t.Fatal("measure pointer move remounted idle hover")
+	}
+	ctrl.SetTool(ToolIdle, "")
+	reacquire()
+	if r := ctrl.OnBlur(); !r.Dirty.Has(gfx.DirtyHover) || ctrl.Hover().Kind != HitNone {
+		t.Fatal("blur retained hover")
+	}
+	reacquire()
+	if !ctrl.ClearHover().Has(gfx.DirtyHover) || ctrl.ClearHover() != 0 {
+		t.Fatal("geometry invalidation is not idempotent")
+	}
+}

@@ -339,6 +339,11 @@ func (c *Controller) SelectOverlay(id string) EventResult {
 // are cleanly absorbed without triggering stray clicks.
 func (c *Controller) SetTool(mode ToolMode, drawingKind string) EventResult {
 	var res EventResult
+	switch mode {
+	case ToolIdle, ToolDrawing, ToolMeasure, ToolBoxZoom:
+	default:
+		return res
+	}
 	if mode == ToolDrawing {
 		if _, ok := c.reg.Get(drawingKind); !ok {
 			return res
@@ -353,6 +358,9 @@ func (c *Controller) SetTool(mode ToolMode, drawingKind string) EventResult {
 	if changed && c.pointerDown && c.gesture == GestureNone {
 		c.gesture = GestureConsumed
 		c.suppressClick = true
+	}
+	if mode != ToolIdle || c.gesture != GestureNone {
+		res.Dirty |= c.ClearHover()
 	}
 	c.tool = mode
 	if mode == ToolDrawing {
@@ -595,6 +603,7 @@ func (c *Controller) effectiveMagnet() MagnetMode {
 // OnMouseDown handles primary pointer press and initiates the appropriate orthogonal gesture.
 func (c *Controller) OnMouseDown(ctx FrameContext, pt gfx.Point, mods Modifiers) EventResult {
 	var res EventResult
+	res.Dirty |= c.ClearHover()
 	// A new physical press supersedes an interrupted session whose release
 	// may have been delivered outside this chart.
 	if c.gesture != GestureNone {
@@ -855,8 +864,9 @@ func (c *Controller) OnMouseMove(ctx FrameContext, pt gfx.Point, buttonDown bool
 		}
 	}
 
-	// Update idle hover target (isolated on DirtyHover).
-	if c.tool == ToolIdle {
+	// Update idle hover target (isolated on DirtyHover). A matched press
+	// must not remount stale hover before its gesture starts.
+	if c.tool == ToolIdle && !c.pointerDown {
 		nextHover := c.HitTest(ctx, pt)
 		if nextHover.Kind == HitPlotArea {
 			nextHover = HitResult{}
