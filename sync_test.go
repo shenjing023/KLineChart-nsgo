@@ -57,3 +57,55 @@ func TestSyncGroupZeroBaseRerecordAndCrossIntervalClamp(t *testing.T) {
 		t.Fatal("cross-interval chart c2 should clamp rather than entering FitAll")
 	}
 }
+
+func TestSyncRangeOutsideTargetHistory(t *testing.T) {
+	bars := makeTestBars(300)
+	var c *Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = New(cx, Options{Height: 400, TestID: "sync-edge"})
+		if _, err := c.SetSeries(Series{Symbol: "TEST", Interval: "1m"}, bars); err != nil {
+			t.Fatal(err)
+		}
+		return c.View()
+	}, nsgotest.Size(900, 400))
+	app.Settle()
+	first, last := bars[0].Timestamp, bars[299].Timestamp
+	count := c.VisibleRange().To - c.VisibleRange().From
+	for _, interval := range []string{"1m", "1d"} {
+		for _, edge := range []struct {
+			start, end int64
+			left       bool
+		}{{first - 120000, first - 60000, true}, {last + 60000, last + 120000, false}, {first - 60000, first, true}, {last, last + 60000, false}} {
+			app.Post(func() { c.applySyncedTimeRange(edge.start, edge.end, edge.start, false, interval) })
+			app.Settle()
+			got := c.VisibleRange()
+			if edge.left && got.From != 0 || !edge.left && got.To != len(bars) || absInt(got.To-got.From-count) > 1 || c.FitAll() {
+				t.Fatalf("%s [%d,%d]: got %v, want edge with %d bars", interval, edge.start, edge.end, got, count)
+			}
+			plot := app.Find("id:sync-edge-plot").Drawing
+			app.Post(func() { c.applySyncedTimeRange(edge.start, edge.end, edge.start, false, interval) })
+			app.Settle()
+			if app.Find("id:sync-edge-plot").Drawing != plot {
+				t.Fatal("identical range re-recorded base")
+			}
+		}
+	}
+	app.Post(func() { c.applySyncedTimeRange(first-60000, bars[40].Timestamp, first, false, "1m") })
+	app.Settle()
+	if got := c.VisibleRange(); got.From != 0 || got.To < 40 || got.To > 42 {
+		t.Fatalf("partial overlap got %v", got)
+	}
+	app.Post(func() { c.applySyncedTimeRange(first-60000, last+60000, first, true, "1m") })
+	app.Settle()
+	if !c.FitAll() {
+		t.Fatal("same interval FitAll not preserved")
+	}
+	app.Post(func() { _ = c.SetData(nil); c.applySyncedTimeRange(first, last, first, false, "1m") })
+	app.Settle()
+}
+func absInt(n int) int {
+	if n < 0 {
+		return -n
+	}
+	return n
+}

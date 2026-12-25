@@ -358,9 +358,27 @@ func (c *Chart) broadcastTimeRange() {
 }
 
 func (c *Chart) applySyncedTimeRange(startTS, endTS, midTS int64, srcFitAll bool, srcInterval string) {
+	if c.store.Len() == 0 {
+		return
+	}
 	sameInterval := srcInterval != "" && srcInterval == c.series.Interval
 	if srcFitAll && sameInterval {
 		if c.vp.SetFitAll(true) {
+			c.clearPanSlab()
+			c.commit(gfx.DirtyViewport | gfx.DirtyScale)
+		}
+		return
+	}
+	// A completely disjoint time range maps to the nearest history edge at the
+	// current normal spacing, rather than manufacturing an all-history range.
+	edge := -1
+	if endTS < c.store.Timestamp(0) {
+		edge = 0
+	} else if startTS > c.store.Timestamp(c.store.Len()-1) {
+		edge = c.store.Len() - 1
+	}
+	if edge >= 0 {
+		if c.vp.CenterHistorical(edge) {
 			c.clearPanSlab()
 			c.commit(gfx.DirtyViewport | gfx.DirtyScale)
 		}

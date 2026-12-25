@@ -39,6 +39,7 @@
 
 ### 2.6 多图联动与纯 Go PNG 导出
 - 联动组：`SyncOptions`、`SyncGroup`、`NewSyncGroup`、`(*SyncGroup).Add`、`(*SyncGroup).Remove`、`(*SyncGroup).Charts`、`(*SyncGroup).SyncCrosshair`、`(*SyncGroup).SetSyncCrosshair`、`(*SyncGroup).SyncTimeRange`、`(*SyncGroup).SetSyncTimeRange`、`(*Chart).SyncedTimestamp`、`(*Chart).SetSyncLatestBarEnd`
+- 普通联动范围完全越出目标历史时，定位相应历史边缘并保留正常柱距；同周期全景联动不变。
 - 离屏导出：`ExportOptions`、`(*Chart).ExportImage`、`(*Chart).ExportPNG`、`(*Chart).PreparePNG`
 
 ## 3. 12 个统一错误 Sentinel
