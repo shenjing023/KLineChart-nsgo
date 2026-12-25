@@ -784,17 +784,22 @@ func (k *kdjKernel) ComputeRange(_ Context, src *data.Store, _ []SeriesView, out
 	k.cur = kdjCheckpoint{}
 	maxQ := newMonotonicDeque(true, min(n, k.period))
 	minQ := newMonotonicDeque(false, min(n, k.period))
-	for i := range n {
-		winStart := i - k.period + 1
-		hi := maxQ.push(i, src.High(i), winStart)
-		lo := minQ.push(i, src.Low(i), winStart)
-		if i == n-1 {
-			k.prev = k.cur
+	for base := 0; base < n; {
+		block := src.ReadBlock(base)
+		for j, closePrice := range block.Close {
+			i := base + j
+			winStart := i - k.period + 1
+			hi := maxQ.push(i, block.High[j], winStart)
+			lo := minQ.push(i, block.Low[j], winStart)
+			if i == n-1 {
+				k.prev = k.cur
+			}
+			if i+1 < k.period {
+				continue
+			}
+			k.step(&k.cur, closePrice, hi, lo, out, i)
 		}
-		if i+1 < k.period {
-			continue
-		}
-		k.step(&k.cur, src.Close(i), hi, lo, out, i)
+		base += len(block.Close)
 	}
 }
 

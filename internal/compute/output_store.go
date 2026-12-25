@@ -154,30 +154,46 @@ func mergeOutSummary(dst *OutputSummary, node OutputAggNode, chunkLogicalBase in
 }
 
 func scanOutAgg(vals []float64, lo, hi int) OutputAggNode {
+	// Find the first finite value once. Interior finite values then need
+	// no repeated validity check; infinities and NaN still mark a gap.
 	var node OutputAggNode
 	for p := lo; p < hi; p++ {
 		v := vals[p]
-		if !data.Finite(v) {
-			node.HasNaN = true
-			continue
-		}
-		if !node.Valid {
-			node.Min = v
-			node.Max = v
-			node.MinPos = uint16(p)
-			node.MaxPos = uint16(p)
+		if v >= -math.MaxFloat64 && v <= math.MaxFloat64 {
+			node.Min, node.Max = v, v
+			node.MinPos, node.MaxPos = uint16(p), uint16(p)
 			node.Valid = true
-			continue
+			lo = p + 1
+			break
 		}
-		if v < node.Min {
-			node.Min = v
-			node.MinPos = uint16(p)
-		}
-		if v > node.Max {
-			node.Max = v
-			node.MaxPos = uint16(p)
+		node.HasNaN = true
+	}
+	if !node.Valid {
+		return node
+	}
+	minV, maxV := node.Min, node.Max
+	minPos, maxPos := node.MinPos, node.MaxPos
+	hasGap := node.HasNaN
+	for i, v := range vals[lo:hi] {
+		if v < minV {
+			if v >= -math.MaxFloat64 {
+				minV, minPos = v, uint16(lo+i)
+			} else {
+				hasGap = true
+			}
+		} else if v > maxV {
+			if v <= math.MaxFloat64 {
+				maxV, maxPos = v, uint16(lo+i)
+			} else {
+				hasGap = true
+			}
+		} else if math.IsNaN(v) {
+			hasGap = true
 		}
 	}
+	node.Min, node.Max = minV, maxV
+	node.MinPos, node.MaxPos = minPos, maxPos
+	node.HasNaN = hasGap
 	return node
 }
 
