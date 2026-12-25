@@ -208,15 +208,8 @@ func (k *cciKernel) ComputeRange(_ Context, src *data.Store, _ []SeriesView, out
 	pf := float64(k.period)
 	ring := newRingSMA(k.period)
 	scanStart := max(0, from-k.period+1)
-	tps := make([]float64, k.period)
-	pos := 0
 	for i := scanStart; i < to; i++ {
 		tp := (src.High(i) + src.Low(i) + src.Close(i)) / 3
-		tps[pos] = tp
-		pos++
-		if pos == k.period {
-			pos = 0
-		}
 		avg, ok := ring.push(tp)
 		if i < from {
 			continue
@@ -225,15 +218,15 @@ func (k *cciKernel) ComputeRange(_ Context, src *data.Store, _ []SeriesView, out
 			out.Set(i, 0, math.NaN())
 			continue
 		}
-		lo, hi := tps[0], tps[0]
+		first := ring.buf[0]
+		allEqual := true
 		md := 0.0
-		for _, v := range tps {
-			lo = min(lo, v)
-			hi = max(hi, v)
+		for _, v := range ring.buf {
+			allEqual = allEqual && v == first
 			md += math.Abs(v - avg)
 		}
 		md /= pf
-		if cciIsFlat(lo, hi, md, avg) {
+		if allEqual || md <= 1e-12*max(1.0, math.Abs(avg)) {
 			out.Set(i, 0, 0)
 		} else {
 			out.Set(i, 0, (tp-avg)/(0.015*md))

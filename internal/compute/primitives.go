@@ -2,6 +2,7 @@ package compute
 
 import (
 	"math"
+	"math/bits"
 
 	"github.com/shenjing023/KLineChart-nsgo/internal/data"
 )
@@ -174,38 +175,41 @@ type dequeItem struct {
 // monotonicDeque maintains a sliding-window max or min in amortized O(1)
 // during batch scans (ComputeRange). Never used across in-place tail replacements.
 type monotonicDeque struct {
-	isMax bool
-	items []dequeItem
-	head  int
+	isMax             bool
+	items             []dequeItem
+	head, count, mask int
 }
 
 func newMonotonicDeque(isMax bool, capHint int) monotonicDeque {
-	return monotonicDeque{isMax: isMax, items: make([]dequeItem, 0, capHint)}
+	capacity := 1 << bits.Len(uint(max(1, capHint)-1))
+	return monotonicDeque{isMax: isMax, items: make([]dequeItem, capacity), mask: capacity - 1}
 }
-
-func (q *monotonicDeque) reset() {
-	q.items = q.items[:0]
-	q.head = 0
-}
-
+func (q *monotonicDeque) reset() { q.head, q.count = 0, 0 }
 func (q *monotonicDeque) push(idx int, val float64, windowStart int) float64 {
-	for q.head < len(q.items) && q.items[q.head].idx < windowStart {
-		q.head++
+	for q.count > 0 && q.items[q.head].idx < windowStart {
+		q.head = (q.head + 1) & q.mask
+		q.count--
 	}
-	if q.isMax {
-		for len(q.items) > q.head && q.items[len(q.items)-1].val <= val {
-			q.items = q.items[:len(q.items)-1]
+	for q.count > 0 {
+		tail := (q.head + q.count - 1) & q.mask
+		old := q.items[tail].val
+		if (q.isMax && old > val) || (!q.isMax && old < val) {
+			break
 		}
-	} else {
-		for len(q.items) > q.head && q.items[len(q.items)-1].val >= val {
-			q.items = q.items[:len(q.items)-1]
-		}
+		q.count--
 	}
-	q.items = append(q.items, dequeItem{idx: idx, val: val})
-	if q.head > 1024 && q.head*2 >= len(q.items) {
-		n := copy(q.items, q.items[q.head:])
-		q.items = q.items[:n]
+	// Each caller sizes the ring for its maximum window. Guard malformed
+	// internal hints with a preserving growth path rather than overwriting.
+	if q.count == len(q.items) {
+		next := make([]dequeItem, len(q.items)*2)
+		for i := 0; i < q.count; i++ {
+			next[i] = q.items[(q.head+i)&q.mask]
+		}
+		q.items = next
 		q.head = 0
+		q.mask = len(next) - 1
 	}
+	q.items[(q.head+q.count)&q.mask] = dequeItem{idx, val}
+	q.count++
 	return q.items[q.head].val
 }
