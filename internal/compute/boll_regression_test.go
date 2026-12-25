@@ -205,3 +205,74 @@ func BenchmarkBOLLClosure(b *testing.B) {
 		}
 	}
 }
+
+func TestBOLLExtremeCustomOutputMoments(t *testing.T) {
+	for _, values := range [][]float64{
+		{1e-300, 2e-300, -1e-300, math.SmallestNonzeroFloat64},
+		{1e300, -1e300, 1, 10, 11},
+		{1e18, 1, -1e18, 0, 0},
+	} {
+		for _, p := range []int{2, 3} {
+			r := newRingWelford(p)
+			for i, v := range values {
+				m, s, ok := r.push(v)
+				if i+1 < p {
+					continue
+				}
+				wm, ws := bollOracle(values[i+1-p : i+1])
+				equal := func(a, b float64) bool {
+					return a == b || math.Abs(a-b) <= max(math.SmallestNonzeroFloat64, math.Abs(b)*1e-8)
+				}
+				if !ok || !equal(m, wm) || !equal(s, ws) {
+					t.Fatalf("%v period=%d row=%d got %g,%g want %g,%g", values, p, i, m, s, wm, ws)
+				}
+			}
+		}
+	}
+}
+
+func BenchmarkBOLLClosureSigned(b *testing.B) {
+	for _, p := range []int{20, 2000} {
+		b.Run(fmt.Sprint(p), func(b *testing.B) {
+			const n = 100000
+			src := NewOutputStore(1)
+			src.Reset(n)
+			for i := range n {
+				src.Set(i, 0, float64(i%20-10)+0.5)
+			}
+			inputs := []SeriesView{{kind: InputNodeOutput, out: src}}
+			out := NewOutputStore(3)
+			out.Reset(n)
+			k := &bollKernel{period: p, mult: 2}
+			b.ReportAllocs()
+			for b.Loop() {
+				k.ComputeRange(Context{}, nil, inputs, out, 0, n, true)
+			}
+		})
+	}
+}
+
+func TestBOLLCenteredSignedUsesOneSharedRing(t *testing.T) {
+	for _, p := range []int{20, 2000} {
+		r := newRingWelford(p)
+		values := make([]float64, 9000)
+		for i := range values {
+			values[i] = float64(i%20-10) + 0.5
+		}
+		for i, v := range values {
+			m, s, ok := r.push(v)
+			if i+1 < p {
+				continue
+			}
+			if !ok || m != 0 || math.Abs(s-math.Sqrt(33.25)) > 1e-10 {
+				t.Fatalf("p=%d row=%d mean=%g std=%g", p, i, m, s)
+			}
+			if r.exact != nil {
+				t.Fatal("well-conditioned signed variance entered exact squares mode")
+			}
+		}
+		if !r.meanActive || &r.meanRing.buf[0] != &r.buf[0] {
+			t.Fatal("compensated signed mean must share ring storage")
+		}
+	}
+}

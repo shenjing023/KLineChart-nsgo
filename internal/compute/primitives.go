@@ -220,38 +220,28 @@ func (m *shiftedMoments) add(v, sign float64) {
 	}
 }
 
-func (m *shiftedMoments) replace(old, v float64) {
-	a, b := old-m.ref, v-m.ref
-	aa, bb := a*a, b*b
-	m.sum += b - a
-	m.squares += bb - aa
-	m.magSquares += aa + bb
-	if (aa == 0 && a != 0) || (bb == 0 && b != 0) {
-		m.magSquares = math.Inf(1)
-	}
-}
-
-func (m shiftedMoments) result(n int) (float64, float64, bool) {
+func (m shiftedMoments) result(n int) (mean, std float64, varianceOK, meanOK bool) {
 	f := float64(n)
-	d := m.sum / f
-	mean := m.ref + d
-	q := m.squares / f
+	inv := 1 / f
+	d := m.sum * inv
+	mean = m.ref + d
+	q := m.squares * inv
 	variance := q - d*d
-	history := m.magSquares / f
+	history := m.magSquares
 	// At most 2*4096+2000 shifted operations between rebuilds.
 	// Their squared magnitudes bound the variance error (including
 	// cancellation when a past extreme is removed). Cauchy-Schwarz
 	// similarly bounds the absolute error of the shifted sum by the
 	// root of the accumulated squared magnitudes. These conservative
 	// fixed guards avoid computing an expensive error estimate per row.
-	if !(variance >= history*1e-3 && variance <= math.MaxFloat64 &&
-		mean*mean >= history*1e-6 && math.Abs(mean) <= math.MaxFloat64) {
-		return 0, 0, false
+	if !(variance >= history*(1e-3*inv) && variance <= math.MaxFloat64) {
+		return 0, 0, false, false
 	}
 	if variance < 0x1p-1022 && (m.sum != 0 || m.magSquares != 0) {
-		return 0, 0, false
+		return 0, 0, false, false
 	}
-	return mean, math.Sqrt(variance), true
+	meanOK = mean*mean >= history*(1e-6*inv) && math.Abs(mean) <= math.MaxFloat64
+	return mean, math.Sqrt(variance), true, meanOK
 }
 
 // exactMoments is a bounded, incremental fallback for ill-conditioned windows.
@@ -306,26 +296,37 @@ func (m *exactMoments) result(n int) (float64, float64) {
 }
 
 // ringWelford maintains bounded rolling work. A periodic rebuild suppresses
-// ordinary drift. One early recovery per period is allowed; repeated or
+// ordinary drift. At most two early recoveries per period are allowed; repeated or
 // intrinsically ill-conditioned windows switch to exact rolling moments.
 type ringWelford struct {
+	invPeriod, varianceGuard, meanGuard      float64
 	period, pos, count, steps, sinceRecovery int
 	buf                                      []float64
 	m                                        shiftedMoments
 	exact                                    *exactMoments
+	meanRing                                 ringSMA
+	meanActive                               bool
+	preciseMean                              float64
 }
 
 func newRingWelford(period int) ringWelford {
-	return ringWelford{period: period, buf: make([]float64, period), sinceRecovery: period}
+	return ringWelford{period: period, invPeriod: 1 / float64(period), varianceGuard: 1e-3 / float64(period), meanGuard: 1e-6 / float64(period), buf: make([]float64, period), sinceRecovery: period}
 }
 func (r *ringWelford) reset() {
 	r.pos, r.count, r.steps = 0, 0, 0
 	r.sinceRecovery = r.period
 	r.m = shiftedMoments{}
 	r.exact = nil
+	r.meanRing = ringSMA{}
+	r.meanActive = false
 }
 func (r *ringWelford) rebuild() {
-	r.m = shiftedMoments{ref: r.buf[0]}
+	// Avoid choosing a stale single extreme as the new reference when
+	// a normal window has an isolated outlier. This is only a reference;
+	// all samples still participate in moments.
+	a, b, c := r.buf[0], r.buf[r.count/2], r.buf[r.count-1]
+	ref := max(min(a, b), min(max(a, b), c))
+	r.m = shiftedMoments{ref: ref}
 	for _, v := range r.buf[:r.count] {
 		r.m.add(v, 1)
 	}
@@ -336,68 +337,131 @@ func (r *ringWelford) push(v float64) (float64, float64, bool) {
 		r.reset()
 		return math.NaN(), math.NaN(), false
 	}
-	if r.count == 0 {
-		r.m.ref = v
+	if r.exact != nil {
+		return r.pushExact(v)
 	}
-	full := r.count == r.period
-	if full {
+	if r.count == r.period {
 		old := r.buf[r.pos]
-		if r.exact != nil {
-			r.exact.add(old, -1)
-		} else {
-			r.m.replace(old, v)
+		a, b := old-r.m.ref, v-r.m.ref
+		aa, bb := a*a, b*b
+		r.m.sum += b - a
+		r.m.squares += bb - aa
+		r.m.magSquares += aa + bb
+		if aa+bb == 0 && (a != 0 || b != 0) {
+			r.m.magSquares = math.Inf(1)
 		}
 	} else {
+		if r.count == 0 {
+			r.m.ref = v
+		}
 		r.count++
+		r.m.add(v, 1)
+	}
+	if r.meanActive {
+		r.preciseMean, _ = r.meanRing.push(v)
 	}
 	r.buf[r.pos] = v
 	r.pos++
 	if r.pos == r.period {
 		r.pos = 0
 	}
-	if r.exact != nil {
-		r.exact.add(v, 1)
-		r.steps++
-		// Inspect at most once per completed window. A transient outlier must
-		// not make an otherwise normal remaining series permanently expensive.
-		if r.steps >= r.period {
-			r.rebuild()
-			if mean, std, ok := r.m.result(r.period); ok {
-				r.exact = nil
-				r.sinceRecovery = r.period
-				return mean, std, true
-			}
-		}
-		mean, std := r.exact.result(r.period)
-		return mean, std, true
-	}
-	if !full {
-		r.m.add(v, 1)
-	}
 	if r.count < r.period {
 		return math.NaN(), math.NaN(), false
 	}
 	r.steps++
-	if r.sinceRecovery < r.period {
-		r.sinceRecovery++
-	}
+	r.sinceRecovery++
 	if r.steps >= reanchorInterval {
 		r.rebuild()
 	}
-	if mean, std, ok := r.m.result(r.period); ok {
-		return mean, std, true
+	d := r.m.sum * r.invPeriod
+	mean := r.m.ref + d
+	variance := r.m.squares*r.invPeriod - d*d
+	history := r.m.magSquares
+	if variance >= history*r.varianceGuard && variance <= math.MaxFloat64 &&
+		(variance >= 0x1p-1022 || (r.m.sum == 0 && history == 0)) {
+		if r.meanActive {
+			return r.preciseMean, math.Sqrt(variance), true
+		}
+		if mean*mean >= history*r.meanGuard && math.Abs(mean) <= math.MaxFloat64 {
+			return mean, math.Sqrt(variance), true
+		}
+		return r.startPreciseMean(), math.Sqrt(variance), true
 	}
-	if r.sinceRecovery >= r.period {
+	return r.recoverMoments()
+}
+
+// An ordinary signed indicator can have mean zero on every row while its
+// variance remains well-conditioned. Keep a compensated rolling mean only
+// for that workload, rather than paying for exact squares on every row.
+func (r *ringWelford) startPreciseMean() float64 {
+	if r.meanActive {
+		return r.preciseMean
+	}
+	// Both rolling views share the same ring storage and cursor. push
+	// consumes the outgoing shifted value before the mean overwrites it.
+	r.meanRing = ringSMA{period: r.period, periodF: float64(r.period), buf: r.buf, pos: r.pos, count: r.period}
+	r.meanRing.reanchor()
+	if r.meanRing.sum.uncertain() {
+		r.meanRing.exact = new(exactWindowSum)
+		for _, v := range r.buf {
+			r.meanRing.exact.add(v)
+		}
+		r.preciseMean = r.meanRing.exact.mean(r.period)
+	} else {
+		r.preciseMean = r.meanRing.sum.value() / float64(r.period)
+	}
+	r.meanActive = true
+	return r.preciseMean
+}
+
+// Keep cold recovery outside the ordinary rolling arithmetic.
+func (r *ringWelford) recoverMoments() (float64, float64, bool) {
+	if r.sinceRecovery >= max(1, r.period/2) {
+		initial := r.steps == 1 && r.sinceRecovery >= r.period
 		r.rebuild()
 		r.sinceRecovery = 0
-		if mean, std, ok := r.m.result(r.period); ok {
+		if initial {
+			r.sinceRecovery = r.period
+		}
+		if mean, std, ok, meanOK := r.m.result(r.period); ok {
+			if !meanOK || r.meanActive {
+				mean = r.startPreciseMean()
+			}
 			return mean, std, true
 		}
 	}
 	r.steps = 0
+	r.meanRing = ringSMA{}
+	r.meanActive = false
 	r.exact = new(exactMoments)
 	for _, x := range r.buf {
 		r.exact.add(x, 1)
+	}
+	mean, std := r.exact.result(r.period)
+	return mean, std, true
+}
+
+func (r *ringWelford) pushExact(v float64) (float64, float64, bool) {
+	r.exact.add(r.buf[r.pos], -1)
+	r.exact.add(v, 1)
+	r.buf[r.pos] = v
+	r.pos++
+	if r.pos == r.period {
+		r.pos = 0
+	}
+	r.steps++
+	// Inspect at most once per completed window. A transient outlier must
+	// not make an otherwise normal remaining series permanently expensive.
+	if r.steps >= r.period {
+		r.rebuild()
+		if mean, std, ok, meanOK := r.m.result(r.period); ok {
+			r.exact = nil
+			r.sinceRecovery = r.period
+			if !meanOK {
+				mean = r.startPreciseMean()
+			}
+			return mean, std, true
+		}
 	}
 	mean, std := r.exact.result(r.period)
 	return mean, std, true
