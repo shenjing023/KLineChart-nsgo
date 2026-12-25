@@ -106,3 +106,29 @@ func TestRasterizeClippedNegativeXTextAndExtremeDash(t *testing.T) {
 		t.Fatalf("unexpected bounds: %v", img.Bounds())
 	}
 }
+
+func TestTranslucentStrokeSingleCompositeAndRoundedBackground(t *testing.T) {
+	var tape gfx.Tape
+	tape.StrokePolyline(gfx.RGBA(255, 0, 0, 128), 4, nil, gfx.JoinMiter, []gfx.Point{{X: 10, Y: 30}, {X: 30, Y: 30}, {X: 30, Y: 50}})
+	img := Rasterize(&tape, 100, 100, 1, nil)
+	if a := img.RGBAAt(29, 31).A; a != 128 {
+		t.Fatalf("inner corner alpha=%d, want 128", a)
+	}
+	for i := 3; i < len(img.Pix); i += 4 {
+		if img.Pix[i] > 128 {
+			t.Fatalf("stroke re-composited alpha %d", img.Pix[i])
+		}
+	}
+	tape.Reset()
+	tape.FillRects(gfx.RGB(1, 2, 3), []gfx.Rect{{W: 801, H: 401}})
+	img = Rasterize(&tape, 801, 401, 1.5, nil)
+	if img.Bounds() != image.Rect(0, 0, 1202, 602) || !img.Opaque() {
+		t.Fatalf("rounded physical canvas not opaque: %v", img.Bounds())
+	}
+	tape.Reset()
+	tape.FillRects(gfx.RGBA(200, 40, 30, 100), []gfx.Rect{{W: 801, H: 401}})
+	img = Rasterize(&tape, 801, 401, 1.5, nil)
+	if a := img.RGBAAt(1201, 601).A; a != 100 {
+		t.Fatalf("rounded translucent edge alpha %d", a)
+	}
+}
