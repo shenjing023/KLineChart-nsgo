@@ -45,3 +45,8 @@ Linux GTK/X11 的原生处理和像素采样是实测证据，但不是 Windows 
 ## 本次桌面包的定位
 
 以项目既定里程碑的原生功能为范围，交付源码、可运行中文工作台和可重复验收；不是上游所有 JavaScript API/内置模板的 1:1 复刻，也没有对未验证的平台作支持承诺。Linux GTK4 + X11 实测、Windows x64 构建、Windows 11 150% DPI 三轮压测与上面的正式打标门禁分别记录。最新 Windows 实测数据见[绘制性能复验](PERFORMANCE.md)。
+
+
+## 整改复审收口候选（2026-12-25）
+
+程序集成点 `bf34bf8`，详见[收口执行记录](archive/ARCHITECTURE-CLOSURE-EXECUTION-2026-12-25.md)。针对复审缺陷，云端 Go tests/race/vet/lint、独立外部宿主及 Windows x64 编译通过；WinBench固定判定15项通过（Linux PowerShell），Linux原生100%/200%四皮肤与关闭/重新开启指标、对比、保存及真实进程重启实测通过。最终精确提交的再次验证见交付证据。本地整改尚未授权推送，GitHub CI、Windows 11物理屏正式六轮、100/125/150%视觉与动态操作、独立真实生产行情宿主均不继承旧候选历史结论。

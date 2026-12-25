@@ -29,6 +29,8 @@
    - 依赖递推初值（如 EMA、MACD、RSI-WILDER、KDJ、SAR、OBV、ATR、DMI、VWAP）声明 `IncrementalPrepend: false`，前插自动全量重算保证一致性；VWAP 可在确认完整日界与尾部 checkpoint 后只重算受影响前缀；其余内部递推核共用 `statefulKernel[S]` 泛型模板并维护 `prevState`/`lastState` 双快照支撑同柱末根无损覆盖。
 4. **单一工厂与兼容性**：内置与独立 DAG 共用单一 `New*` 工厂体系（`NewMA`..`NewDMI` + `NewVWAP()`），通过 `ComputeNodeSpec.WithID`/`WithInput`/`Output` 及 `NodeOutput` 组合上游输入；固定 OHLCV 输入指标拒绝 `WithInput`（返回 `ErrIndicator`）。保留已有内置指标 ID（`EMA`/`MACD`/`BOLL`/`RSI`/`RSI-WILDER`/`KDJ`/`VOL-MA`/`SAR`/`OBV`/`CCI`/`WR`/`ATR`/`DMI`）与默认参数口径不变（`RSI` 保留滚动窗口口径，Wilder 平滑独立为 `RSI-WILDER`）。
 
+BOLL 保持总体标准差及原有周期/预热语义；对滑窗异常值移出、极端抵消、近零有符号上游和有限值极端范围进行同口径的稳定均值/方差处理。常态滚动路径保持有界更新，必要的补偿/精确回退以四路径数值 oracle 和测量守护；不可仅钳制负方差或放宽容差掩盖真实波动。
+
 5. **图表节点命名**：`Chart.AddComputeNode` 拒绝空公开 ID 和实际写入 ID 的 `ind:`、`__builtin_` 保留前缀（返回 `ErrIndicator`，不调用工厂、不修改旧节点）。原先占用前缀的宿主请同步迁移注册名及对应依赖引用；该限制不改变已有保留节点的合法上游引用、内置节点注册或独立 `ComputeEngine`。
 
 ## 4. 画线、磁铁、测距与标记规范

@@ -57,7 +57,7 @@ return chart.View()
 
 ## 窗格、双轴与指标
 
-内置 `PricePane`、`VolumePane` 不可删除。自定义窗格有稳定 ID，各轴独立比例尺并共享 X；高度不足时隐藏末尾额外窗格，恢复高度后复现。主图不可折叠。若窗格或轴仍持有数据系列（指标或对比系列等），`RemovePane` / `RemoveAxis` 返回 `ErrPane` / `ErrAxis`。先移除相关系列，再删除窗格或轴；删除成功后级联清理对应画线、选中态、标记及撤销/重做中孤立条目。仅有画线不阻止显式删除。宿主若只是关闭某个指标或对比显示，应移除数据系列而非隐式删除仍可能被用户画线/撤销历史引用的窗格或轴；可以保留并折叠窗格，恢复显示时复用原坐标空间。
+内置 `PricePane`、`VolumePane` 不可删除。自定义窗格有稳定 ID，各轴独立比例尺并共享 X；高度不足时隐藏末尾额外窗格，恢复高度后复现。主图不可折叠。若窗格或轴仍持有数据系列（指标或对比系列等），`RemovePane` / `RemoveAxis` 返回 `ErrPane` / `ErrAxis`。先移除相关系列，再删除窗格或轴；删除成功后级联清理对应画线、选中态、标记及撤销/重做中孤立条目。仅有画线不阻止显式删除。宿主若只是关闭某个指标或对比显示，应移除数据系列而非隐式删除仍可能被用户画线/撤销历史引用的窗格或轴；可以保留并折叠窗格，恢复显示时复用原坐标空间。工作台保存关闭状态后重启时仅恢复宿主已知的可选空间，再走原子文档验证；独立宿主同样应在恢复文档前建立业务所需的合法坐标空间，而不能绕开未知空间校验。
 
 `AddPane`、`SetPaneWeight`、`SetPaneCollapsed`、`SetMaximizedPane`（空 ID 恢复）管理窗格；`AddAxis` 支持右轴、左轴和叠加轴。以 `SetAxisMode(pane, axis, ScaleLinear | ScaleLog | ScalePercent)` 切换指定轴，数据与画线原始值不变。对数轴在量程含非正值时回退线性；百分比轴以当前基准价格显示涨跌幅。双击坐标轴或调用 `SetAxisManualScale(pane, axis, nil)` 恢复自动量程。通过 `AddCompareSeries` 在指定轴添加对比标的，选择 `AlignExact` 或 `AlignFloor`。
 
