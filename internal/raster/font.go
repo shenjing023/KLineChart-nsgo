@@ -3,6 +3,11 @@
 package raster
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"golang.org/x/image/math/fixed"
+	"image"
+	"image/draw"
 	"math"
 	"os"
 	"runtime"
@@ -16,8 +21,12 @@ import (
 )
 
 var (
-	sysFontOnce sync.Once
-	sysFont     *opentype.Font
+	sysFontOnce       sync.Once
+	sysFont           *opentype.Font
+	defaultEngineOnce sync.Once
+	defaultEngine     *FontEngine
+	fontCacheMu       sync.Mutex
+	fontCache         map[[32]byte]*FontEngine
 )
 
 func parseFontBytes(data []byte) *opentype.Font {
@@ -88,18 +97,71 @@ type faceSet struct {
 // NewFontEngine creates an export font engine from optional TTF/OTF/TTC bytes.
 // When fontData is nil or unparseable, it falls back to a platform font and then basicfont.
 func NewFontEngine(fontData []byte) *FontEngine {
-	var f *opentype.Font
-	if len(fontData) > 0 {
-		f = parseFontBytes(fontData)
+	if len(fontData) == 0 {
+		defaultEngineOnce.Do(func() { defaultEngine = newEngine(loadSystemFont()) })
+		return defaultEngine
 	}
-	if f == nil {
-		f = loadSystemFont()
+	// The font parser retains input bytes. Own a clone before parsing; a caller
+	// can mutate its options once the call returns without corrupting replay.
+	owned := bytes.Clone(fontData)
+	if len(owned) > 4*1024*1024 {
+		return parseEngine(owned)
 	}
-	e := &FontEngine{ot: f}
-	e.pool.New = func() any {
-		return &faceSet{faces: make(map[int]font.Face, 4)}
+	key := sha256.Sum256(owned)
+	fontCacheMu.Lock()
+	defer fontCacheMu.Unlock()
+	if e := fontCache[key]; e != nil {
+		return e
 	}
+	e := parseEngine(owned)
+	if fontCache == nil || len(fontCache) >= 4 {
+		fontCache = make(map[[32]byte]*FontEngine, 4)
+	}
+	fontCache[key] = e
 	return e
+}
+func parseEngine(owned []byte) *FontEngine {
+	f := parseFontBytes(owned)
+	if f == nil {
+		return NewFontEngine(nil)
+	}
+	return newEngine(f)
+}
+func newEngine(f *opentype.Font) *FontEngine {
+	e := &FontEngine{ot: f}
+	e.pool.New = func() any { return &faceSet{faces: make(map[int]font.Face, 4)} }
+	return e
+}
+
+type cachedGlyph struct {
+	ready   bool
+	rect    image.Rectangle
+	mask    *image.Alpha
+	advance fixed.Int26_6
+}
+
+// The cache only covers ASCII glyphs at integer physical origins. Fractional
+// origins and all other runes use the original Face to preserve hinting.
+type asciiFace struct {
+	font.Face
+	glyphs [96]cachedGlyph
+}
+
+func (f *asciiFace) Glyph(dot fixed.Point26_6, r rune) (image.Rectangle, image.Image, image.Point, fixed.Int26_6, bool) {
+	if r < 32 || r > 127 || dot.X%64 != 0 || dot.Y%64 != 0 {
+		return f.Face.Glyph(dot, r)
+	}
+	entry := &f.glyphs[r-32]
+	if !entry.ready {
+		dr, mask, mp, adv, ok := f.Face.Glyph(fixed.Point26_6{}, r)
+		if !ok || dr.Dx()*dr.Dy() > 4096 || mask == nil {
+			return f.Face.Glyph(dot, r)
+		}
+		img := image.NewAlpha(image.Rect(0, 0, dr.Dx(), dr.Dy()))
+		draw.Draw(img, img.Bounds(), mask, mp, draw.Src)
+		*entry = cachedGlyph{true, dr, img, adv}
+	}
+	return entry.rect.Add(image.Pt(dot.X.Floor(), dot.Y.Floor())), entry.mask, image.Point{}, entry.advance, true
 }
 
 func (e *FontEngine) acquireFaceSet() *faceSet {
@@ -138,6 +200,16 @@ func (e *FontEngine) faceFrom(fs *faceSet, sizePx float64) (font.Face, bool) {
 		return basicfont.Face7x13, true
 	}
 	if fs != nil {
+		// Bounded per-session faces; do not retain arbitrary host-requested sizes.
+		if len(fs.faces) >= 8 {
+			for k, f := range fs.faces {
+				_ = f.Close()
+				delete(fs.faces, k)
+			}
+		}
+		if sizePx <= 64 {
+			face = &asciiFace{Face: face}
+		}
 		fs.faces[key] = face
 	}
 	return face, false

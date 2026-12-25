@@ -102,46 +102,81 @@ type session struct {
 // Rasterize replays an immutable gfx.Tape into a freshly allocated RGBA image
 // while pooling rasterizer and alpha scratch buffers across all commands in the session.
 func Rasterize(tape *gfx.Tape, width, height int, pixelRatio float64, fonts *FontEngine) *image.RGBA {
-	if pixelRatio <= 0 || math.IsNaN(pixelRatio) || math.IsInf(pixelRatio, 0) {
-		pixelRatio = 1
+	pw, ph, ratio := physicalSize(width, height, pixelRatio)
+	dst := image.NewRGBA(image.Rect(0, 0, pw, ph))
+	replayFrame(dst, tape, width, height, ratio, fonts)
+	return dst
+}
+
+func physicalSize(width, height int, ratio float64) (int, int, float64) {
+	if ratio <= 0 || math.IsNaN(ratio) || math.IsInf(ratio, 0) {
+		ratio = 1
 	}
-	physW := max(1, int(math.Round(float64(width)*pixelRatio)))
-	physH := max(1, int(math.Round(float64(height)*pixelRatio)))
-	dst := image.NewRGBA(image.Rect(0, 0, physW, physH))
+	return max(1, int(math.Round(float64(width)*ratio))), max(1, int(math.Round(float64(height)*ratio))), ratio
+}
+
+// A bounded private image pool is used only while synchronously encoding PNG.
+// Independent image exports and immutable Prepared tapes never borrow it.
+var imagePool = make(chan *image.RGBA, 2)
+
+func WithRasterized(tape *gfx.Tape, width, height int, ratio float64, fonts *FontEngine, consume func(*image.RGBA) error) error {
+	pw, ph, ratio := physicalSize(width, height, ratio)
+	var dst *image.RGBA
+	if pw*ph <= 4_000_000 {
+		select {
+		case dst = <-imagePool:
+		default:
+		}
+	}
+	if dst == nil || cap(dst.Pix) < pw*ph*4 {
+		dst = image.NewRGBA(image.Rect(0, 0, pw, ph))
+	} else {
+		dst.Rect = image.Rect(0, 0, pw, ph)
+		dst.Stride = pw * 4
+		dst.Pix = dst.Pix[:pw*ph*4]
+		clear(dst.Pix)
+	}
+	defer func() {
+		if cap(dst.Pix) <= 4_000_000*4 {
+			select {
+			case imagePool <- dst:
+			default:
+			}
+		}
+	}()
+	replayFrame(dst, tape, width, height, ratio, fonts)
+	return consume(dst)
+}
+
+func replayFrame(dst *image.RGBA, tape *gfx.Tape, width, height int, ratio float64, fonts *FontEngine) {
 	if tape == nil {
-		return dst
+		return
 	}
 	if fonts == nil {
 		fonts = NewFontEngine(nil)
 	}
-	fs := fonts.acquireFaceSet()
-	defer fonts.releaseFaceSet(fs)
-	s := session{
-		dst:   dst,
-		scale: pixelRatio,
-		fonts: fonts,
-		faces: fs,
-		cur:   state{clip: dst.Bounds()},
-		stack: make([]state, 0, 16),
-	}
-	// An explicit first full-canvas rectangle is the canvas background.
-	// The logical edge may be at a half pixel when physical dimensions
-	// round up; the entire allocated canvas must receive that background.
-	if len(tape.Ops) > 0 {
-		op := tape.Ops[0]
-		if op.Kind == gfx.OpFillRects && op.DataLen == 1 {
-			r := tape.Rects[op.DataStart]
-			if r == (gfx.Rect{W: float64(width), H: float64(height)}) {
-				s.fillRectPhysical(0, 0, float64(physW), float64(physH), unpackColor(op.Color))
-				local := *tape
-				local.Ops = tape.Ops[1:]
-				local.Replay(&s)
-				return dst
+
+	replay := func(tile *image.RGBA) {
+		fs := fonts.acquireFaceSet()
+		defer fonts.releaseFaceSet(fs)
+		s := session{dst: tile, scale: ratio, fonts: fonts, faces: fs, cur: state{clip: tile.Bounds()}, stack: make([]state, 0, 16)}
+		// First full-canvas rectangle defines the physical canvas background.
+		if len(tape.Ops) > 0 {
+			op := tape.Ops[0]
+			if op.Kind == gfx.OpFillRects && op.DataLen == 1 {
+				r := tape.Rects[op.DataStart]
+				if r == (gfx.Rect{W: float64(width), H: float64(height)}) {
+					s.fillRectPhysical(0, 0, float64(dst.Rect.Dx()), float64(dst.Rect.Dy()), unpackColor(op.Color))
+					local := *tape
+					local.Ops = tape.Ops[1:]
+					local.Replay(&s)
+					return
+				}
 			}
 		}
+		tape.Replay(&s)
 	}
-	tape.Replay(&s)
-	return dst
+	replay(dst)
 }
 
 func (s *session) Save() {

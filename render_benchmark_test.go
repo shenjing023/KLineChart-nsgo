@@ -506,3 +506,51 @@ func reportExportHeap(b *testing.B, run func() (int, error)) {
 	b.ReportMetric(float64(peak), "heap-peak-sampled-B")
 	b.ReportMetric(float64(after), "heap-after-GC-B")
 }
+
+// Compare compression choices on exactly the same fixed-font pixels.
+func BenchmarkExportPNGVariants1080p(b *testing.B) {
+	app, c, opts := exportFixture1080p(b)
+	var sample *gfx.Tape
+	fonts := raster.NewFontEngine(opts.FontData)
+	app.Post(func() { sample = c.recordExportTape(opts.Width, opts.Height, opts.PixelRatio, fonts, opts) })
+	app.Settle()
+	img := raster.Rasterize(sample, opts.Width, opts.Height, opts.PixelRatio, fonts)
+	for _, tc := range []struct {
+		name  string
+		level png.CompressionLevel
+		pool  bool
+	}{
+		{"default", png.DefaultCompression, false}, {"default_pool", png.DefaultCompression, true},
+		{"best_speed", png.BestSpeed, false}, {"best_speed_pool", png.BestSpeed, true},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			enc := png.Encoder{CompressionLevel: tc.level}
+			if tc.pool {
+				enc.BufferPool = &benchPNGPool{}
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				if err := enc.Encode(io.Discard, img); err != nil {
+					b.Fatal(err)
+				}
+			}
+			var n pngByteCount
+			if err := enc.Encode(&n, img); err != nil {
+				b.Fatal(err)
+			}
+			b.ReportMetric(float64(n), "png-B/op")
+		})
+	}
+}
+
+type benchPNGPool struct{ p *png.EncoderBuffer }
+
+func (b *benchPNGPool) Get() *png.EncoderBuffer {
+	if b.p == nil {
+		return new(png.EncoderBuffer)
+	}
+	p := b.p
+	b.p = nil
+	return p
+}
+func (b *benchPNGPool) Put(p *png.EncoderBuffer) { b.p = p }

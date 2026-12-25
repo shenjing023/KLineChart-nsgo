@@ -1,6 +1,9 @@
 package raster
 
 import (
+	"bytes"
+	"golang.org/x/image/font"
+	"golang.org/x/image/math/fixed"
 	"image"
 	"math"
 	"sync"
@@ -130,5 +133,26 @@ func TestTranslucentStrokeSingleCompositeAndRoundedBackground(t *testing.T) {
 	img = Rasterize(&tape, 801, 401, 1.5, nil)
 	if a := img.RGBAAt(1201, 601).A; a != 100 {
 		t.Fatalf("rounded translucent edge alpha %d", a)
+	}
+}
+
+func TestCachedASCIIIntegerGlyphMatchesFace(t *testing.T) {
+	e := NewFontEngine(gomono.TTF)
+	fs := e.acquireFaceSet()
+	defer e.releaseFaceSet(fs)
+	f, _ := e.faceFrom(fs, 12)
+	c, ok := f.(*asciiFace)
+	if !ok {
+		t.Fatal("expected cached ASCII face")
+	}
+	for _, text := range []string{"123.45 OHLCV", "A股 100%", "12:34  +2.5%", "i j W"} {
+		a, b := image.NewAlpha(image.Rect(0, 0, 200, 50)), image.NewAlpha(image.Rect(0, 0, 200, 50))
+		da := font.Drawer{Dst: a, Src: image.Opaque, Face: c.Face, Dot: fixed.P(4, 20)}
+		da.DrawString(text)
+		db := font.Drawer{Dst: b, Src: image.Opaque, Face: c, Dot: fixed.P(4, 20)}
+		db.DrawString(text)
+		if !bytes.Equal(a.Pix, b.Pix) {
+			t.Fatalf("cached face changed pixels for %q", text)
+		}
 	}
 }
