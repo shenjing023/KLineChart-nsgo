@@ -133,16 +133,7 @@ func (defaultDrag) ApplyDrag(ov Overlay, f OverlayFrame, handle int, startOv Ove
 	}
 	// Whole-body drag: shift every point using OverlayFrame.ShiftAnchor so
 	// anchors crossing between real bars and future whitespace stay aligned.
-	var deltaBars int
-	s0, ok0 := f.Layout.Time.SlotAt(startPt.X - (f.Layout.PlotLeft - f.OffsetX))
-	s1, ok1 := f.Layout.Time.SlotAt(curPt.X - (f.Layout.PlotLeft - f.OffsetX))
-	if ok0 && ok1 {
-		deltaBars = s1 - s0
-	} else {
-		u0 := f.Layout.Time.U(startPt.X - (f.Layout.PlotLeft - f.OffsetX))
-		u1 := f.Layout.Time.U(curPt.X - (f.Layout.PlotLeft - f.OffsetX))
-		deltaBars = int(math.Round(u1 - u0))
-	}
+	deltaBars := f.DeltaBars(startPt, curPt)
 	deltaVal := f.Scale.ValueAt(curPt.Y, f.Axis.Top, f.Axis.Bottom) - f.Scale.ValueAt(startPt.Y, f.Axis.Top, f.Axis.Bottom)
 	for i := range out.Points {
 		if i < len(startOv.Points) {

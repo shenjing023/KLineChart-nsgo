@@ -231,7 +231,7 @@ func (riskRewardSpec) HitTest(ov chart.Overlay, f chart.OverlayFrame, pt chart.P
 	return -1, false
 }
 
-func (riskRewardSpec) ApplyDrag(ov chart.Overlay, f chart.OverlayFrame, handle int, startOv chart.Overlay, _, curPt chart.PlotPoint) (chart.Overlay, chart.SnapResult) {
+func (riskRewardSpec) ApplyDrag(ov chart.Overlay, f chart.OverlayFrame, handle int, startOv chart.Overlay, startPt, curPt chart.PlotPoint) (chart.Overlay, chart.SnapResult) {
 	out := ov
 	out.Points = append([]chart.Anchor(nil), ov.Points...)
 	if handle >= 0 && handle < len(out.Points) {
@@ -240,7 +240,7 @@ func (riskRewardSpec) ApplyDrag(ov chart.Overlay, f chart.OverlayFrame, handle i
 		return out, snap
 	}
 	for i := range out.Points {
-		out.Points[i] = f.ShiftAnchor(startOv.Points[i], 2, 1.0)
+		out.Points[i] = f.ShiftAnchor(startOv.Points[i], f.DeltaBars(startPt, curPt), 1.0)
 	}
 	return out, chart.SnapResult{}
 }
@@ -520,4 +520,60 @@ func TestExternalHostPluginDragCannotMigrate(t *testing.T) {
 		}
 	})
 	app.Settle()
+}
+
+func TestExternalHostBodyDragMatchesBuiltinSlots(t *testing.T) {
+	bars := generateBars(time.Date(2026, 1, 5, 0, 0, 0, 0, shanghaiLocation()), 100, 0, 100)
+	var c *chart.Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = chart.New(cx, chart.Options{Height: 600, TestID: "body-chart"})
+		if err := c.SetData(bars); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.RegisterOverlay(riskRewardSpec{}); err != nil {
+			t.Fatal(err)
+		}
+		return c.View()
+	}, nsgotest.Size(1000, 600))
+	app.Settle()
+	var start, end core.Point
+	for _, kind := range []string{"host_risk_reward", chart.OverlayRectangle} {
+		app.Post(func() {
+			c.ClearOverlays()
+			c.ZoomAt(60, 1)
+			ov := chart.Overlay{ID: "body", Kind: kind, Pane: chart.PricePane, Points: []chart.Anchor{{Timestamp: bars[60].Timestamp, Value: bars[60].Low}, {Timestamp: bars[80].Timestamp, Value: bars[80].High}}}
+			if err := c.AddOverlay(ov); err != nil {
+				t.Fatal(err)
+			}
+			p0, ok0 := c.DataToScreen(chart.DataPoint{Pane: chart.PricePane, Timestamp: bars[60].Timestamp, Value: ov.Points[0].Value})
+			p1, ok1 := c.DataToScreen(chart.DataPoint{Pane: chart.PricePane, Timestamp: bars[80].Timestamp, Value: ov.Points[1].Value})
+			if !ok0 || !ok1 {
+				t.Fatal("no points")
+			}
+			start = core.Point{X: core.Points((p0.X + p1.X) / 2), Y: core.Points((p0.Y + p1.Y) / 2)}
+			end = core.Point{X: start.X + core.Points((p1.X-p0.X)*3/20), Y: start.Y}
+		})
+		app.Settle()
+		app.MouseDownAt("id:body-chart", start, core.MouseButtonLeft)
+		app.HoverAt("id:body-chart", end)
+		app.MouseUpAt("id:body-chart", end, core.MouseButtonLeft)
+		app.Post(func() {
+			doc := c.SnapshotOverlays()
+			pts := doc.Overlays[0].Points
+			if pts[0].Timestamp != bars[63].Timestamp || pts[1].Timestamp != bars[83].Timestamp {
+				t.Fatalf("%s drag got %v", kind, pts)
+			}
+			c.Undo()
+			pts = c.SnapshotOverlays().Overlays[0].Points
+			if pts[0].Timestamp != bars[60].Timestamp || pts[1].Timestamp != bars[80].Timestamp {
+				t.Fatalf("%s undo got %v", kind, pts)
+			}
+			c.Redo()
+			pts = c.SnapshotOverlays().Overlays[0].Points
+			if pts[0].Timestamp != bars[63].Timestamp || pts[1].Timestamp != bars[83].Timestamp {
+				t.Fatalf("%s redo got %v", kind, pts)
+			}
+		})
+		app.Settle()
+	}
 }

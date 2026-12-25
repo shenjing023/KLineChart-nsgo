@@ -121,7 +121,7 @@ func (riskRewardBoxSpec) ApplyDrag(ov klinechart.Overlay, f klinechart.OverlayFr
 		return out, klinechart.SnapResult{}
 	}
 	deltaVal := curA.Value - startA.Value
-	deltaBars := int(math.Round((curPt.X - startPt.X) / 10.0))
+	deltaBars := f.DeltaBars(startPt, curPt)
 	for i := range out.Points {
 		if i < len(startOv.Points) {
 			out.Points[i] = f.ShiftAnchor(startOv.Points[i], deltaBars, deltaVal)

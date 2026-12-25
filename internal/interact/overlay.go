@@ -208,6 +208,31 @@ func (f OverlayFrame) ScreenToAnchor(pt gfx.Point) (scene.Anchor, bool) {
 	return scene.NormalizeAnchor(f.Primary, slot, val)
 }
 
+// DeltaBars returns the difference between ordinal slots for two logical
+// points, including future whitespace. Invalid or unrepresentable coordinates
+// return zero. Both points use the same projection and pan-slab offset.
+func (f OverlayFrame) DeltaBars(startPt, curPt gfx.Point) int {
+	p := f.Layout.Time
+	if f.Layout.PlotWidth <= 0 || p.Space() <= 0 ||
+		!data.Finite(startPt.X) || !data.Finite(startPt.Y) ||
+		!data.Finite(curPt.X) || !data.Finite(curPt.Y) {
+		return 0
+	}
+	origin := f.Layout.PlotLeft - f.OffsetX
+	x0, x1 := startPt.X-origin, curPt.X-origin
+	u0, u1 := p.U(x0), p.U(x1)
+	limit := float64(int(^uint(0) >> 1))
+	if !data.Finite(u0) || !data.Finite(u1) || u0 >= limit || u1 >= limit || u0 <= -limit || u1 <= -limit {
+		return 0
+	}
+	s0, ok0 := p.SlotAt(x0)
+	s1, ok1 := p.SlotAt(x1)
+	if !ok0 || !ok1 {
+		return 0
+	}
+	return s1 - s0
+}
+
 // ShiftAnchor translates anchor a by deltaBars along the ordinal timeline and
 // deltaVal along the vertical axis, normalizing back to (realTS, 0) when landing
 // on a real bar or (lastTS, offset) when landing in future whitespace.

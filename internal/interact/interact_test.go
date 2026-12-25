@@ -1127,3 +1127,56 @@ func TestBoxZoomIntersectsVisibleData(t *testing.T) {
 		})
 	}
 }
+
+func TestOverlayDeltaBarsUsesProjectionAndFutureSlots(t *testing.T) {
+	store, m, vp, ctx := makeInteractFixture(t, 300)
+	first := store.Bar(0)
+	first.Timestamp -= 60_000
+	for _, phase := range []string{"normal", "zoom", "fit", "prepend"} {
+		switch phase {
+		case "zoom":
+			vp.Zoom(19.3, 600)
+		case "fit":
+			vp.SetFitAll(true)
+		case "prepend":
+			vp.SetFitAll(false)
+			if err := store.Prepend([]data.Bar{first}); err != nil {
+				t.Fatal(err)
+			}
+			vp.Prepend(1)
+		}
+		ctx.Layout = m.Layout(1280, 720, vp)
+		pane, _ := ctx.Layout.PaneByID(scene.PricePane)
+		frame := OverlayFrame{Layout: ctx.Layout, Pane: pane, Axis: pane.Axes[0], Scale: scene.PriceScale{Low: 0, High: 200}, Primary: store, OffsetX: 17.25}
+		point := func(slot float64) gfx.Point {
+			return gfx.Point{X: ctx.Layout.PlotLeft - frame.OffsetX + ctx.Layout.Time.X(slot), Y: 200}
+		}
+		n := float64(store.Len())
+		cases := []struct {
+			a, b float64
+			want int
+		}{{n - 2.05, n - 1.95, 1}, {n - 1.95, n - 2.05, -1}, {n - 1.95, n - 1.1, 0}, {n - 1.5, n + 2.5, 4}}
+		for _, tc := range cases {
+			a, b := point(tc.a), point(tc.b)
+			if got := frame.DeltaBars(a, b); got != tc.want {
+				t.Fatalf("%s (%g,%g) got=%d want=%d", phase, tc.a, tc.b, got, tc.want)
+			}
+			if n := testing.AllocsPerRun(100, func() { _ = frame.DeltaBars(a, b) }); n != 0 {
+				t.Fatalf("allocs=%g", n)
+			}
+			ov := Overlay{ID: "test", Kind: KindRectangle, Pane: scene.PricePane, Axis: scene.DefaultAxis, Points: []scene.Anchor{{Timestamp: store.Timestamp(store.Len() - 4), Value: 100}, {Timestamp: store.Timestamp(store.Len() - 1), Value: 105}}}
+			got, _ := (defaultDrag{}).ApplyDrag(ov, frame, -1, ov, a, b)
+			for i, p := range ov.Points {
+				want := frame.ShiftAnchor(p, tc.want, 0)
+				if got.Points[i] != want {
+					t.Fatalf("default drag %s got=%+v want=%+v", phase, got.Points[i], want)
+				}
+			}
+		}
+		for _, invalid := range []gfx.Point{{X: math.NaN(), Y: 1}, {X: 1, Y: math.Inf(1)}, {X: 1e100, Y: 200}} {
+			if got := frame.DeltaBars(point(n-1), invalid); got != 0 {
+				t.Fatalf("invalid coordinate returned %d", got)
+			}
+		}
+	}
+}

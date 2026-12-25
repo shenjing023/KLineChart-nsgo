@@ -102,6 +102,8 @@ Series、绘图 ID、形状和时间戳/值/窗格 ID。不持久化像素、数
 
 `BeginDrawing(VerticalLine)` 与 `HorizontalLine` 只需一个数据锚点。两点工具为 `TrendLine`、`Rectangle`、`FibonacciRetracement`、`RayLine`、`StraightLine`。斐波那契线显示从第一个锚点价格到第二个价格的 0/23.6/38.2/50/61.8/78.6/100%，方向可反转。所有图形共用呈现和命中的裁剪几何，离屏数据不会污染轴范围。两点工具可编辑任一端点或平移整体。水平线只改变值，垂直线只改变时间戳。JSON 仍为 v1 结构；旧应用只识别旧的 kind，遇到未知 kind 会拒绝恢复而不改变已有图形。
 
+自定义 `OverlaySpec.ApplyDrag` 的整图拖动应使用 `f.DeltaBars(startPt, curPt)` 得到当前投影的槽位差，并用 `f.ShiftAnchor(startOv.Points[i], deltaBars, deltaValue)` 移动原始锚点；不要用固定柱距换算。跨过槽边界即移动一柱，同槽移动零柱，全景与未来留白沿用相同规则，无效坐标返回零。垂直移动仍由插件按自身语义计算。
+
 工作台的 `-live-stdin` 展示如何将阻塞输入的读取工作放到后台，再通过 `Scope.Post` 逐条提交。只允许一个等待处理的更新，避免生产者快于 UI 时无限挤压内存。截断/错误行直接报错，不静默排序或生成行情。一根只改末尾或追加，历史批次仍通过 `PrependSeries` 提交。
 
 
