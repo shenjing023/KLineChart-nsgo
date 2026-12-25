@@ -240,7 +240,7 @@ func TestTailHandoffOffscreenAppend(t *testing.T) {
 				c.SetLastPriceLineVisible(true)
 				c.SetPaneLegendsVisible(true)
 				_ = c.SetTooltipMode(TooltipFixed)
-				c.SetVolumeStyle(func(b Bar, i int) VolumeStyle {
+				c.SetVolumeStyle(func(_ Bar, i int) VolumeStyle {
 					if i == 299 {
 						return VolumeStyle{Color: core.RGBA(0xCC33FF, 1), Custom: true}
 					}

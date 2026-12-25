@@ -128,14 +128,14 @@ type markerLODKey struct {
 	column int
 }
 
-// Pipeline executes the single-track pass sequence selected by Scope while
-// reusing scratch buffers to keep steady-state recording near zero-allocation.
 type markerStackKey struct {
 	axis  scene.AxisID
 	index int
 	above bool
 }
 
+// Pipeline executes the single-track pass sequence selected by Scope while
+// reusing scratch buffers to keep steady-state recording near zero-allocation.
 type Pipeline struct {
 	labels        labelCache
 	wicks         [3][]gfx.Rect
@@ -1357,28 +1357,30 @@ func (pl *Pipeline) passMarkers(p gfx.Painter, req *FrameRequest) {
 			for {
 				low, high = glyphHalf, glyphHalf
 				if showText {
-					if textOnly {
+					switch {
+					case textOnly:
 						low, high = 6, 6
-					} else if m.Above {
+					case m.Above:
 						low = 15
-					} else {
+					default:
 						high = 15
 					}
 				}
 				y = anchor
-				if stacked {
+				switch {
+				case stacked:
 					if direction > 0 {
 						y = edge + low + 2
 					} else {
 						y = edge - high - 2
 					}
-				} else if !anchored {
+				case !anchored:
 					if direction > 0 {
 						y = aTop + low
 					} else {
 						y = aBot - high
 					}
-				} else if aBot-aTop >= low+high {
+				case aBot-aTop >= low+high:
 					y = min(max(y, aTop+low), aBot-high)
 				}
 				if y-low >= aTop && y+high <= aBot {
