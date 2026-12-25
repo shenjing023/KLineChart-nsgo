@@ -286,10 +286,7 @@ func (s *Store) Replace(bars []Bar) error {
 		} else if len(c.timestamps) < size {
 			c.grow(size)
 		}
-		c.start = 0
-		c.end = to - from
-		c.writeBars(0, bars[from:to])
-		c.rebuildAllAgg()
+		c.replaceValidated(bars[from:to])
 		chunks[ci] = c
 	}
 	workers := min(runtime.GOMAXPROCS(0), nChunks)

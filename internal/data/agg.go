@@ -137,6 +137,49 @@ func scanChunkAgg(c *chunk, lo, hi int) AggNode {
 	}
 }
 
+// replaceValidated fuses column transposition and L0 aggregation after
+// Store.Replace has validated the entire input. No source or chunk is
+// published until all builders have completed.
+func (c *chunk) replaceValidated(bars []Bar) {
+	c.start, c.end = 0, len(bars)
+	groups := (len(bars) + AggL0Size - 1) >> AggL0Shift
+	for g := range groups {
+		lo, hi := g<<AggL0Shift, min(len(bars), (g+1)<<AggL0Shift)
+		b := bars[lo]
+		c.setBar(lo, b)
+		node := AggNode{MinLow: b.Low, MaxHigh: b.High, MaxVolume: b.Volume, SumVolume: b.Volume, FirstOpen: b.Open, LastClose: b.Close, MinClose: b.Close, MaxClose: b.Close, MinPos: uint16(lo), MaxPos: uint16(lo), MinCloseOff: uint16(lo), MaxCloseOff: uint16(lo), Valid: true}
+		for i, b := range bars[lo+1 : hi] {
+			pos := lo + 1 + i
+			c.setBar(pos, b)
+			if b.Low < node.MinLow {
+				node.MinLow, node.MinPos = b.Low, uint16(pos)
+			}
+			if b.High > node.MaxHigh {
+				node.MaxHigh, node.MaxPos = b.High, uint16(pos)
+			}
+			if b.Close < node.MinClose {
+				node.MinClose, node.MinCloseOff = b.Close, uint16(pos)
+			}
+			if b.Close > node.MaxClose {
+				node.MaxClose, node.MaxCloseOff = b.Close, uint16(pos)
+			}
+			if b.Volume > node.MaxVolume {
+				node.MaxVolume = b.Volume
+			}
+			node.SumVolume += b.Volume
+			node.LastClose = b.Close
+		}
+		c.l0[g] = node
+	}
+	clear(c.l0[groups:])
+	blocks := (groups + 7) >> 3
+	for b := range blocks {
+		c.rebuildL1(b)
+	}
+	clear(c.l1[blocks:])
+	c.rebuildL2()
+}
+
 func (c *chunk) rebuildL0(g int) {
 	lo := max(c.start, g<<AggL0Shift)
 	hi := min(c.end, (g+1)<<AggL0Shift)

@@ -369,3 +369,38 @@ func TestLODBucketMatchesRangeAggregationBits(t *testing.T) {
 		}
 	}
 }
+
+func TestFusedReplaceBuildMatchesSeparateScan(t *testing.T) {
+	bars := makeBars(1_700_000_000_000, 100000, 60_000)
+	for i := range bars {
+		bars[i].Volume = float64(i%103) / 13
+		if i%17 == 0 {
+			bars[i].Volume = math.Copysign(0, -1)
+		}
+	}
+	var s Store
+	for _, n := range []int{1, 63, 64, 65, 4095, 4096, 4097, 100000, 65, 12000, 100000} {
+		if err := s.Replace(bars[:n]); err != nil {
+			t.Fatal(err)
+		}
+		for ci, c := range s.chunks {
+			for o := c.start; o < c.end; o++ {
+				if got, want := c.barAt(o), bars[(ci<<ChunkShift)+o]; got != want || math.Float64bits(got.Volume) != math.Float64bits(want.Volume) {
+					t.Fatalf("transpose mismatch n=%d ci=%d off=%d", n, ci, o)
+				}
+			}
+			for g, node := range c.l0 {
+				lo, hi := g<<AggL0Shift, min(c.end, (g+1)<<AggL0Shift)
+				want := scanChunkAgg(c, lo, hi)
+				if node != want || math.Float64bits(node.SumVolume) != math.Float64bits(want.SumVolume) {
+					t.Fatalf("L0 n=%d chunk=%d group=%d got=%+v want=%+v", n, ci, g, node, want)
+				}
+			}
+			before := c.l2
+			c.rebuildAllAgg()
+			if c.l2 != before || math.Float64bits(c.l2.SumVolume) != math.Float64bits(before.SumVolume) {
+				t.Fatalf("L2 mismatch n=%d chunk=%d", n, ci)
+			}
+		}
+	}
+}
