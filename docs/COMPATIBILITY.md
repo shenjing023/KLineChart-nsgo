@@ -2,7 +2,7 @@
 
 基线是 [KLineChart v10.1.1](https://github.com/klinecharts/KLineChart/tree/4a67cb9c0ac5395b0f0c65197ba5c1230b09cda0)
 的核心行为，不是 JavaScript API 或每个内置指标/画线的克隆。此文与
-[API 稳定性审计](API-STABILITY.md)及[工程规范模块](rules/testing-and-release.md)共同作为验收依据，不更改原发布门槛。
+[API 稳定性审计](API-STABILITY.md)及[工程约束](../AGENTS.md)共同作为验收依据，不更改原发布门槛。
 
 | 能力 | 原生实现 | 验证 |
 | --- | --- | --- |
@@ -47,6 +47,14 @@ Linux GTK/X11 的原生处理和像素采样是实测证据，但不是 Windows 
 以项目既定里程碑的原生功能为范围，交付源码、可运行中文工作台和可重复验收；不是上游所有 JavaScript API/内置模板的 1:1 复刻，也没有对未验证的平台作支持承诺。Linux GTK4 + X11 实测、Windows x64 构建、Windows 11 150% DPI 三轮压测与上面的正式打标门禁分别记录。最新 Windows 实测数据见[绘制性能复验](PERFORMANCE.md)。
 
 
-## 整改复审收口候选（2026-12-25）
+## 整改复审收口后的当前状态（2026-12-25，Commit `266942e`）
 
-程序集成点 `bf34bf8`，详见[收口执行记录](archive/ARCHITECTURE-CLOSURE-EXECUTION-2026-12-25.md)。针对复审缺陷，云端 Go tests/race/vet/lint、独立外部宿主及 Windows x64 编译通过；WinBench固定判定15项通过（Linux PowerShell），Linux原生100%/200%四皮肤与关闭/重新开启指标、对比、保存及真实进程重启实测通过。最终精确提交的再次验证见交付证据。本地整改尚未授权推送，GitHub CI、Windows 11物理屏正式六轮、100/125/150%视觉与动态操作、独立真实生产行情宿主均不继承旧候选历史结论。
+PR #10（`266942e`，程序集成点 `bf34bf8`）已合入 `main`；详见[收口执行记录](archive/ARCHITECTURE-CLOSURE-EXECUTION-2026-12-25.md)与[性能记录](PERFORMANCE.md)。当前各门禁的真实状态如下，均不继承早期历史提交的通过结论：
+
+| 门禁项 | 当前状态（`266942e`） |
+| --- | --- |
+| 自动化测试与边界门禁 | 通过（根模块及 `examples/external-host` `go test -race`、`go vet`、`golangci-lint`、10 包 AST 边界、Windows x64 交叉构建及 WinBench 严格判定夹具 15/15 均通过；合并后托管 CI 状态以远端实际运行记录为准） |
+| BOLL 精度修复成本记录 | 已如实归档：Windows 11 x64（Ryzen 7 7735H）与 Linux 同机对照数据均已写入 [PERFORMANCE.md](PERFORMANCE.md)，明确记录独立 100k 全量与部分前插超过 5% 阈值的准确性守卫开销，不宣称全部微基准门槛通过 |
+| Windows 11 六轮正式压测 | 未取得 6/6 官方 PASS：`266942e` 已于 2026-12-25 在 Windows 11 150% DPI 实测一轮，首帧（35.02–36.87 ms）、回收后 Go 堆（15.11–18.29 MB）与零漏样全部达标，但在挂载 `GameViewer Virtual Display Adapter` 环境下 5/6 轮因 60 Hz DWM 双帧跳变未达 95% 按时率门槛，待空闲纯物理屏复跑 6/6 PASS 后更新 |
+| Windows 11 三档 DPI 与交互 | 待执行：需在干净提交上补采四皮肤 × 100% / 125% / 150% DPI 截图并记录 100% / 150% 实机交互核验 |
+| 独立生产宿主回归 | 待执行：当前暂无独立维护的外部生产业务宿主项目接入（`examples/external-host` 仅作为仓库内合成数据回归夹具，不替代生产宿主验收） |
