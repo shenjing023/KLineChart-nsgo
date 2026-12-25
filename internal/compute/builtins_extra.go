@@ -166,21 +166,21 @@ func (k *cciKernel) computeAt(src *data.Store, row int) float64 {
 	}
 	start := row - k.period + 1
 	pf := float64(k.period)
-	sum := 0.0
+	var sum windowSum
 	lo, hi := math.Inf(1), math.Inf(-1)
 	for i := start; i <= row; i++ {
 		tp := (src.High(i) + src.Low(i) + src.Close(i)) / 3
 		if !data.Finite(tp) {
 			return math.NaN()
 		}
-		sum += tp
+		sum.add(tp)
 		lo = min(lo, tp)
 		hi = max(hi, tp)
 	}
 	if lo == hi {
 		return 0
 	}
-	avg := sum / pf
+	avg := sum.mean(k.period, func(i int) float64 { row := start + i; return (src.High(row) + src.Low(row) + src.Close(row)) / 3 })
 	md := 0.0
 	for i := start; i <= row; i++ {
 		tp := (src.High(i) + src.Low(i) + src.Close(i)) / 3

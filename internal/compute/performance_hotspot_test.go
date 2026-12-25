@@ -91,3 +91,33 @@ func TestScanOutputAggExactNonfiniteAndFirstTie(t *testing.T) {
 		}
 	}
 }
+
+var ringMeanSink float64
+
+func BenchmarkRingSMA2000(b *testing.B) {
+	for _, tc := range []struct {
+		name    string
+		pattern []float64
+	}{
+		{"ordinary", []float64{99.125, 101.25, 104.75, 97.875, 99.5}},
+		{"cancellation", []float64{1e100, 1e75, 1e50, 1e25, 1, -1e100, -1e75, -1e50, -1e25, 0}},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			r := newRingSMA(2000)
+			for i := range r.period {
+				r.push(tc.pattern[i%len(tc.pattern)])
+			}
+			b.ReportAllocs()
+			count, reanchors := 0, 0
+			for b.Loop() {
+				before := r.steps
+				ringMeanSink, _ = r.push(tc.pattern[count%len(tc.pattern)])
+				if before+1 != r.steps {
+					reanchors++
+				}
+				count++
+			}
+			b.ReportMetric(float64(reanchors)/float64(b.N), "reanchors/op")
+		})
+	}
+}
