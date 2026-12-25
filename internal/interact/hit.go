@@ -68,6 +68,14 @@ func (c *Controller) hitTest(ctx FrameContext, pt gfx.Point, cached bool) HitRes
 	}
 
 	var bodyHit HitResult
+	// One isolated click should not have to allocate/project an entire
+	// overlay document. A normal PaintAll already warms the cache; otherwise
+	// the second lookup establishes repeated use and amortizes construction.
+	// The first raw lookup has exactly the same priorities and plugin path.
+	if cached && len(c.store.items) != 0 && len(c.hitCache.entries) == 0 && !c.hitCache.coldLookup {
+		c.hitCache.coldLookup = true
+		cached = false
+	}
 	if cached {
 		c.hitCache.prepare(c, ctx)
 	}
@@ -102,7 +110,7 @@ func (c *Controller) hitTest(ctx FrameContext, pt gfx.Point, cached bool) HitRes
 			if entry.skip || (entry.bounded && !entry.bounds.Contains(pt)) {
 				continue
 			}
-			frame, ok = entry.frame, true
+			frame, ok = c.hitCache.entryFrame(entry), true
 		} else {
 			frame, ok = c.frameFor(ctx, ov.Pane, ov.Axis)
 		}
@@ -233,7 +241,7 @@ func (c *Controller) PaintAll(p gfx.Painter, ctx FrameContext, offsetX float64, 
 				if entry.skip {
 					continue
 				}
-				frame, ok = entry.frame, true
+				frame, ok = c.hitCache.entryFrame(entry), true
 			} else {
 				if !frameValid || cachedAxis != ov.Axis {
 					cachedFrame, frameValid = c.frameFor(ctx, ov.Pane, ov.Axis)

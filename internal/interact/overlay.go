@@ -171,15 +171,17 @@ func (f OverlayFrame) AnchorToScreen(a scene.Anchor) (gfx.Point, bool) {
 	if f.Primary == nil || f.Primary.Len() == 0 || !data.Finite(a.Value) {
 		return gfx.Point{}, false
 	}
-	idx, ok := -1, false
-	if f.resolved != nil {
-		idx, ok = f.resolved.lookup(a)
-	} else {
-		idx, _, ok = scene.ResolveAnchor(f.Primary, a)
+	if f.resolved != nil && f.OffsetX == 0 {
+		return f.resolved.lookup(a)
 	}
+	idx, _, ok := scene.ResolveAnchor(f.Primary, a)
 	if !ok {
 		return gfx.Point{}, false
 	}
+	return f.projectAnchor(a, idx)
+}
+
+func (f *OverlayFrame) projectAnchor(a scene.Anchor, idx int) (gfx.Point, bool) {
 	x := f.Layout.PlotLeft - f.OffsetX + f.Layout.Time.Center(idx)
 	y := f.Scale.Y(a.Value, f.Axis.Top, f.Axis.Bottom)
 	if !data.Finite(x) || !data.Finite(y) {

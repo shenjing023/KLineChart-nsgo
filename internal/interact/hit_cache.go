@@ -11,27 +11,33 @@ import (
 )
 
 type resolvedAnchors struct {
-	anchors [3]scene.Anchor
-	indices [3]int
-	valid   [3]bool
-	n       int
+	anchors     [3]scene.Anchor
+	indices     [3]int
+	indexValid  [3]bool
+	screen      [3]gfx.Point
+	screenValid [3]bool
+	n           int
 }
 
-func (r *resolvedAnchors) lookup(a scene.Anchor) (int, bool) {
+func (r *resolvedAnchors) lookup(a scene.Anchor) (gfx.Point, bool) {
 	for i := 0; i < r.n; i++ {
 		if r.anchors[i] == a {
-			return r.indices[i], r.valid[i]
+			return r.screen[i], r.screenValid[i]
 		}
 	}
-	return -1, false
+	return gfx.Point{}, false
 }
 
 type hitCacheEntry struct {
 	ready, skip, bounded bool
-	spec                 OverlaySpec
-	frame                OverlayFrame
+	frameIndex           int
 	resolved             resolvedAnchors
 	bounds               gfx.Rect
+}
+type cachedOverlayFrame struct {
+	key   scene.AxisKey
+	frame OverlayFrame
+	valid bool
 }
 type overlayHitCache struct {
 	primary             *data.Store
@@ -42,6 +48,39 @@ type overlayHitCache struct {
 	precision           int
 	colors              [4]gfx.Color
 	entries             []hitCacheEntry
+	frames              []cachedOverlayFrame
+	coldLookup          bool
+}
+
+func (h *overlayHitCache) entryFrame(e *hitCacheEntry) OverlayFrame {
+	f := h.frames[e.frameIndex].frame
+	f.resolved = &e.resolved
+	return f
+}
+
+// A bounded, collision-checked memo for repeated timestamps during an anchor
+// cache build. It is only an acceleration: mismatches use exact resolution.
+type timeMemoEntry struct {
+	timestamp int64
+	offset    int
+	index     int
+	valid     bool
+	used      bool
+}
+type anchorTimeMemo [256]timeMemoEntry
+
+func (m *anchorTimeMemo) resolve(store *data.Store, a scene.Anchor) (int, bool) {
+	if scene.ValidateAnchor(a) != nil {
+		return -1, false
+	}
+	ts := uint64(a.Timestamp)
+	s := &m[(ts^(ts>>9)^(ts>>21)^uint64(a.OffsetBars)*0x9e3779b9)&255]
+	if s.used && s.timestamp == a.Timestamp && s.offset == a.OffsetBars {
+		return s.index, s.valid
+	}
+	i, _, ok := scene.ResolveAnchor(store, a)
+	*s = timeMemoEntry{timestamp: a.Timestamp, offset: a.OffsetBars, index: i, valid: ok, used: true}
+	return i, ok
 }
 
 func sameOverlayLayout(a, b scene.LayoutSnapshot) bool {
@@ -62,8 +101,12 @@ func (h *overlayHitCache) prepare(c *Controller, ctx FrameContext) {
 		timeRev = ctx.Primary.TimeRev()
 	}
 	colors := [4]gfx.Color{ctx.Accent, ctx.TextColor, ctx.BGColor, ctx.GridColor}
-	if h.primary == ctx.Primary && h.timeRev == timeRev && h.overlayRev == c.store.rev && len(h.entries) == len(c.store.items) && h.pixel == ctx.Pixel && h.precision == ctx.Precision && h.colors == colors && sameOverlayLayout(h.layout, ctx.Layout) && maps.Equal(h.scales, ctx.Scales) {
+	sameAnchors := h.primary == ctx.Primary && h.timeRev == timeRev && h.overlayRev == c.store.rev && len(h.entries) == len(c.store.items)
+	if sameAnchors && h.pixel == ctx.Pixel && h.precision == ctx.Precision && h.colors == colors && sameOverlayLayout(h.layout, ctx.Layout) && maps.Equal(h.scales, ctx.Scales) {
 		return
+	}
+	if len(c.store.items) == 0 {
+		h.coldLookup = false
 	}
 	h.primary, h.timeRev, h.overlayRev = ctx.Primary, timeRev, c.store.rev
 	h.layout, h.pixel, h.precision, h.colors = ctx.Layout, ctx.Pixel, ctx.Precision, colors
@@ -73,10 +116,18 @@ func (h *overlayHitCache) prepare(c *Controller, ctx FrameContext) {
 	}
 	clear(h.scales)
 	maps.Copy(h.scales, ctx.Scales)
-	h.entries = slices.Grow(h.entries[:0], len(c.store.items))[:len(c.store.items)]
-	clear(h.entries)
+	if !sameAnchors {
+		clear(h.entries)
+		h.entries = slices.Grow(h.entries[:0], len(c.store.items))[:len(c.store.items)]
+		clear(h.entries)
+	}
+	// Every cached overlay in a pane/axis shares the heavy frame snapshot.
+	clear(h.frames)
+	h.frames = h.frames[:0]
+	var memo anchorTimeMemo
 	for i, ov := range c.store.items {
 		e := &h.entries[i]
+		e.ready, e.skip, e.bounded = false, false, false
 		if ov.Hidden {
 			e.ready, e.skip = true, true
 			continue
@@ -92,23 +143,46 @@ func (h *overlayHitCache) prepare(c *Controller, ctx FrameContext) {
 			continue
 		}
 		e.ready = true
-		e.spec = spec
-		f, ok := c.frameFor(ctx, ov.Pane, ov.Axis)
-		if !ok {
+		key := scene.AxisKey{Pane: ov.Pane, Axis: ov.Axis}
+		fi := -1
+		for j := range h.frames {
+			if h.frames[j].key == key {
+				fi = j
+				break
+			}
+		}
+		if fi < 0 {
+			f, valid := c.frameFor(ctx, ov.Pane, ov.Axis)
+			f.Measurer = nil
+			fi = len(h.frames)
+			h.frames = append(h.frames, cachedOverlayFrame{key: key, frame: f, valid: valid})
+		}
+		e.frameIndex = fi
+		r := &e.resolved
+		// L1 depends only on the timeline and the overlay document. Even if
+		// an axis is temporarily absent, resolve anchors for later geometry.
+		if !sameAnchors {
+			r.n = min(3, len(ov.Points))
+			for j := 0; j < r.n; j++ {
+				a := ov.Points[j]
+				r.anchors[j] = a
+				r.indices[j], r.indexValid[j] = memo.resolve(ctx.Primary, a)
+			}
+		}
+		if !h.frames[fi].valid {
 			e.skip = true
 			continue
 		}
-		e.resolved.n = min(3, len(ov.Points))
-		for j := 0; j < e.resolved.n; j++ {
-			a := ov.Points[j]
-			e.resolved.anchors[j] = a
-			e.resolved.indices[j], _, e.resolved.valid[j] = scene.ResolveAnchor(ctx.Primary, a)
+		// L2 depends on projection. Resolve each anchor to a screen point
+		// once per geometry change, not again during bounds/paint/hit work.
+		f := &h.frames[fi].frame
+		for j := 0; j < r.n; j++ {
+			r.screenValid[j] = false
+			if r.indexValid[j] {
+				r.screen[j], r.screenValid[j] = f.projectAnchor(r.anchors[j], r.indices[j])
+			}
 		}
-		f.resolved = &e.resolved
-		// Cached builtins do not measure text for hit geometry.
-		f.Measurer = nil
-		e.frame = f
-		e.bounds, e.bounded = conservativeBounds(spec, *ov, f)
+		e.bounds, e.bounded = conservativeBounds(spec, *ov, h.entryFrame(e))
 	}
 }
 

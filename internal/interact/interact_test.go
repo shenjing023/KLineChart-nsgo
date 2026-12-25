@@ -583,3 +583,36 @@ func TestHistoryAccountingMatchesExact(t *testing.T) {
 		}
 	}
 }
+
+func TestOverlayColdLookupAndIndependentGeometryInvalidation(t *testing.T) {
+	store, m, vp, ctx := makeInteractFixture(t, 400)
+	ctrl := NewController(nil, nil)
+	for i := range 8 {
+		if err := ctrl.Store().Add(Overlay{ID: fmt.Sprint(i), Kind: KindTrendLine, Points: []scene.Anchor{{Timestamp: store.Timestamp(300 + i), Value: 99}, {Timestamp: store.Timestamp(310 + i), Value: 102}}}, ctrl.Registry(), ctx.HasPaneAxis); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pane := ctx.Layout.Panes[0]
+	pt := gfx.Point{X: ctx.Layout.PlotLeft + ctx.Layout.PlotWidth/2, Y: (pane.Top + pane.Bottom) / 2}
+	raw := ctrl.hitTest(ctx, pt, false)
+	if got := ctrl.HitTest(ctx, pt); got != raw || len(ctrl.hitCache.entries) != 0 {
+		t.Fatalf("first isolated lookup must remain raw: %+v vs %+v; entries=%d", got, raw, len(ctrl.hitCache.entries))
+	}
+	if got := ctrl.HitTest(ctx, pt); got != raw || len(ctrl.hitCache.entries) != 8 || len(ctrl.hitCache.frames) != 1 {
+		t.Fatalf("second lookup must build shared axis cache: %+v vs %+v; entries=%d frames=%d", got, raw, len(ctrl.hitCache.entries), len(ctrl.hitCache.frames))
+	}
+	prior := ctrl.hitCache.entries[0].resolved
+	vp.SetRightOffset(15)
+	ctx.Layout = m.Layout(1280, 720, vp)
+	ctx.Scales = m.ComputeScales(store, nil, ctx.Layout, ctx.Layout.Time.Visible())
+	if got, want := ctrl.HitTest(ctx, pt), ctrl.hitTest(ctx, pt, false); got != want {
+		t.Fatalf("geometry invalidation changed hit: %+v vs %+v", got, want)
+	}
+	post := ctrl.hitCache.entries[0].resolved
+	if prior.indices != post.indices || prior.indexValid != post.indexValid || prior.anchors != post.anchors {
+		t.Fatal("viewport change invalidated exact timeline resolution")
+	}
+	if prior.screen == post.screen {
+		t.Fatal("viewport change failed to refresh screen projection")
+	}
+}
