@@ -12,6 +12,10 @@ import (
 // Axis > PaneDivider > OverlayHandle > OverlayBody > PlotArea.
 // Skips raw [minTS, maxTS] pre-filtering for overlays with UnboundedTime or future OffsetBars > 0.
 func (c *Controller) HitTest(ctx FrameContext, pt gfx.Point) HitResult {
+	return c.hitTest(ctx, pt, true)
+}
+
+func (c *Controller) hitTest(ctx FrameContext, pt gfx.Point, cached bool) HitResult {
 	g := ctx.Layout
 	if g.PlotWidth <= 0 || len(g.Panes) == 0 {
 		return HitResult{}
@@ -64,8 +68,17 @@ func (c *Controller) HitTest(ctx FrameContext, pt gfx.Point) HitResult {
 	}
 
 	var bodyHit HitResult
+	if cached {
+		c.hitCache.prepare(c, ctx)
+	}
 	for i := len(c.store.items) - 1; i >= 0; i-- {
 		ov := c.store.items[i]
+		if cached {
+			entry := &c.hitCache.entries[i]
+			if entry.ready && (entry.skip || (entry.bounded && !entry.bounds.Contains(pt))) {
+				continue
+			}
+		}
 		if ov.Hidden {
 			continue
 		}
@@ -83,7 +96,16 @@ func (c *Controller) HitTest(ctx FrameContext, pt gfx.Point) HitResult {
 				continue
 			}
 		}
-		frame, ok := c.frameFor(ctx, ov.Pane, ov.Axis)
+		var frame OverlayFrame
+		if cached && c.hitCache.entries[i].ready {
+			entry := &c.hitCache.entries[i]
+			if entry.skip || (entry.bounded && !entry.bounds.Contains(pt)) {
+				continue
+			}
+			frame, ok = entry.frame, true
+		} else {
+			frame, ok = c.frameFor(ctx, ov.Pane, ov.Axis)
+		}
 		if !ok {
 			continue
 		}
@@ -185,13 +207,19 @@ func (c *Controller) PaintHoveredOverlay(p gfx.Painter, ctx FrameContext, offset
 // PaintAll paints persistent overlays and any active draft overlay using one ClipRect per pane.
 func (c *Controller) PaintAll(p gfx.Painter, ctx FrameContext, offsetX float64, forExport bool) {
 	g := ctx.Layout
+	if !forExport && offsetX == 0 {
+		c.hitCache.prepare(c, ctx)
+	}
 	for _, pane := range g.Panes {
 		if pane.Bottom <= pane.Top {
 			continue
 		}
 		p.Save()
 		p.ClipRect(gfx.Rect{X: g.PlotLeft - offsetX, Y: pane.Top, W: g.PlotWidth, H: pane.Bottom - pane.Top})
-		for _, ov := range c.store.items {
+		var cachedAxis scene.AxisID
+		var cachedFrame OverlayFrame
+		var frameValid bool
+		for i, ov := range c.store.items {
 			if ov.Hidden || ov.Pane != pane.ID {
 				continue
 			}
@@ -199,13 +227,29 @@ func (c *Controller) PaintAll(p gfx.Painter, ctx FrameContext, offsetX float64, 
 			if !ok {
 				continue
 			}
-			frame, ok := c.frameFor(ctx, ov.Pane, ov.Axis)
+			var frame OverlayFrame
+			if !forExport && offsetX == 0 && c.hitCache.entries[i].ready {
+				entry := &c.hitCache.entries[i]
+				if entry.skip {
+					continue
+				}
+				frame, ok = entry.frame, true
+			} else {
+				if !frameValid || cachedAxis != ov.Axis {
+					cachedFrame, frameValid = c.frameFor(ctx, ov.Pane, ov.Axis)
+					cachedAxis = ov.Axis
+				}
+				frame, ok = cachedFrame, frameValid
+			}
 			if !ok {
 				continue
 			}
 			frame.OffsetX = offsetX
 			selected := !forExport && ov.ID == c.selectedID
 			hovered := !forExport && (c.hover.Kind == HitOverlayBody || c.hover.Kind == HitOverlayHandle) && c.hover.OverlayID == ov.ID
+			if !selected && !hovered && c.paintSingleLine(p, spec, *ov, frame) {
+				continue
+			}
 			spec.Paint(p, *ov, frame, selected, hovered, false)
 		}
 		if !forExport && c.draft != nil && c.draft.Pane == pane.ID {
@@ -218,4 +262,60 @@ func (c *Controller) PaintAll(p gfx.Painter, ctx FrameContext, offsetX float64, 
 		}
 		p.Restore()
 	}
+}
+
+// A single-segment fast path reuses engine-thread scratch; no paths are
+// reordered, and overlapping translucent graphics still composite individually.
+func (c *Controller) paintSingleLine(p gfx.Painter, spec OverlaySpec, ov Overlay, f OverlayFrame) bool {
+	var seg gfx.Segment
+	switch s := spec.(type) {
+	case axisLineSpec:
+		if len(ov.Points) == 0 {
+			return true
+		}
+		switch s.mode {
+		case axisLineHorizontal:
+			y := f.Pixel.StrokeY(f.Scale.Y(ov.Points[0].Value, f.Axis.Top, f.Axis.Bottom))
+			if !data.Finite(y) {
+				return true
+			}
+			seg = gfx.Segment{X1: f.Layout.PlotLeft - f.OffsetX, Y1: y, X2: f.Layout.PlotRight() - f.OffsetX, Y2: y}
+		case axisLineVertical:
+			pt, ok := f.AnchorToScreen(ov.Points[0])
+			if !ok {
+				return true
+			}
+			x := f.Pixel.StrokeX(pt.X)
+			seg = gfx.Segment{X1: x, Y1: f.Axis.Top, X2: x, Y2: f.Axis.Bottom}
+		case axisLineHorizontalRay:
+			pt, ok := f.AnchorToScreen(ov.Points[0])
+			if !ok {
+				return true
+			}
+			y := f.Pixel.StrokeY(pt.Y)
+			x1 := f.Layout.PlotRight() - f.OffsetX
+			if x1 <= pt.X {
+				return true
+			}
+			seg = gfx.Segment{X1: pt.X, Y1: y, X2: x1, Y2: y}
+		}
+	case trendLineSpec:
+		var pts [2]gfx.Point
+		if resolvePoints(ov, f, pts[:]) != 2 {
+			return true
+		}
+		a, b, ok := s.endpoints(pts[0], pts[1], f)
+		if !ok {
+			return true
+		}
+		seg = gfx.Segment{X1: a.X, Y1: a.Y, X2: b.X, Y2: b.Y}
+	default:
+		return false
+	}
+	col, lw, dash, _ := resolveStyle(ov, f, false)
+	// Export records into its independently owned Tape but the call is
+	// synchronous. The Painter copies/records data before returning.
+	c.segBatch = append(c.segBatch[:0], seg)
+	p.StrokeSegments(col, lw, dash, c.segBatch)
+	return true
 }

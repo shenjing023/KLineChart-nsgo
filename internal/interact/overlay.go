@@ -163,6 +163,7 @@ type OverlayFrame struct {
 	TextColor gfx.Color
 	BGColor   gfx.Color
 	GridColor gfx.Color
+	resolved  *resolvedAnchors
 }
 
 // AnchorToScreen projects a hybrid data anchor to logical screen coordinates.
@@ -170,7 +171,12 @@ func (f OverlayFrame) AnchorToScreen(a scene.Anchor) (gfx.Point, bool) {
 	if f.Primary == nil || f.Primary.Len() == 0 || !data.Finite(a.Value) {
 		return gfx.Point{}, false
 	}
-	idx, _, ok := scene.ResolveAnchor(f.Primary, a)
+	idx, ok := -1, false
+	if f.resolved != nil {
+		idx, ok = f.resolved.lookup(a)
+	} else {
+		idx, _, ok = scene.ResolveAnchor(f.Primary, a)
+	}
 	if !ok {
 		return gfx.Point{}, false
 	}
@@ -332,15 +338,37 @@ type OverlayStore struct {
 	items     []*Overlay
 	undoStack [][]*Overlay
 	redoStack [][]*Overlay
+	byID      map[string]int
+	rev       uint64
 }
 
 func (s *OverlayStore) indexByID(id string) int {
-	for i, ov := range s.items {
-		if ov.ID == id {
-			return i
-		}
+	if s.byID == nil && len(s.items) > 0 {
+		s.changed()
+	}
+	if i, ok := s.byID[id]; ok {
+		return i
 	}
 	return -1
+}
+
+func (s *OverlayStore) changed() {
+	if s.byID == nil {
+		s.byID = make(map[string]int, len(s.items))
+	}
+	clear(s.byID)
+	for i, ov := range s.items {
+		s.byID[ov.ID] = i
+	}
+	s.rev++
+}
+
+func (s *OverlayStore) peekByID(id string) (*Overlay, bool) {
+	i := s.indexByID(id)
+	if i < 0 {
+		return nil, false
+	}
+	return s.items[i], true
 }
 
 func overlayApproxBytes(o *Overlay) int {
@@ -377,15 +405,32 @@ func (s *OverlayStore) retainedHistoryBytes() int {
 	return total
 }
 
-func (s *OverlayStore) pushSnapshot(prev []*Overlay) {
-	s.undoStack = append(s.undoStack, prev)
-	s.redoStack = s.redoStack[:0]
-	if len(s.undoStack) > MaxUndoDepth {
-		s.undoStack = s.undoStack[len(s.undoStack)-MaxUndoDepth:]
-	}
-	for len(s.undoStack) > 1 && s.retainedHistoryBytes() > MaxUndoBytes {
+// trimHistory maintains the non-active snapshot budget after every transition.
+// Clear discarded backing entries so they cannot retain historical overlays.
+func (s *OverlayStore) trimHistory() {
+	for len(s.undoStack) > MaxUndoDepth {
+		s.undoStack[0] = nil
 		s.undoStack = s.undoStack[1:]
 	}
+	for s.retainedHistoryBytes() > MaxUndoBytes {
+		if len(s.undoStack) != 0 {
+			s.undoStack[0] = nil
+			s.undoStack = s.undoStack[1:]
+		} else if len(s.redoStack) != 0 {
+			s.redoStack[0] = nil
+			s.redoStack = s.redoStack[1:]
+		} else {
+			break
+		}
+	}
+}
+
+func (s *OverlayStore) pushSnapshot(prev []*Overlay) {
+	s.changed()
+	s.undoStack = append(s.undoStack, prev)
+	clear(s.redoStack)
+	s.redoStack = s.redoStack[:0]
+	s.trimHistory()
 }
 
 // ValidateOverlay checks kind, points count, anchor ranges, props syntax/size, and pane/axis existence.
@@ -503,6 +548,8 @@ func (s *OverlayStore) PreviewReplace(ov Overlay) {
 	next := slices.Clone(s.items)
 	next[idx] = &cp
 	s.items = next
+	s.changed()
+	s.trimHistory()
 }
 
 // Remove deletes overlay id and pushes the prior snapshot onto the undo stack.
@@ -536,6 +583,7 @@ func (s *OverlayStore) Reset() {
 	s.items = nil
 	s.undoStack = nil
 	s.redoStack = nil
+	s.changed()
 }
 
 // Undo swaps to the previous immutable snapshot in O(1).
@@ -544,9 +592,12 @@ func (s *OverlayStore) Undo() bool {
 		return false
 	}
 	prev := s.undoStack[len(s.undoStack)-1]
+	s.undoStack[len(s.undoStack)-1] = nil
 	s.undoStack = s.undoStack[:len(s.undoStack)-1]
 	s.redoStack = append(s.redoStack, s.items)
 	s.items = prev
+	s.changed()
+	s.trimHistory()
 	return true
 }
 
@@ -556,9 +607,12 @@ func (s *OverlayStore) Redo() bool {
 		return false
 	}
 	next := s.redoStack[len(s.redoStack)-1]
+	s.redoStack[len(s.redoStack)-1] = nil
 	s.redoStack = s.redoStack[:len(s.redoStack)-1]
 	s.undoStack = append(s.undoStack, s.items)
 	s.items = next
+	s.changed()
+	s.trimHistory()
 	return true
 }
 
@@ -597,6 +651,10 @@ func (s *OverlayStore) prune(drop func(*Overlay) bool) bool {
 	nextRedo, redoChanged := pruneSnapshotStack(s.redoStack, drop, s.items)
 	s.undoStack = nextUndo
 	s.redoStack = nextRedo
+	if liveChanged {
+		s.changed()
+	}
+	s.trimHistory()
 	return liveChanged || undoChanged || redoChanged
 }
 

@@ -185,11 +185,12 @@ func (c *chunk) grow(minSize int) {
 //   - Multi chunk: chunks[0].end == ChunkSize, all middle chunks are [0, ChunkSize),
 //     and chunks[last].start == 0 && 1 <= chunks[last].end <= ChunkSize.
 type Store struct {
-	chunks []*chunk
-	count  int
-	minTS  []int64
-	maxTS  []int64
-	rev    uint64
+	chunks  []*chunk
+	count   int
+	minTS   []int64
+	maxTS   []int64
+	rev     uint64
+	timeRev uint64
 }
 
 // Len returns the total number of stored bars.
@@ -197,6 +198,9 @@ func (s *Store) Len() int { return s.count }
 
 // Rev returns the monotonically increasing write revision.
 func (s *Store) Rev() uint64 { return s.rev }
+
+// TimeRev changes only when the timestamp-to-index mapping changes.
+func (s *Store) TimeRev() uint64 { return s.timeRev }
 
 func (s *Store) locate(i int) (*chunk, int) {
 	phys := i + s.chunks[0].start
@@ -256,6 +260,7 @@ func (s *Store) Replace(bars []Bar) error {
 		s.minTS = nil
 		s.maxTS = nil
 		s.rev++
+		s.timeRev++
 		return nil
 	}
 
@@ -269,6 +274,7 @@ func (s *Store) Replace(bars []Bar) error {
 		s.count = len(bars)
 		s.syncChunkBounds()
 		s.rev++
+		s.timeRev++
 		return nil
 	}
 
@@ -289,6 +295,7 @@ func (s *Store) Replace(bars []Bar) error {
 	s.count = len(bars)
 	s.syncChunkBounds()
 	s.rev++
+	s.timeRev++
 	return nil
 }
 
@@ -316,6 +323,7 @@ func (s *Store) Prepend(page []Bar) error {
 	s.count += added
 	s.syncChunkBounds()
 	s.rev++
+	s.timeRev++
 	return nil
 }
 
@@ -460,6 +468,7 @@ func (s *Store) Update(b Bar) (appended, changed bool, err error) {
 		s.maxTS[len(s.maxTS)-1] = b.Timestamp
 		s.count++
 		s.rev++
+		s.timeRev++
 		return true, true, nil
 	}
 
@@ -473,6 +482,7 @@ func (s *Store) Update(b Bar) (appended, changed bool, err error) {
 	s.maxTS = append(s.maxTS, b.Timestamp)
 	s.count++
 	s.rev++
+	s.timeRev++
 	return true, true, nil
 }
 

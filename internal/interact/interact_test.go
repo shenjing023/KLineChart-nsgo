@@ -2,7 +2,10 @@ package interact
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
+	"math/rand"
+	"strings"
 	"testing"
 	"time"
 
@@ -474,5 +477,71 @@ func TestInteractFixesPinZeroAxisDragCursorSilenceAndZeroSnap(t *testing.T) {
 	updated, snap := (defaultDrag{}).ApplyDrag(ov, frame, 0, ov, gfx.Point{X: targetX, Y: targetY}, gfx.Point{X: targetX, Y: targetY})
 	if !snap.Valid || updated.Points[0].Timestamp != 0 || updated.Points[0].Value != 0 {
 		t.Fatalf("zero timestamp/value drag failed: snap=%+v updated=%+v", snap, updated.Points[0])
+	}
+}
+
+func TestCachedHitMatchesBruteForce(t *testing.T) {
+	store, m, vp, ctx := makeInteractFixture(t, 400)
+	ctrl := NewController(nil, nil)
+	kinds := ctrl.Registry().Kinds()
+	for i := 0; i < 128; i++ {
+		k := kinds[i%len(kinds)]
+		spec, _ := ctrl.Registry().Get(k)
+		ov := Overlay{ID: fmt.Sprintf("ov-%d", i), Kind: k, Text: "label", Hidden: i%17 == 0, Locked: i%13 == 0}
+		for j := 0; j < spec.MinPoints(); j++ {
+			idx := 250 + (i*13+j*9)%150
+			ov.Points = append(ov.Points, scene.Anchor{Timestamp: store.Timestamp(idx), Value: 96 + float64((i*7+j*3)%13)})
+		}
+		if err := ctrl.Store().Add(ov, ctrl.Registry(), ctx.HasPaneAxis); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for seed := int64(1); seed <= 3; seed++ {
+		rng := rand.New(rand.NewSource(seed))
+		for i := 0; i < 10000; i++ {
+			pt := gfx.Point{X: rng.Float64() * ctx.Layout.Width, Y: rng.Float64() * ctx.Layout.Height}
+			a, b := ctrl.HitTest(ctx, pt), ctrl.hitTest(ctx, pt, false)
+			if a != b {
+				t.Fatalf("seed=%d point=%+v cached=%+v raw=%+v", seed, pt, a, b)
+			}
+		}
+		last := store.Bar(store.Len() - 1)
+		last.Volume++
+		if _, _, err := store.Update(last); err != nil {
+			t.Fatal(err)
+		}
+		vp.SetRightOffset(float64(seed * 7))
+		ctx.Layout = m.Layout(1280, 720, vp)
+		ctx.Scales = m.ComputeScales(store, nil, ctx.Layout, ctx.Layout.Time.Visible())
+	}
+}
+
+func TestUndoBudgetAfterLargeRestoreUndoRedo(t *testing.T) {
+	store, _, _, ctx := makeInteractFixture(t, 10)
+	ctrl := NewController(nil, nil)
+	doc := OverlayDocument{Version: OverlayDocumentVersion, Overlays: make([]Overlay, 300)}
+	for i := range doc.Overlays {
+		doc.Overlays[i] = Overlay{ID: fmt.Sprint(i), Kind: KindHorizontalLine, Points: []scene.Anchor{{Timestamp: store.Timestamp(0), Value: 100}}, Props: json.RawMessage("\"" + strings.Repeat("x", MaxOverlayPropsBytes-2) + "\"")}
+	}
+	if err := ctrl.Store().Restore(doc, "", ctrl.Registry(), ctx.HasPaneAxis); err != nil {
+		t.Fatal(err)
+	}
+	if !ctrl.Store().Undo() {
+		t.Fatal("restore to empty should still be undoable")
+	}
+	if n := ctrl.Store().retainedHistoryBytes(); n > MaxUndoBytes {
+		t.Fatalf("undo budget: %d", n)
+	}
+	if ctrl.Store().CanRedo() {
+		t.Fatal("oversized inactive snapshot should be discarded")
+	}
+	if err := ctrl.Store().Restore(doc, "", ctrl.Registry(), ctx.HasPaneAxis); err != nil {
+		t.Fatal(err)
+	}
+	if !ctrl.Store().Clear() {
+		t.Fatal("clear failed")
+	}
+	if n := ctrl.Store().retainedHistoryBytes(); n > MaxUndoBytes {
+		t.Fatalf("clear budget: %d", n)
 	}
 }
