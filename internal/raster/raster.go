@@ -4,6 +4,7 @@ import (
 	"errors"
 	"image"
 	"math"
+	"sync"
 
 	"github.com/shenjing023/KLineChart-nsgo/internal/gfx"
 	"golang.org/x/image/font"
@@ -117,15 +118,21 @@ func physicalSize(width, height int, ratio float64) (int, int, float64) {
 
 // A bounded private image pool is used only while synchronously encoding PNG.
 // Independent image exports and immutable Prepared tapes never borrow it.
-var imagePool = make(chan *image.RGBA, 2)
+var imagePool sync.Pool
+var imageLeaseSlots = make(chan struct{}, 2)
 
 // WithRasterized renders into a bounded leased image for the synchronous consumer.
 func WithRasterized(tape *gfx.Tape, width, height int, ratio float64, fonts *FontEngine, consume func(*image.RGBA) error) error {
 	pw, ph, ratio := physicalSize(width, height, ratio)
 	var dst *image.RGBA
+	leased := false
 	if pw*ph <= 4_000_000 {
 		select {
-		case dst = <-imagePool:
+		case imageLeaseSlots <- struct{}{}:
+			leased = true
+			if v := imagePool.Get(); v != nil {
+				dst = v.(*image.RGBA)
+			}
 		default:
 		}
 	}
@@ -138,11 +145,11 @@ func WithRasterized(tape *gfx.Tape, width, height int, ratio float64, fonts *Fon
 		clear(dst.Pix)
 	}
 	defer func() {
-		if cap(dst.Pix) <= 4_000_000*4 {
-			select {
-			case imagePool <- dst:
-			default:
+		if leased {
+			if cap(dst.Pix) <= 4_000_000*4 {
+				imagePool.Put(dst)
 			}
+			<-imageLeaseSlots
 		}
 	}()
 	replayFrame(dst, tape, width, height, ratio, fonts)

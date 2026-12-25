@@ -486,3 +486,30 @@ func TestPreparedYAndScaleScratchOwnership(t *testing.T) {
 		t.Fatal("scratch overwrote published scale or failed to widen")
 	}
 }
+
+func TestRemovedComparisonDoesNotRetainStore(t *testing.T) {
+	m := DefaultStockPreset(2)
+	var sec data.Store
+	if err := m.AddSeries(SeriesSpec{ID: "old", Pane: PricePane, Axis: DefaultAxis, Kind: SeriesLine, Source: SeriesSource{Kind: SourceCompareStore, Store: &sec}, Align: AlignExact}); err != nil {
+		t.Fatal(err)
+	}
+	m.cmpCaches = map[SeriesID]*AlignedLODCache{"old": {secondary: &sec}}
+	buf := m.SeriesInto(nil)
+	if !m.RemoveSeries("old") {
+		t.Fatal("remove failed")
+	}
+	if len(m.cmpCaches) != 0 {
+		t.Fatal("model cache retains removed comparison")
+	}
+	for _, spec := range m.series[:cap(m.series)] {
+		if spec.Source.Store == &sec {
+			t.Fatal("model backing slice retains removed comparison")
+		}
+	}
+	short := m.SeriesInto(buf)
+	for _, spec := range short[:cap(short)] {
+		if spec.Source.Store == &sec {
+			t.Fatal("caller scratch retains removed comparison")
+		}
+	}
+}

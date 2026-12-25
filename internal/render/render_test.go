@@ -442,3 +442,14 @@ func BenchmarkFitAll100KDualAxis(b *testing.B) {
 		pl.Execute(np, ScopeBasePlot|ScopeMarkers|ScopeLastPrice|ScopeLegends, &req)
 	}
 }
+
+func TestPipelineForgetComparisonReleasesCache(t *testing.T) {
+	var pl Pipeline
+	var st data.Store
+	pl.cmpCaches = map[scene.SeriesID]*scene.AlignedLODCache{"removed": {}}
+	pl.seriesBuf = []scene.SeriesSpec{{ID: "removed", Source: scene.SeriesSource{Kind: scene.SourceCompareStore, Store: &st}}}
+	pl.ForgetComparison("removed")
+	if len(pl.cmpCaches) != 0 || len(pl.seriesBuf) != 0 || pl.seriesBuf[:cap(pl.seriesBuf)][0].Source.Store != nil {
+		t.Fatal("pipeline retains detached comparison")
+	}
+}

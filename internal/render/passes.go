@@ -152,6 +152,14 @@ type Pipeline struct {
 	markerIndices []int
 }
 
+// ForgetComparison drops any cached references to an explicitly detached
+// comparison store immediately, including an unmounted chart.
+func (pl *Pipeline) ForgetComparison(id scene.SeriesID) {
+	delete(pl.cmpCaches, id)
+	clear(pl.seriesBuf)
+	pl.seriesBuf = pl.seriesBuf[:0]
+}
+
 // Execute runs all passes selected by scope in canonical Z-order.
 func (pl *Pipeline) Execute(p gfx.Painter, scope Scope, req *FrameRequest) {
 	if p == nil || req == nil {

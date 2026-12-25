@@ -3,6 +3,7 @@ package scene
 import (
 	"errors"
 	"math"
+	"slices"
 
 	"github.com/shenjing023/KLineChart-nsgo/internal/compute"
 	"github.com/shenjing023/KLineChart-nsgo/internal/data"
@@ -588,7 +589,7 @@ func (m *Model) RemoveSeries(id SeriesID) bool {
 	delete(m.cmpCaches, id)
 	for i := range m.series {
 		if m.series[i].ID == id {
-			m.series = append(m.series[:i], m.series[i+1:]...)
+			m.series = slices.Delete(m.series, i, i+1)
 			return true
 		}
 	}
@@ -634,6 +635,9 @@ func (m *Model) Series() []SeriesSpec {
 
 // SeriesInto returns a defensive copy while reusing caller-owned storage.
 func (m *Model) SeriesInto(dst []SeriesSpec) []SeriesSpec {
+	if len(dst) > len(m.series) {
+		clear(dst[len(m.series):])
+	}
 	return append(dst[:0], m.series...)
 }
 
