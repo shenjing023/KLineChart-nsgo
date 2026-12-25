@@ -708,7 +708,8 @@ func (c *Controller) OnMouseMove(ctx FrameContext, pt gfx.Point, buttonDown bool
 
 	// Start viewport pan once pointer moves >= panActivationPt while button is down
 	// (allowed even mid-draft during ToolDrawing or ToolMeasure so user can scroll to find point 2).
-	if c.pointerDown && buttonDown && c.gesture == GestureNone && c.pressHit.Kind == HitPlotArea {
+	draftPan := (c.tool == ToolDrawing || c.tool == ToolMeasure) && (c.pressHit.Kind == HitOverlayBody || c.pressHit.Kind == HitOverlayHandle)
+	if c.pointerDown && buttonDown && c.gesture == GestureNone && (c.pressHit.Kind == HitPlotArea || draftPan) {
 		if math.Hypot(pt.X-c.pressPt.X, pt.Y-c.pressPt.Y) >= panActivationPt {
 			c.gesture = GestureViewportPan
 			c.suppressClick = true

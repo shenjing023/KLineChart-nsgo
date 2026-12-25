@@ -1003,3 +1003,70 @@ func TestOverlayPluginHoverCallbacks(t *testing.T) {
 		t.Fatalf("plugin paint flags=%v want %v", spec.flags, want)
 	}
 }
+
+func TestDraftDragOverOverlay(t *testing.T) {
+	for _, tool := range []ToolMode{ToolDrawing, ToolMeasure} {
+		for _, distance := range []float64{5, 6, 45} {
+			for _, handle := range []bool{true, false} {
+				t.Run(fmt.Sprintf("%v/%v/handle=%v", tool, distance, handle), func(t *testing.T) {
+					store, _, _, ctx := makeInteractFixture(t, 200)
+					ctrl := NewController(nil, nil)
+					ov := Overlay{ID: "existing", Kind: KindRectangle, Pane: scene.PricePane, Axis: scene.DefaultAxis, Points: []scene.Anchor{{Timestamp: store.Timestamp(145), Value: 98}, {Timestamp: store.Timestamp(155), Value: 102}}}
+					if err := ctrl.Store().Add(ov, ctrl.Registry(), ctx.HasPaneAxis); err != nil {
+						t.Fatal(err)
+					}
+					frame, _ := ctrl.frameFor(ctx, ov.Pane, ov.Axis)
+					a, _ := frame.AnchorToScreen(ov.Points[0])
+					b, _ := frame.AnchorToScreen(ov.Points[1])
+					p := a
+					want := HitOverlayHandle
+					if !handle {
+						p = gfx.Point{X: (a.X + b.X) / 2, Y: a.Y}
+						want = HitOverlayBody
+					}
+					if hit := ctrl.HitTest(ctx, p); hit.Kind != want {
+						t.Fatalf("fixture hit %+v want %v", hit, want)
+					}
+					ctrl.SetTool(tool, KindTrendLine)
+					click := func(p gfx.Point) { ctrl.OnMouseDown(ctx, p, Modifiers{}); ctrl.OnMouseUp(ctx, p, Modifiers{}) }
+					click(gfx.Point{X: 350, Y: 200})
+					anchor := func() scene.Anchor {
+						if tool == ToolMeasure {
+							return ctrl.Measure().Start
+						}
+						d, ok := ctrl.Draft()
+						if !ok {
+							t.Fatal("no draft")
+						}
+						return d.Points[0]
+					}
+					start := anchor()
+					depth := len(ctrl.Store().undoStack)
+					ctrl.OnMouseDown(ctx, p, Modifiers{})
+					end := gfx.Point{X: p.X + distance, Y: p.Y}
+					move := ctrl.OnMouseMove(ctx, end, true, Modifiers{})
+					up := ctrl.OnMouseUp(ctx, end, Modifiers{})
+					if distance >= 6 {
+						if move.PanDeltaBars == 0 || !up.PanFinished || ctrl.Store().Len() != 1 || len(ctrl.Store().undoStack) != depth || ctrl.ToolMode() != tool || anchor() != start {
+							t.Fatalf("drag lost draft or placed anchor: move=%+v up=%+v", move, up)
+						}
+						click(gfx.Point{X: 650, Y: 180})
+					} else if move.PanDeltaBars != 0 || up.PanFinished {
+						t.Fatal("subthreshold drag panned")
+					}
+					if tool == ToolDrawing {
+						if ctrl.Store().Len() != 2 || ctrl.ToolMode() != ToolIdle || len(ctrl.Store().undoStack) != depth+1 {
+							t.Fatal("drawing did not complete exactly once")
+						}
+						d, _ := ctrl.Store().Get(ctrl.SelectedID())
+						if d.Points[0] != start {
+							t.Fatal("initial drawing anchor moved")
+						}
+					} else if !ctrl.Measure().Settled || ctrl.Measure().Start != start || ctrl.Store().Len() != 1 || len(ctrl.Store().undoStack) != depth {
+						t.Fatal("measurement not settled correctly")
+					}
+				})
+			}
+		}
+	}
+}

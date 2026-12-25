@@ -169,3 +169,62 @@ func TestChartPairedPointerAndBlurScaleRollback(t *testing.T) {
 		t.Fatal("next normal paired drag was dropped")
 	}
 }
+
+func TestDraftPanOverExistingRectangle(t *testing.T) {
+	bars := makeTestBars(300)
+	var c *Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = New(cx, Options{Height: 400, TestID: "draft-pan"})
+		if err := c.SetData(bars); err != nil {
+			t.Fatal(err)
+		}
+		return c.View()
+	}, nsgotest.Size(900, 400))
+	app.Settle()
+	app.Post(func() {
+		c.PanBars(-30)
+		idx := c.VisibleRange().From + 20
+		ov := Overlay{ID: "rectangle", Kind: OverlayRectangle, Pane: PricePane, Points: []Anchor{{Timestamp: bars[idx].Timestamp, Value: bars[idx].Close}, {Timestamp: bars[idx+10].Timestamp, Value: bars[idx+10].Close + 1}}}
+		if err := c.AddOverlay(ov); err != nil {
+			t.Fatal(err)
+		}
+		c.SetTool(ToolDrawing, OverlayTrendLine)
+		ctx := c.interactContext(true)
+		p := gfx.Point{X: ctx.Layout.PlotLeft + 100, Y: 180}
+		c.applyInteractResult(c.interact.OnMouseDown(ctx, p, interact.Modifiers{}))
+		c.applyInteractResult(c.interact.OnMouseUp(ctx, p, interact.Modifiers{}))
+		draft, ok := c.interact.Draft()
+		if !ok {
+			t.Fatal("no draft")
+		}
+		p2, ok := c.DataToScreen(DataPoint{Pane: PricePane, Timestamp: ov.Points[0].Timestamp, Value: ov.Points[0].Value})
+		if !ok {
+			t.Fatal("no rectangle projection")
+		}
+		hit := gfx.Point{X: p2.X, Y: p2.Y}
+		ctx = c.interactContext(true)
+		if c.interact.HitTest(ctx, hit).Kind != interact.HitOverlayHandle {
+			t.Fatal("fixture missed handle")
+		}
+		vr := c.VisibleRange()
+		c.applyInteractResult(c.interact.OnMouseDown(ctx, hit, interact.Modifiers{}))
+		end := gfx.Point{X: hit.X + 45, Y: hit.Y}
+		c.applyInteractResult(c.interact.OnMouseMove(ctx, end, true, interact.Modifiers{}))
+		if c.panSlab == nil || c.VisibleRange() == vr {
+			t.Fatal("draft drag did not start retained viewport pan")
+		}
+		c.applyInteractResult(c.interact.OnMouseUp(c.interactContext(true), end, interact.Modifiers{}))
+		got, ok := c.interact.Draft()
+		if !ok || got.Points[0] != draft.Points[0] || len(c.SnapshotOverlays().Overlays) != 1 {
+			t.Fatal("draft anchor changed or committed")
+		}
+		ctx = c.interactContext(true)
+		p = gfx.Point{X: ctx.Layout.PlotLeft + 500, Y: 180}
+		c.applyInteractResult(c.interact.OnMouseDown(ctx, p, interact.Modifiers{}))
+		c.applyInteractResult(c.interact.OnMouseUp(ctx, p, interact.Modifiers{}))
+		if len(c.SnapshotOverlays().Overlays) != 2 {
+			t.Fatal("next click did not complete draft")
+		}
+	})
+	app.Settle()
+}
