@@ -166,6 +166,17 @@ func ComputeMeasureStats(store *data.Store, m MeasureState) (MeasureStats, bool)
 	}, true
 }
 
+// ClearHover invalidates the last idle pointer target without re-running hit
+// testing. Geometry changes and presses may invalidate the target even if the
+// overlay collection is unchanged. The next idle move establishes a new hit.
+func (c *Controller) ClearHover() gfx.DirtyMask {
+	if c.hover.Kind == HitNone {
+		return 0
+	}
+	c.hover = HitResult{}
+	return gfx.DirtyHover
+}
+
 // NeedsHoverRefresh is checked only when the overlay collection changed;
 // ordinary cursor motion and marker updates do not traverse the store again.
 func (c *Controller) NeedsHoverRefresh() bool {
@@ -180,7 +191,7 @@ func (c *Controller) RefreshHover(ctx FrameContext) gfx.DirtyMask {
 		return 0
 	}
 	c.hover = HitResult{}
-	if c.tool == ToolIdle && c.gesture == GestureNone {
+	if c.tool == ToolIdle && c.gesture == GestureNone && !c.pointerDown {
 		next := c.HitTest(ctx, c.lastPt)
 		if next.Kind != HitPlotArea {
 			c.hover = next

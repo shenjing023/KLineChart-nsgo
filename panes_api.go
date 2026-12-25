@@ -54,15 +54,7 @@ func (c *Chart) RemovePane(id PaneID) error {
 	if c.interact.Store().PrunePane(id) {
 		flags |= reconcileSelection | reconcileOverlayMeta
 	}
-	if len(c.markers) > 0 {
-		kept := c.markers[:0]
-		for _, m := range c.markers {
-			if m.Pane != id {
-				kept = append(kept, m)
-			}
-		}
-		c.markers = kept
-	}
+	c.pruneMarkers(id, "")
 	c.reconcile(gfx.DirtyLayout|gfx.DirtyScale|gfx.DirtyDrawings|gfx.DirtyMarkers, flags)
 	return nil
 }
@@ -117,8 +109,21 @@ func (c *Chart) AddAxis(pane PaneID, opts AxisOptions) error {
 	return nil
 }
 
+// pruneMarkers removes markers for the given pane and, when nonempty, axis.
+// Release any stale label references in the discarded tail of the reused slice.
+func (c *Chart) pruneMarkers(pane PaneID, axis AxisID) {
+	kept := c.markers[:0]
+	for _, m := range c.markers {
+		if m.Pane != pane || (axis != "" && m.Axis != axis) {
+			kept = append(kept, m)
+		}
+	}
+	clear(c.markers[len(kept):])
+	c.markers = kept
+}
+
 // RemoveAxis removes an unused non-default axis (rejecting axes still holding active data series)
-// and cascade-prunes overlays, undo entries, and selection referencing it.
+// and cascade-prunes overlays, undo entries, selection, and markers referencing it.
 func (c *Chart) RemoveAxis(pane PaneID, axis AxisID) error {
 	if err := c.scene.RemoveAxis(pane, axis); err != nil {
 		return err
@@ -127,7 +132,8 @@ func (c *Chart) RemoveAxis(pane PaneID, axis AxisID) error {
 	if c.interact.Store().PruneAxis(pane, axis) {
 		flags |= reconcileSelection | reconcileOverlayMeta
 	}
-	c.reconcile(gfx.DirtyLayout|gfx.DirtyViewport|gfx.DirtyScale|gfx.DirtyDrawings, flags)
+	c.pruneMarkers(pane, axis)
+	c.reconcile(gfx.DirtyLayout|gfx.DirtyViewport|gfx.DirtyScale|gfx.DirtyDrawings|gfx.DirtyMarkers, flags)
 	return nil
 }
 

@@ -280,3 +280,157 @@ func TestChartBoxZoomAcrossRightWhitespace(t *testing.T) {
 		t.Fatalf("reverse range %v differs from forward %v", b, a)
 	}
 }
+
+func TestHoverInvalidatedByToolAndProjectionChanges(t *testing.T) {
+	tests := []struct {
+		name   string
+		pane   PaneID
+		action func(*Chart)
+	}{
+		{"N2-drawing", PricePane, func(c *Chart) { c.SetTool(ToolDrawing, OverlayTrendLine) }},
+		{"N2-measure", PricePane, func(c *Chart) { c.SetTool(ToolMeasure, "") }},
+		{"N2-box", PricePane, func(c *Chart) { c.SetTool(ToolBoxZoom, "") }},
+		{"B2-viewport-pan", PricePane, func(c *Chart) { c.PanBars(-160) }},
+		{"B2-scale", PricePane, func(c *Chart) {
+			if e := c.SetAxisManualScale(PricePane, DefaultAxis, &Bounds{Low: 50, High: 80}); e != nil {
+				t.Fatal(e)
+			}
+		}},
+		{"B2-collapse", VolumePane, func(c *Chart) {
+			if e := c.SetPaneCollapsed(VolumePane, true); e != nil {
+				t.Fatal(e)
+			}
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			bars := makeTestBars(500)
+			var c *Chart
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				c = New(cx, Options{Height: 600, TestID: "closure"})
+				if err := c.SetData(bars); err != nil {
+					t.Fatal(err)
+				}
+				return c.View()
+			}, nsgotest.Size(1280, 600), nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}))
+			app.Settle()
+			var pt core.Point
+			app.Post(func() {
+				v0, v1 := 98., 104.
+				if tc.pane == VolumePane {
+					v0, v1 = 20000, 42000
+				}
+				ov := Overlay{ID: "review-rect", Kind: OverlayRectangle, Pane: tc.pane, Points: []Anchor{{Timestamp: bars[465].Timestamp, Value: v0}, {Timestamp: bars[480].Timestamp, Value: v1}}}
+				if err := c.AddOverlay(ov); err != nil {
+					t.Fatal(err)
+				}
+				p0, ok0 := c.DataToScreen(DataPoint{Pane: tc.pane, Timestamp: ov.Points[0].Timestamp, Value: v0})
+				p1, ok1 := c.DataToScreen(DataPoint{Pane: tc.pane, Timestamp: ov.Points[1].Timestamp, Value: v1})
+				if !ok0 || !ok1 {
+					t.Fatal("fixture coordinates")
+				}
+				pt = core.Point{X: core.Points((p0.X + p1.X) / 2), Y: core.Points((p0.Y + p1.Y) / 2)}
+			})
+			app.Settle()
+			app.HoverAt("id:closure", pt)
+			app.Settle()
+			app.Post(func() {
+				if h := c.interact.Hover(); h.OverlayID != "review-rect" {
+					t.Fatalf("fixture hover: %+v", h)
+				}
+			})
+			app.Settle()
+			if app.Query("id:closure-interact") == nil {
+				t.Fatal("no hover mount")
+			}
+			baseBefore := app.Find("id:closure-plot").Drawing
+			app.Post(func() { c.commit(gfx.DirtyTail | gfx.DirtyCursor) })
+			app.Settle()
+			if app.Query("id:closure-interact") == nil || app.Find("id:closure-plot").Drawing != baseBefore {
+				t.Fatal("steady tail/cursor invalidated hover or base")
+			}
+			drawsBefore := app.Find("id:closure-drawings").Drawing
+			app.Post(func() { tc.action(c) })
+			app.Settle()
+			var h, actual interact.HitResult
+			app.Post(func() {
+				h = c.interact.Hover()
+				actual = c.interact.HitTest(c.interactContext(true), gfx.Point{X: float64(pt.X), Y: float64(pt.Y)})
+			})
+			app.Settle()
+			mounted := app.Query("id:closure-interact") != nil
+			t.Logf("hover=%+v actual=%+v transientMounted=%v baseSame=%v drawingSame=%v", h, actual, mounted, app.Find("id:closure-plot").Drawing == baseBefore, app.Find("id:closure-drawings").Drawing == drawsBefore)
+			if h.Kind != interact.HitNone || mounted {
+				t.Errorf("stale hover or transient layer")
+			}
+			if tc.name[:2] == "N2" {
+				if app.Find("id:closure-plot").Drawing != baseBefore || app.Find("id:closure-drawings").Drawing != drawsBefore {
+					t.Fatal("tool activation re-recorded persistent canvases")
+				}
+				app.HoverAt("id:closure", core.Point{X: 30, Y: 30})
+				app.Settle()
+				app.Post(func() {
+					if c.interact.Hover().Kind != interact.HitNone {
+						t.Fatal("hover reappeared in non-idle tool")
+					}
+				})
+				app.Settle()
+			}
+		})
+	}
+}
+
+func TestToolHoverDoesNotFreezeDuringRetainedPan(t *testing.T) {
+	bars := makeTestBars(500)
+	var c *Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = New(cx, Options{Height: 600, TestID: "pan-review"})
+		if e := c.SetData(bars); e != nil {
+			t.Fatal(e)
+		}
+		return c.View()
+	}, nsgotest.Size(1280, 600))
+	app.Settle()
+	var pt core.Point
+	app.Post(func() {
+		c.PanBars(-20)
+		ov := Overlay{ID: "review-rect", Kind: OverlayRectangle, Pane: PricePane, Points: []Anchor{{Timestamp: bars[435].Timestamp, Value: 98}, {Timestamp: bars[450].Timestamp, Value: 104}}}
+		if e := c.AddOverlay(ov); e != nil {
+			t.Fatal(e)
+		}
+		p0, ok0 := c.DataToScreen(DataPoint{Timestamp: ov.Points[0].Timestamp, Value: ov.Points[0].Value})
+		p1, ok1 := c.DataToScreen(DataPoint{Timestamp: ov.Points[1].Timestamp, Value: ov.Points[1].Value})
+		if !ok0 || !ok1 {
+			t.Fatal("fixture coordinate")
+		}
+		pt = core.Point{X: core.Points((p0.X + p1.X) / 2), Y: core.Points((p0.Y + p1.Y) / 2)}
+	})
+	app.Settle()
+	app.HoverAt("id:pan-review", pt)
+	app.Settle()
+	if app.Query("id:pan-review-interact") == nil {
+		t.Fatal("missing fixture hover")
+	}
+	var panActive bool
+	var state interact.HitResult
+	app.Post(func() {
+		c.SetTool(ToolDrawing, OverlayTrendLine)
+		ctx := c.interactContext(true)
+		p := gfx.Point{X: float64(pt.X), Y: float64(pt.Y)}
+		c.applyInteractResult(c.interact.OnMouseDown(ctx, p, interact.Modifiers{}))
+		q := gfx.Point{X: p.X + 45, Y: p.Y}
+		c.applyInteractResult(c.interact.OnMouseMove(ctx, q, true, interact.Modifiers{}))
+		panActive = c.panSlab != nil
+		state = c.interact.Hover()
+	})
+	app.Settle()
+	if !panActive {
+		t.Fatal("fixture pan not retained")
+	}
+	after := app.Query("id:pan-review-interact")
+	same := len(after) > 0
+	t.Logf("PanSlab active=%v hover=%+v transient mounted=%v", panActive, state, same)
+	if same || state.Kind != interact.HitNone {
+		t.Error("retained pan left idle hover mounted")
+	}
+}

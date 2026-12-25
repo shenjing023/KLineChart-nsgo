@@ -187,13 +187,37 @@ func (a *workstationApp) switchTimeframe(tf string) {
 	})
 }
 
+// preserveDrawingSpace is conservative when the public drawing history can
+// reference a coordinate space no longer present in the live document.
+// A display toggle must never prune user history or interrupt a draft by
+// implicitly deleting its pane/axis. No extra public API is needed.
+func (a *workstationApp) preserveDrawingSpace(pane chart.PaneID, axis chart.AxisID) bool {
+	if a.c.CanUndo() || a.c.CanRedo() || a.c.ActiveTool() != chart.ToolIdle {
+		return true
+	}
+	references := func(doc chart.OverlayDocument) bool {
+		for _, ov := range doc.Overlays {
+			ovAxis := ov.Axis
+			if ovAxis == "" {
+				ovAxis = chart.DefaultAxis
+			}
+			if ov.Pane == pane && (axis == "" || ovAxis == axis) {
+				return true
+			}
+		}
+		return false
+	}
+	return references(a.c.SnapshotOverlays()) || (a.savedOK && references(a.saved))
+}
+
 func (a *workstationApp) setExtraIndicator(next string) {
 	cur := a.extraInd.Get()
 	if cur == next {
 		return
 	}
-	if cur != "" {
-		a.c.RemoveIndicator("extra")
+	if cur != "" && !a.c.RemoveIndicator("extra") {
+		a.notify("", fmt.Errorf("无法关闭附图指标: %w", chart.ErrIndicator))
+		return
 	}
 	if next != "" {
 		present := false
@@ -212,8 +236,23 @@ func (a *workstationApp) setExtraIndicator(next string) {
 			a.notify("", e)
 			return
 		}
+		// Reopening a previously disabled indicator restores its retained pane.
+		if cur == "" && a.c.PaneCollapsed("extra") {
+			_ = a.c.SetPaneCollapsed("extra", false)
+		}
 	} else {
-		_ = a.c.RemovePane("extra")
+		if a.preserveDrawingSpace("extra", "") {
+			// Hiding the indicator is not an explicit RemovePane: retain all
+			// overlays and history and restore this space on the next enable.
+			if a.c.MaximizedPane() == "extra" {
+				_ = a.c.SetMaximizedPane("")
+				a.maximizedSig.Set("")
+			}
+			_ = a.c.SetPaneCollapsed("extra", true)
+		} else {
+			_ = a.c.RemovePane("extra")
+			a.maximizedSig.Set(a.c.MaximizedPane())
+		}
 	}
 	a.extraInd.Set(next)
 	if next == "" {
@@ -278,18 +317,22 @@ func (a *workstationApp) toggleFitAll() {
 	}
 }
 
+func comparisonAxisOptions() chart.AxisOptions {
+	return chart.AxisOptions{ID: "left", Side: chart.AxisLeft, Mode: chart.ScaleLinear, Precision: 0}
+}
+
 func (a *workstationApp) refreshCompareSeries() {
 	a.c.RemoveCompareSeries("ws-hs300")
 	if !a.compareOn.Get() {
-		_ = a.c.RemoveAxis(chart.PricePane, "left")
+		// Axis deletion deliberately prunes drawings and undo/redo. Disabling
+		// the comparison only removes its series; preserve a referenced axis
+		// and its scale settings rather than silently discarding user data.
+		if !a.preserveDrawingSpace(chart.PricePane, "left") {
+			_ = a.c.RemoveAxis(chart.PricePane, "left")
+		}
 		return
 	}
-	_ = a.c.AddAxis(chart.PricePane, chart.AxisOptions{
-		ID:        "left",
-		Side:      chart.AxisLeft,
-		Mode:      chart.ScaleLinear,
-		Precision: 0,
-	})
+	_ = a.c.AddAxis(chart.PricePane, comparisonAxisOptions())
 	col := lookupSkin(a.skinSig.Get()).accent
 	if len(a.compareBars) != len(a.curBars) {
 		a.compareBars = buildCompareBars(a.curBars)
@@ -374,7 +417,9 @@ func (a *workstationApp) toggleMaximizePrice() {
 func (a *workstationApp) resetYScales() {
 	for _, p := range a.c.Panes() {
 		_ = a.c.SetAxisManualScale(p.ID, chart.DefaultAxis, nil)
-		if p.ID == chart.PricePane && a.compareOn.Get() {
+		if p.ID == chart.PricePane {
+			// A comparison axis can remain as an independent drawing space
+			// even if its comparison series is currently disabled.
 			_ = a.c.SetAxisManualScale(p.ID, "left", nil)
 		}
 	}

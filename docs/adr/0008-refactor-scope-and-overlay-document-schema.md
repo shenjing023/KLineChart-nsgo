@@ -5,7 +5,7 @@
 
 ## 背景
 
-在 `v1.0.1` 完成基础交互、指标与性能修复后，项目启动面向统一多轴场景、同步计算 DAG、全景 LOD 与可扩展覆盖层插件的内核重构（规划见 [architecture-refactor-m0-m4.md](../architecture-refactor-m0-m4.md)）。实施前需先消除三项与既有文档的契约冲突：
+在 `v1.0.1` 完成基础交互、指标与性能修复后，项目启动面向统一多轴场景、同步计算 DAG、全景 LOD 与可扩展覆盖层插件的内核重构（规划见 [architecture-refactor-m0-m4.md](../archive/architecture-refactor-m0-m4.md)）。实施前需先消除三项与既有文档的契约冲突：
 
 1. 仓库已有 `v0.1.0`、`v1.0.0`、`v1.0.1` 标签，按 Go Modules 语义导入版本（SIV）规则，保留无 `/v2` 后缀的模块路径时不能发布 `v2.0.0` 标签。
 2. [ADR-0005](0005-zero-cgo-offscreen-export-and-v1-json.md) 承诺 `DrawingDocument` JSON `v1` 向后兼容，而新内核引入多轴与未来留白区混合锚点，不再维护旧版 JSON 导入器。
@@ -25,6 +25,6 @@
 
 ## 代码落点
 
-- `docs/architecture-refactor-m0-m4.md`（M0–M4 总体蓝图）
+- `docs/archive/architecture-refactor-m0-m4.md`（M0–M4 总体蓝图）
 - `boundary_test.go`（9 包 AST 依赖矩阵门禁）
 - `go.mod`、`examples/external-host/go.mod`

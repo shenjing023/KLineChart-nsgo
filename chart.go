@@ -216,7 +216,12 @@ func (c *Chart) commit(mask gfx.DirtyMask) {
 	}
 	prevCursor := c.frame.Snapshot().Cursor
 	c.frame.Commit(mask, c.commitInput())
-	if mask.Has(gfx.DirtyDrawings) && c.interact.NeedsHoverRefresh() {
+	// A new projection can invalidate a stationary pointer even when the
+	// overlay store revision is unchanged. Clear once, rather than hit-testing
+	// every frame or trying to infer a local pointer from a remote cursor.
+	if mask.Has(gfx.DirtyData | gfx.DirtyViewport | gfx.DirtyScale | gfx.DirtyLayout | gfx.DirtyTheme) {
+		mask |= c.interact.ClearHover()
+	} else if mask.Has(gfx.DirtyDrawings) && c.interact.NeedsHoverRefresh() {
 		mask |= c.interact.RefreshHover(c.interactContext(true))
 	}
 	c.scope.Batch(func() {

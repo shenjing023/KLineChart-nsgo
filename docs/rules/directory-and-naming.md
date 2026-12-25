@@ -23,6 +23,8 @@
 | `docs/rules/` | — | 当前生效的按需加载工程规范模块（短小、单责） | 堆砌历史开发日志 |
 | `docs/adr/` | — | 架构决策记录（`NNNN-kebab-case.md` + `README.md`） | 用 ADR 替代日常 API 手册 |
 | `docs/`（顶层） | — | 仅保留 4 份长期有效基线：`API-STABILITY.md`、`COMPATIBILITY.md`、`INTEGRATION.md`、`PERFORMANCE.md` | 在顶层平铺新的过程性实施日志、旧路线图或零散规范 |
+| `docs/plans/` | — | 当前可执行的实施与验收方案 | 将已经结束的过程报告冒充当前规则 |
+| `docs/archive/` | — | 保留历史实施计划、原始和独立复核报告及验证记录 | 将历史候选结论冒充当前正式验收 |
 | `docs/screenshots/` | — | README 引用的四皮肤 × 100%/125%/150% 实机截图与 `metadata.json` 采集索引 | 存放非截图运行产物或手工修改截图 |
 
 ## 2. 源码文件命名契约
@@ -49,10 +51,10 @@
 | 符号类别 | 规范 | 现有正例 |
 | --- | --- | --- |
 | 配置读写 | Getter 不带 `Get` 前缀，Setter 用 `Set<Name>` | `RightOffsetBars()` / `SetRightOffsetBars(float64)`、`TooltipMode()` / `SetTooltipMode(TooltipMode) error` |
-| 布尔开关 | `<Feature>Visible()` / `Set<Feature>Visible(bool)` 或 `<Feature>Active()` | `LastPriceLineVisible()`、`BoxZoomActive()`、`MeasureActive()` |
+| 布尔开关 | `<Feature>Visible()` / `Set<Feature>Visible(bool)` 或 `<Feature>Active()` | `LastPriceLineVisible()`、`PaneLegendsVisible()`、`CursorAxisBadgesVisible()` |
 | 交互工具模式 | 统一 `SetTool(mode, kind)` 与只读低频查询 | `SetTool(ToolDrawing, OverlayTrendLine)` / `SetTool(ToolIdle, "")`、`ActiveTool`、`ActiveDrawingKind`、`CancelMeasure` |
 | 枚举类型与常量 | `type <Domain> string` + 统一前缀常量 + `Valid() bool` | `PriceCandles`/`PriceArea`、`ScaleLinear`/`ScaleLog`、`TooltipFloating`/`TooltipFixed`/`TooltipNone` |
-| 参数化工厂 | `New<Indicator>(params...) (IndicatorDefinition, error)` | `NewMA`、`NewMACD`、`NewRSIWilder`、`NewBOLL` |
+| 参数化工厂 | `New<Indicator>(params...) (ComputeNodeSpec, error)` | `NewMA`、`NewMACD`、`NewRSIWilder`、`NewBOLL` |
 | 错误 Sentinel | `var Err<Domain> = errors.New(...)`，外部统一用 `errors.Is` 判断 | `ErrInvalidBar`、`ErrSeries`、`ErrPane`、`ErrSync`、`ErrExport` |
 | Canvas TestID | `<chartID>-<layer>`，使用小写短横线 | `klinechart-plot`、`klinechart-tail`、`klinechart-pan`、`klinechart-drawings`、`klinechart-tooltip-fixed` |
 

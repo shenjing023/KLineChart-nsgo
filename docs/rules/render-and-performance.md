@@ -22,7 +22,7 @@
 ## 2. 失效与快路径规则
 
 1. **光标零底图重录铁律**：本地移动鼠标（`OnMouseMove`）或 `SyncGroup` 接收远程光标广播时，**只能**提交 `gfx.DirtyCursor`（触发 `cursorRev` 及跨柱时的 `chromeRev`），绝对禁止递增 `baseRev`。
-2. **悬停只读与按需挂载**：悬停目标由 `interact.Controller` 统一 `HitTest` 推导，不修改选择、撤销栈或持久化状态；仅当命中覆盖层本体/手柄或存在框选/分隔线/磁铁反馈时挂载 `-interact`，悬停坐标轴或空白区零额外画布开销。
+2. **悬停只读与按需挂载**：悬停目标由 `interact.Controller` 统一 `HitTest` 推导，不修改选择、撤销栈或持久化状态；仅当命中覆盖层本体/手柄或存在框选/分隔线/磁铁反馈时挂载 `-interact`，悬停坐标轴或空白区零额外画布开销。合法非空闲工具切换、匹配指针按下及实际数据/视窗/量程/布局/主题失效清除旧闲置 hover，下一次本地 idle move 重建命中；覆盖层同 ID 变更可在可信位置重验。保留式拖动及稳态尾根不增加逐帧全量命中。
 3. **尾区热更新与 5 项同步契约**：当 `UpdateBar` 仅替换当前可见末根且所有参与绘制窗格的纵轴量程未变化时，仅提交 `gfx.DirtyTail`（不递增 `baseRev`），并同步刷新：最新价（`lastPriceRev`）、读取末根的图例/顶栏/光标（`chromeRev`/`cursorRev`）、覆盖末根的可见测距尺（`measureRev`）、锚定末根的标记（`overlayRev`）以及 `FitAll` 末桶（`baseRev`）。
 4. **按 `Scope` 懒构造请求**：`Chart.makeFrameRequest(scope, ...)` 仅在 `scope.Has(ScopeMeasure)` 时构造 `MeasurePaint`，仅在 `scope.Has(ScopeHover)` 时构造 `HoverUIPaint`，其余画布层零无效统计分配。
 5. **保留式拖动条带（`PanSlab`）**：

@@ -562,21 +562,29 @@ func (k *bollKernel) UpdateTail(_ Context, _ *data.Store, inputs []SeriesView, o
 		return
 	}
 	start := n - k.period
-	sum := 0.0
+	m := shiftedMoments{ref: in.At(start)}
 	for i := start; i < n; i++ {
 		x := in.At(i)
 		if !data.Finite(x) {
 			return
 		}
-		sum += x
+		m.add(x, 1)
 	}
-	avg := sum / float64(k.period)
-	dev := 0.0
-	for i := start; i < n; i++ {
-		d := in.At(i) - avg
-		dev += d * d
+	avg, std, ok, meanOK := m.result(k.period)
+	if !ok {
+		var exact exactMoments
+		for i := start; i < n; i++ {
+			exact.add(in.At(i), 1)
+		}
+		avg, std = exact.result(k.period)
+	} else if !meanOK {
+		var sum windowSum
+		for i := start; i < n; i++ {
+			sum.add(in.At(i))
+		}
+		avg = sum.mean(k.period, func(i int) float64 { return in.At(start + i) })
 	}
-	band := k.mult * math.Sqrt(dev/float64(k.period))
+	band := k.mult * std
 	out.Set(n-1, 0, avg)
 	out.Set(n-1, 1, avg+band)
 	out.Set(n-1, 2, avg-band)

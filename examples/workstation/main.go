@@ -361,7 +361,7 @@ func newWorkstation(cx *core.Scope, bars []chart.Bar, meta chart.Series, drawing
 	if drawingPath != "" {
 		doc, err := readDrawings(drawingPath)
 		if err == nil {
-			if err = c.RestoreOverlays(doc); err == nil {
+			if err = a.restoreStartupDrawings(doc); err == nil {
 				a.saved, a.savedOK = doc, true
 			}
 		}
