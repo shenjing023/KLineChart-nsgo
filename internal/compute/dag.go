@@ -474,7 +474,6 @@ func (e *Engine) UpdateNode(spec NodeSpec) error {
 	e.order = order
 	e.buildWaves()
 	e.recomputeActiveRefs()
-	e.materializeWokenNodes()
 	e.recomputeSubgraph(specCopy.ID)
 	return nil
 }
@@ -648,7 +647,13 @@ func (e *Engine) materializeWokenNodes() {
 	}
 }
 
+// Recompute the replacement, its active downstream nodes, and newly woken
+// dependencies once, in the same topological pass. Replacement and dormant
+// kernels are already fresh when there is no data to materialize.
 func (e *Engine) recomputeSubgraph(root NodeID) {
+	if e.store == nil || e.store.Len() == 0 {
+		return
+	}
 	dirty := map[NodeID]bool{root: true}
 	for _, id := range e.order {
 		n := e.nodes[id]
@@ -660,14 +665,8 @@ func (e *Engine) recomputeSubgraph(root NodeID) {
 				}
 			}
 		}
-		if !dirty[id] {
-			continue
-		}
-		if n.activeRefs > 0 {
+		if n.activeRefs > 0 && (dirty[id] || !n.ready) {
 			e.computeFullNode(n)
-		} else {
-			n.out.Clear()
-			n.ready = false
 		}
 	}
 }

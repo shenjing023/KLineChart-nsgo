@@ -1417,3 +1417,114 @@ func TestSharedMAPrefixNaNGapsPartialAndExtreme(t *testing.T) {
 		}
 	}
 }
+
+// updateCountingKernel consumes real resolved input columns; reset count measures
+// computation, not construction or graph bookkeeping.
+type updateCountingKernel struct {
+	calls *int
+	bias  float64
+}
+
+func (k updateCountingKernel) ComputeRange(_ Context, _ *data.Store, in []SeriesView, out *OutputStore, from, to int, full bool) {
+	if full {
+		*k.calls++
+	}
+	for i := from; i < to; i++ {
+		v := k.bias
+		for _, input := range in {
+			v += input.At(i)
+		}
+		for j := 0; j < out.Plots(); j++ {
+			out.Set(i, j, v+float64(j))
+		}
+	}
+}
+func (k updateCountingKernel) UpdateTail(ctx Context, s *data.Store, in []SeriesView, out *OutputStore, _ bool) {
+	k.ComputeRange(ctx, s, in, out, s.Len()-1, s.Len(), false)
+}
+
+func countingNode(id NodeID, calls *int, bias float64, inputs ...InputRef) NodeSpec {
+	return NodeSpec{ID: id, Lookback: 1, Inputs: inputs, Outputs: lineOutputs("value"), IncrementalPrepend: true, Factory: func() Kernel { return updateCountingKernel{calls, bias} }}
+}
+
+func TestUpdateNodeSingleTopologicalPass(t *testing.T) {
+	var store data.Store
+	bars := testBars(1000, 12, 1000, 42)
+	if err := store.Replace(bars); err != nil {
+		t.Fatal(err)
+	}
+	parent := func(id NodeID) InputRef { return InputRef{Kind: InputNodeOutput, Node: id} }
+	var wake, a, b, c, d, other, asleep int
+	root := countingNode("a", &a, 0, InputRef{Kind: InputClose})
+	root.Outputs = lineOutputs("value", "other")
+	specs := []NodeSpec{
+		countingNode("wake", &wake, 10, InputRef{Kind: InputClose}),
+		root,
+		countingNode("b", &b, 1, parent("a")),
+		countingNode("c", &c, 2, parent("a")),
+		countingNode("d", &d, 3, parent("b"), parent("c"), InputRef{Kind: InputNodeOutput, Node: "a", Output: 1}),
+		countingNode("other", &other, 0, InputRef{Kind: InputClose}),
+		countingNode("asleep", &asleep, 0, parent("a")),
+	}
+	eng := NewEngine(time.UTC)
+	for _, spec := range specs {
+		if err := eng.AddNode(spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	eng.Reset(&store)
+	for _, id := range []NodeID{"wake", "asleep"} {
+		if err := eng.Release(id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wake, a, b, c, d, other, asleep = 0, 0, 0, 0, 0, 0, 0
+	root.Inputs = []InputRef{parent("wake")}
+	if err := eng.UpdateNode(root); err != nil {
+		t.Fatal(err)
+	}
+	if wake != 1 || a != 1 || b != 1 || c != 1 || d != 1 || other != 0 || asleep != 0 {
+		t.Errorf("full callbacks wake=%d a=%d b=%d c=%d d=%d other=%d asleep=%d", wake, a, b, c, d, other, asleep)
+	}
+	fresh := NewEngine(time.UTC)
+	specs[1] = root
+	for _, spec := range specs {
+		if err := fresh.AddNode(spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fresh.Reset(&store)
+	for _, id := range []NodeID{"wake", "a", "b", "c", "d", "other"} {
+		for i := range bars {
+			if got, want := eng.Output(id).Value(i, 0), fresh.Output(id).Value(i, 0); got != want {
+				t.Fatalf("%s[%d]=%v want %v", id, i, got, want)
+			}
+		}
+	}
+	if eng.nodes["asleep"].ready || eng.Output("asleep") != nil {
+		t.Fatal("dormant dependent materialized")
+	}
+	wake, a, b, c, d, other, asleep = 0, 0, 0, 0, 0, 0, 0
+	saved := eng.Output("d").Value(11, 0)
+	reduced := root
+	reduced.Outputs = lineOutputs("value")
+	if err := eng.UpdateNode(reduced); !errors.Is(err, ErrNodeInUse) {
+		t.Fatalf("reduced outputs: %v", err)
+	}
+	cyclic := root
+	cyclic.Inputs = []InputRef{parent("d")}
+	if err := eng.UpdateNode(cyclic); !errors.Is(err, ErrCycle) {
+		t.Fatalf("cycle: %v", err)
+	}
+	if a+b+c+d+wake+other+asleep != 0 || eng.Output("d").Value(11, 0) != saved {
+		t.Fatal("invalid replacement changed old outputs")
+	}
+	eng.Reset(nil)
+	wake, a, b, c, d, other, asleep = 0, 0, 0, 0, 0, 0, 0
+	if err := eng.UpdateNode(root); err != nil {
+		t.Fatal(err)
+	}
+	if a+b+c+d+wake+other+asleep != 0 || eng.nodes["a"].ready || eng.Output("a").Len() != 0 {
+		t.Fatal("empty graph computed output")
+	}
+}

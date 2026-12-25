@@ -225,3 +225,57 @@ func TestChartComputeNodeReservedIDs(t *testing.T) {
 		t.Fatalf("independent output=(%v,%v)", v, ok)
 	}
 }
+
+type countCopyKernel struct{ calls *int }
+
+func (k countCopyKernel) ComputeRange(_ *time.Location, _ klinechart.ComputeBarView, in []klinechart.ComputeSeriesView, out klinechart.ComputeOutputWriter, from, to int, full bool) {
+	if full {
+		*k.calls++
+	}
+	for i := from; i < to; i++ {
+		out.Set(i, 0, in[0].At(i))
+	}
+}
+func (k countCopyKernel) UpdateTail(loc *time.Location, src klinechart.ComputeBarView, in []klinechart.ComputeSeriesView, out klinechart.ComputeOutputWriter, _ bool) {
+	k.ComputeRange(loc, src, in, out, in[0].Len()-1, in[0].Len(), false)
+}
+
+func TestExternalHostUpdateNodeOnce(t *testing.T) {
+	eng := klinechart.NewComputeEngine(time.UTC)
+	ma, _ := klinechart.NewMA(1)
+	ma = ma.WithID("input")
+	var a, b int
+	root := klinechart.ComputeNodeSpec{ID: "root", Lookback: 1, Inputs: []klinechart.ComputeInput{ma.Output(0)}, Outputs: []klinechart.ComputePlotSpec{{Name: "copy"}}, Factory: func() klinechart.ComputeKernel { return countCopyKernel{&a} }}
+	child := root.WithID("child").WithInput(root.Output(0))
+	child.Factory = func() klinechart.ComputeKernel { return countCopyKernel{&b} }
+	for _, spec := range []klinechart.ComputeNodeSpec{ma, root, child} {
+		if err := eng.AddNode(spec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := eng.ReplaceBars([]klinechart.Bar{
+		{Timestamp: 1000, Open: 2, High: 2, Low: 2, Close: 2, Volume: 1},
+		{Timestamp: 2000, Open: 4, High: 4, Low: 4, Close: 4, Volume: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	a, b = 0, 0
+	if err := eng.UpdateNode(root); err != nil {
+		t.Fatal(err)
+	}
+	if a != 1 || b != 1 {
+		t.Errorf("root=%d child=%d full calls", a, b)
+	}
+	if v, ok := eng.ValueByTime("child", 2000, 0); !ok || v != 4 {
+		t.Fatalf("child=%v %v", v, ok)
+	}
+	if err := eng.UpdateNode(root.WithInput(child.Output(0))); !errors.Is(err, klinechart.ErrIndicator) {
+		t.Fatalf("cycle=%v", err)
+	}
+	if _, _, err := eng.UpdateBar(klinechart.Bar{Timestamp: 3000, Open: 6, High: 6, Low: 6, Close: 6, Volume: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := eng.ValueByTime("child", 3000, 0); !ok || v != 6 {
+		t.Fatalf("updated child=%v %v", v, ok)
+	}
+}

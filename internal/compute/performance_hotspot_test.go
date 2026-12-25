@@ -121,3 +121,29 @@ func BenchmarkRingSMA2000(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkUpdateNode100K(b *testing.B) {
+	var store data.Store
+	if err := store.Replace(testBars(1_700_000_000_000, 100_000, 60_000, 2026)); err != nil {
+		b.Fatal(err)
+	}
+	var rootCalls, childCalls int
+	root := countingNode("root", &rootCalls, 0, InputRef{Kind: InputClose})
+	child := countingNode("child", &childCalls, 0, InputRef{Kind: InputNodeOutput, Node: "root"})
+	eng := NewEngine(time.UTC)
+	for _, s := range []NodeSpec{root, child} {
+		if err := eng.AddNode(s); err != nil {
+			b.Fatal(err)
+		}
+	}
+	eng.Reset(&store)
+	rootCalls, childCalls = 0, 0
+	b.ReportAllocs()
+	for b.Loop() {
+		if err := eng.UpdateNode(root); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportMetric(float64(rootCalls)/float64(b.N), "root_calls/op")
+	b.ReportMetric(float64(childCalls)/float64(b.N), "child_calls/op")
+}
