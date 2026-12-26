@@ -733,6 +733,23 @@ func (c *Controller) OnMouseMove(ctx FrameContext, pt gfx.Point, buttonDown bool
 		if ctx.Layout.Time.Space() > 0 && dx != 0 {
 			res.PanDeltaBars = -dx / ctx.Layout.Time.Space()
 		}
+		if pt.X >= ctx.Layout.PlotLeft && pt.X <= ctx.Layout.PlotRight() {
+			if pane, ok := ctx.Layout.PaneAt(pt.Y); ok {
+				c.cursorVisible = true
+				res.CursorUpdated = true
+				res.CursorX = pt.X
+				res.CursorY = pt.Y
+				res.CursorPane = pane.ID
+				if idx, ok := ctx.Layout.Time.Pick(pt.X - ctx.Layout.PlotLeft); ok {
+					res.CursorIndex = idx
+				}
+				res.Dirty |= gfx.DirtyCursor
+			}
+		} else if c.cursorVisible {
+			c.cursorVisible = false
+			res.CursorHidden = true
+			res.Dirty |= gfx.DirtyCursor
+		}
 		return res
 
 	case GestureAxisDrag:
@@ -1148,7 +1165,7 @@ func (c *Controller) OnWheel(ctx FrameContext, pt gfx.Point, deltaX, deltaY, sen
 	if deltaY == 0 {
 		return res
 	}
-	factor := math.Exp(-deltaY * 0.0012 * sensitivity)
+	factor := math.Exp(deltaY * 0.0012 * sensitivity)
 	res.ZoomSpace = ctx.Layout.Time.Space() * factor
 	res.ZoomX = max(0, min(ctx.Layout.PlotWidth, pt.X-ctx.Layout.PlotLeft))
 	res.Dirty |= gfx.DirtyViewport

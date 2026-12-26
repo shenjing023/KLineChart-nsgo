@@ -231,8 +231,8 @@ func (v Viewport) limits() (lo, hi float64) {
 	}
 	span := v.width / v.space
 	effectiveGap := min(v.rightOffset, max(0, span-1))
-	hi = float64(v.count) + effectiveGap - span
-	return min(0, hi), hi
+	hi = max(0, float64(v.count)+effectiveGap-span)
+	return 0, hi
 }
 
 func (v *Viewport) clamp() {

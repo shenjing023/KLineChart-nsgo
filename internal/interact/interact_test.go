@@ -1084,7 +1084,7 @@ func TestBoxZoomIntersectsVisibleData(t *testing.T) {
 		{"reverse", 200, false, 204, 180, &[2]int{180, 199}, false},
 		{"pure blank", 200, false, 204, 210, nil, false},
 		{"single bar", 200, false, 199, 204, nil, false},
-		{"left blank", 20, false, -5, 5, &[2]int{0, 5}, false},
+		{"short right blank", 20, false, 10, 25, &[2]int{10, 19}, false},
 		{"full fit", 200, true, 10, 199, &[2]int{10, 199}, false},
 		{"empty", 0, false, 0, 5, nil, false},
 		{"release outside", 200, false, 180, 204, &[2]int{180, 199}, true},
