@@ -295,7 +295,7 @@ func (pl *Pipeline) passLegends(p gfx.Painter, req *FrameRequest) {
 	pl.seriesBuf = req.Model.SeriesInto(pl.seriesBuf)
 	series := pl.seriesBuf
 	for _, pane := range g.Panes {
-		if pane.Bottom <= pane.Top+14 {
+		if pane.HideLegend || pane.Bottom <= pane.Top+14 {
 			continue
 		}
 		var tokens []TextSpan

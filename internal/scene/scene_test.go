@@ -570,3 +570,38 @@ func TestAlignedBlockCursorMatchesIndependentReference(t *testing.T) {
 		}
 	}
 }
+
+func TestSetPaneLegendVisible(t *testing.T) {
+	m := DefaultStockPreset(2)
+	if err := m.SetPaneLegendVisible("missing", false); !errors.Is(err, ErrPane) {
+		t.Fatalf("unknown pane err = %v, want ErrPane", err)
+	}
+	if err := m.SetPaneLegendVisible(PricePane, false); err != nil {
+		t.Fatalf("SetPaneLegendVisible(PricePane, false) failed: %v", err)
+	}
+	var vp Viewport
+	vp.Reset(100)
+	snap := m.Layout(800, 600, vp)
+	price, ok := snap.PaneByID(PricePane)
+	if !ok || !price.HideLegend || price.Label != "Price" {
+		t.Fatalf("PricePane layout = %+v (ok=%v), want HideLegend=true Label=Price", price, ok)
+	}
+	vol, ok := snap.PaneByID(VolumePane)
+	if !ok || vol.HideLegend {
+		t.Fatalf("VolumePane layout = %+v (ok=%v), want HideLegend=false", vol, ok)
+	}
+	if err := m.SetMaximizedPane(PricePane); err != nil {
+		t.Fatalf("SetMaximizedPane failed: %v", err)
+	}
+	single := m.Layout(800, 600, vp)
+	if len(single.Panes) != 1 || !single.Panes[0].HideLegend {
+		t.Fatalf("single-pane layout = %+v, want HideLegend=true", single.Panes)
+	}
+	if err := m.SetPaneLegendVisible(PricePane, true); err != nil {
+		t.Fatalf("SetPaneLegendVisible(PricePane, true) failed: %v", err)
+	}
+	single = m.Layout(800, 600, vp)
+	if len(single.Panes) != 1 || single.Panes[0].HideLegend {
+		t.Fatalf("single-pane layout after restore = %+v, want HideLegend=false", single.Panes)
+	}
+}

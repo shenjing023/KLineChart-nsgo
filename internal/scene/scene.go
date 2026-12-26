@@ -138,12 +138,13 @@ type AxisSpec struct {
 
 // PaneSpec configures one horizontal pane.
 type PaneSpec struct {
-	ID        PaneID
-	Label     string
-	Weight    float64
-	MinHeight float64
-	Collapsed bool
-	Axes      []AxisSpec
+	ID         PaneID
+	Label      string
+	Weight     float64
+	MinHeight  float64
+	Collapsed  bool
+	HideLegend bool
+	Axes       []AxisSpec
 }
 
 // SeriesSpec binds one visual series to a pane and axis.
@@ -167,11 +168,12 @@ type AxisLayout struct {
 
 // PaneLayout holds resolved vertical bounds and axes of one visible pane.
 type PaneLayout struct {
-	ID     PaneID
-	Label  string
-	Top    float64
-	Bottom float64
-	Axes   []AxisLayout
+	ID         PaneID
+	Label      string
+	HideLegend bool
+	Top        float64
+	Bottom     float64
+	Axes       []AxisLayout
 }
 
 // AxisRect returns the vertical bounds [Top, Bottom] for axisID inside p.
@@ -460,6 +462,16 @@ func (m *Model) SetPaneCollapsed(id PaneID, collapsed bool) error {
 	return nil
 }
 
+// SetPaneLegendVisible toggles whether the built-in legend is rendered for pane id.
+func (m *Model) SetPaneLegendVisible(id PaneID, visible bool) error {
+	idx := m.paneIdx(id)
+	if idx < 0 {
+		return ErrPane
+	}
+	m.panes[idx].HideLegend = !visible
+	return nil
+}
+
 // SetMaximizedPane maximizes pane id, or restores normal layout when id == "".
 func (m *Model) SetMaximizedPane(id PaneID) error {
 	if id != "" && m.paneIdx(id) < 0 {
@@ -724,11 +736,12 @@ func (m *Model) Layout(w, h float64, vp Viewport) LayoutSnapshot {
 	if len(visibleSpecs) == 1 {
 		p := visibleSpecs[0]
 		snap.Panes = []PaneLayout{{
-			ID:     p.ID,
-			Label:  p.Label,
-			Top:    top,
-			Bottom: bottom,
-			Axes:   buildPaneAxes(p, top, bottom),
+			ID:         p.ID,
+			Label:      p.Label,
+			HideLegend: p.HideLegend,
+			Top:        top,
+			Bottom:     bottom,
+			Axes:       buildPaneAxes(p, top, bottom),
 		}}
 		return snap
 	}
@@ -752,11 +765,12 @@ func (m *Model) Layout(w, h float64, vp Viewport) LayoutSnapshot {
 		}
 		pBottom := cursorY + ph
 		panes = append(panes, PaneLayout{
-			ID:     p.ID,
-			Label:  p.Label,
-			Top:    cursorY,
-			Bottom: pBottom,
-			Axes:   buildPaneAxes(p, cursorY, pBottom),
+			ID:         p.ID,
+			Label:      p.Label,
+			HideLegend: p.HideLegend,
+			Top:        cursorY,
+			Bottom:     pBottom,
+			Axes:       buildPaneAxes(p, cursorY, pBottom),
 		})
 		cursorY = pBottom
 	}

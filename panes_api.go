@@ -77,6 +77,15 @@ func (c *Chart) SetPaneCollapsed(id PaneID, collapsed bool) error {
 	return nil
 }
 
+// SetPaneLegendVisible toggles whether the built-in top-left legend is rendered for pane id.
+func (c *Chart) SetPaneLegendVisible(id PaneID, visible bool) error {
+	if err := c.scene.SetPaneLegendVisible(id, visible); err != nil {
+		return err
+	}
+	c.reconcile(gfx.DirtyLayout|gfx.DirtyTheme, reconcileClearPanSlab)
+	return nil
+}
+
 // SetMaximizedPane maximizes pane id (or restores normal multi-pane layout when id == "").
 func (c *Chart) SetMaximizedPane(id PaneID) error {
 	if err := c.scene.SetMaximizedPane(id); err != nil {
