@@ -90,7 +90,6 @@ type Chart struct {
 	drawingsMount  *core.Signal[bool]
 	measureMount   *core.Signal[bool]
 	interactMount  *core.Signal[bool]
-	panCursor      *core.Signal[bool]
 }
 
 // New creates a Chart bound to the supplied NSGo scope.
@@ -149,7 +148,6 @@ func New(cx *core.Scope, options Options) *Chart {
 		drawingsMount:     core.NewSignal(cx, false),
 		measureMount:      core.NewSignal(cx, false),
 		interactMount:     core.NewSignal(cx, false),
-		panCursor:         core.NewSignal(cx, false),
 	}
 	c.vp.Reset(0)
 	c.registerBuiltinIndicators()

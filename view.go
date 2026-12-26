@@ -201,10 +201,6 @@ func (c *Chart) buildHoverUIPaint(layout scene.LayoutSnapshot) *render.HoverUIPa
 }
 
 func (c *Chart) applyInteractResult(res interact.EventResult) {
-	wantPanCursor := c.interact.Gesture() == interact.GestureViewportPan
-	if c.panCursor.GetUntracked() != wantPanCursor {
-		c.panCursor.Set(wantPanCursor)
-	}
 	if res.ToolChanged {
 		bump(c.toolRev)
 	}
@@ -344,11 +340,7 @@ func (c *Chart) View() core.Node {
 		Focusable: func() bool { return true },
 		StyleFunc: func() core.Style {
 			c.baseRev.Get()
-			s := core.Style{Width: core.Pct(100), Height: core.Pt(c.options.Height)}
-			if c.panCursor.Get() {
-				s.Cursor = core.CursorPointer
-			}
-			return s
+			return core.Style{Width: core.Pct(100), Height: core.Pt(c.options.Height)}
 		},
 		OnLayout: func(b core.Bounds) {
 			sizeChanged := c.bounds != b.Size
@@ -709,7 +701,7 @@ func (c *Chart) View() core.Node {
 			core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: []core.Node{
 				core.Canvas{Style: full, TestID: id + "-cursor", Draw: func(d *core.Drawing, _ core.Size) {
 					c.cursorRev.Get()
-					if !c.cursor.Shown || c.panSlab != nil {
+					if !c.cursor.Shown {
 						return
 					}
 					snap := c.frame.Snapshot()
