@@ -18,8 +18,17 @@
 ```sh
 go run ./examples/basic
 go run ./examples/workstation
+go run ./examples/market-grid
+go run ./examples/stresslab -bars 10000
 go test ./...
 ```
+
+| 示例 | 适用场景 |
+| --- | --- |
+| [basic](examples/basic) | 最小入门，单图、前插、更新和缩放 |
+| [workstation](examples/workstation) | 单品种完整功能工作台及 CSV 接入 |
+| [market-grid](examples/market-grid/README.md) | 四图多标的/多周期联动、合成行情订阅、过期响应、失败重试、动态挂载 |
+| [stresslab](examples/stresslab/README.md) | 1千至10万根、密集指标/图层、120次可停止混合压力、PNG快照及无窗口基准 |
 
 桌面窗口依赖宿主的 NSGo [平台运行要求](https://nsgo.dev/docs/)。测试使用 NSGo 的无窗口测试驱动，检查图表渲染命令和交互。
 

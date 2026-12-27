@@ -1,0 +1,5 @@
+name: KLineChart Market Grid
+id: dev.klinechart.nsgo.marketgrid
+version: 0.1.0
+dev:
+  target: native

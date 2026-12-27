@@ -77,44 +77,31 @@ func main() {
 
 ### 场景 A：接入实时行情（带防堆积背压）
 
-后台推行情可能比屏幕刷新快。对**同一根 K 线的频繁跳价**，只保留最新一条待处理即可；**跨时间戳的新 K 线**则应按顺序逐根提交，不能丢弃：
+后台推行情可能比屏幕刷新快。对**同一根 K 线的频繁跳价**可以合并，但**跨时间戳的新 K 线**必须按顺序提交，不能用一个覆盖式 pending 指针丢掉中间的新 K 线。下面是一个可直接用于串行行情读取循环的有界背压方案：一次只投递一根，等待引擎处理后再读下一根。创建订阅时捕获对应的 epoch，切品种或窗口退出时取消订阅。
 
 ```go
-var (
-	feedMu  sync.Mutex
-	pending *klinechart.Bar
-	posted  bool
-)
-
-// onTick 可在任意后台 goroutine 调用（同时间戳高频跳价合并）。
-onTick := func(bar klinechart.Bar) {
-	feedMu.Lock()
-	pending = &bar
-	if posted {
-		feedMu.Unlock()
-		return
-	}
-	posted = true
-	feedMu.Unlock()
-
+// 在后台订阅 goroutine 中串行调用；不要在引擎线程里等待。
+submitBar := func(ctx context.Context, epoch uint64, bar klinechart.Bar) error {
+	done := make(chan error, 1)
 	cx.Post(func() {
-		feedMu.Lock()
-		next := pending
-		pending = nil
-		posted = false
-		feedMu.Unlock()
-		if next == nil {
+		if ctx.Err() != nil {
+			done <- ctx.Err()
 			return
 		}
-		if err := chart.UpdateSeries(epoch, *next); err != nil {
-			if errors.Is(err, klinechart.ErrSeries) {
-				return // 用户已切换品种/周期，停止旧订阅即可
-			}
-			log.Printf("update series: %v", err)
-		}
+		done <- chart.UpdateSeries(epoch, bar)
 	})
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case err := <-done:
+		return err
+	}
 }
+// errors.Is(err, klinechart.ErrSeries) 时，停止旧订阅；其他错误由宿主报告。
+// cx.Cleanup(cancel) 可取消上下文，避免窗口关闭时等待未执行的 Post。
 ```
+
+代码参照 [workstation 的串行 CSV 实时输入](../examples/workstation/live.go)；另见 [market-grid](../examples/market-grid/README.md) 多标的动态订阅和过期响应示例。
 
 > **提示**：当用户正在往左拖看历史行情时，收到新实时数据**不会**强行把画面拉回最新；同一根 K 线更新且价格/成交量范围没变时，图表只局部重绘最右边一窄条，开销极低。
 
@@ -126,8 +113,8 @@ onTick := func(bar klinechart.Bar) {
 chart.SetHistoryHandler(30, func(req klinechart.HistoryRequest) {
 	// 回调里不要阻塞，开 goroutine 去拉接口/数据库
 	go func() {
-		// req.Series 是当前品种和周期，req.EarliestTime 是当前最早一根的时间戳（Unix 毫秒）
-		page, hasMore, err := fetchOlderBars(req.Series, req.EarliestTime)
+		// req.Series 是当前品种和周期，req.Before 是当前最早一根的时间戳（Unix 毫秒）
+		page, hasMore, err := fetchOlderBars(req.Series, req.Before)
 
 		cx.Post(func() {
 			if err != nil {

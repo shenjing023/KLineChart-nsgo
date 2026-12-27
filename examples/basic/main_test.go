@@ -35,7 +35,7 @@ func TestDemoPanZoomAndCrosshair(t *testing.T) {
 	app.Find("text:History")
 	app.Press("id:latest")
 	app.Find("text:Latest data")
-	app.Wheel("id:klinechart", core.Point{Y: -120}, core.Modifiers{})
+	app.Wheel("id:klinechart", core.Point{Y: 120}, core.Modifiers{})
 	if got := len(app.Find("id:klinechart-plot").Drawing.Ops); got >= ops {
 		t.Fatalf("wheel zoom did not reduce drawn candles: %d >= %d", got, ops)
 	}
