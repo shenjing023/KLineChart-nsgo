@@ -156,7 +156,11 @@ func TestNativeHostExportButtonWritesReadableSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() {
+		if err := f.Close(); err != nil {
+			t.Errorf("close PNG: %v", err)
+		}
+	}()
 	cfg, err := png.DecodeConfig(f)
 	if err != nil || cfg.Width != 1280 || cfg.Height != 760 {
 		t.Fatalf("PNG: %+v %v", cfg, err)
