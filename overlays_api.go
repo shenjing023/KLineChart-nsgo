@@ -144,7 +144,8 @@ type OverlaySpec interface {
 }
 
 type publicPainterAdapter struct {
-	p gfx.Painter
+	p       gfx.Painter
+	resolve colorResolver
 }
 
 func (a publicPainterAdapter) Save()                    { a.p.Save() }
@@ -152,29 +153,30 @@ func (a publicPainterAdapter) Restore()                 { a.p.Restore() }
 func (a publicPainterAdapter) Translate(dx, dy float64) { a.p.Translate(dx, dy) }
 func (a publicPainterAdapter) ClipRect(r OverlayRect)   { a.p.ClipRect(r) }
 func (a publicPainterAdapter) FillRects(c core.Color, rects []OverlayRect) {
-	a.p.FillRects(gfx.Color(c), rects)
+	a.p.FillRects(a.resolve(c), rects)
 }
 func (a publicPainterAdapter) StrokeSegments(c core.Color, width float64, dash []float64, segs []OverlaySegment) {
-	a.p.StrokeSegments(gfx.Color(c), width, dash, segs)
+	a.p.StrokeSegments(a.resolve(c), width, dash, segs)
 }
 func (a publicPainterAdapter) StrokePolyline(c core.Color, width float64, dash []float64, pts []PlotPoint) {
-	a.p.StrokePolyline(gfx.Color(c), width, dash, gfx.JoinRound, pts)
+	a.p.StrokePolyline(a.resolve(c), width, dash, gfx.JoinRound, pts)
 }
 func (a publicPainterAdapter) FillPolygon(c core.Color, pts []PlotPoint) {
-	a.p.FillPolygon(gfx.Color(c), pts)
+	a.p.FillPolygon(a.resolve(c), pts)
 }
 func (a publicPainterAdapter) RoundRectPanel(rect OverlayRect, radius float64, fill, stroke core.Color, strokeWidth float64) {
-	a.p.RoundRectPanel(rect, radius, gfx.Color(fill), gfx.Color(stroke), strokeWidth)
+	a.p.RoundRectPanel(rect, radius, a.resolve(fill), a.resolve(stroke), strokeWidth)
 }
 func (a publicPainterAdapter) DrawText(text string, pos PlotPoint, fontSize float64, c core.Color) {
 	if fontSize <= 0 {
 		fontSize = 11
 	}
-	a.p.DrawText(text, pos, gfx.FontSpec{Size: fontSize}, gfx.Color(c), gfx.AlignLeft, gfx.BaselineMiddle)
+	a.p.DrawText(text, pos, gfx.FontSpec{Size: fontSize}, a.resolve(c), gfx.AlignLeft, gfx.BaselineMiddle)
 }
 
 type publicOverlaySpecAdapter struct {
-	spec OverlaySpec
+	spec    OverlaySpec
+	resolve colorResolver
 }
 
 func (a publicOverlaySpecAdapter) Kind() string        { return a.spec.Kind() }
@@ -183,7 +185,7 @@ func (a publicOverlaySpecAdapter) MaxPoints() int      { return a.spec.MaxPoints
 func (a publicOverlaySpecAdapter) UnboundedTime() bool { return a.spec.UnboundedTime() }
 
 func (a publicOverlaySpecAdapter) Paint(p gfx.Painter, ov interact.Overlay, f interact.OverlayFrame, selected, hovered, draft bool) {
-	a.spec.Paint(publicPainterAdapter{p: p}, fromInternalOverlay(ov), OverlayFrame{inner: f}, selected, hovered, draft)
+	a.spec.Paint(publicPainterAdapter{p: p, resolve: a.resolve}, fromInternalOverlay(ov), OverlayFrame{inner: f}, selected, hovered, draft)
 }
 
 func (a publicOverlaySpecAdapter) HitTest(ov interact.Overlay, f interact.OverlayFrame, pt gfx.Point) (int, bool) {
@@ -199,7 +201,7 @@ func (a publicOverlaySpecAdapter) ApplyDrag(ov interact.Overlay, f interact.Over
 		startPt,
 		curPt,
 	)
-	return toInternalOverlay(next), interact.SnapResult{
+	return toInternalOverlay(next, a.resolve), interact.SnapResult{
 		Valid:   true,
 		Snapped: snap.Snapped,
 		Anchor:  snap.Anchor,
@@ -207,7 +209,7 @@ func (a publicOverlaySpecAdapter) ApplyDrag(ov interact.Overlay, f interact.Over
 	}
 }
 
-func toInternalOverlay(o Overlay) interact.Overlay {
+func toInternalOverlay(o Overlay, resolve colorResolver) interact.Overlay {
 	var pts []Anchor
 	if len(o.Points) > 0 {
 		pts = append([]Anchor(nil), o.Points...)
@@ -215,7 +217,7 @@ func toInternalOverlay(o Overlay) interact.Overlay {
 	var st *interact.OverlayStyle
 	if o.Style != nil {
 		st = &interact.OverlayStyle{
-			Color:     gfx.Color(o.Style.Color),
+			Color:     resolve(o.Style.Color),
 			LineWidth: o.Style.LineWidth,
 			Dashed:    o.Style.Dashed,
 			FillAlpha: o.Style.FillAlpha,
@@ -278,12 +280,12 @@ func (c *Chart) RegisterOverlay(spec OverlaySpec) error {
 	if spec == nil {
 		return ErrOverlay
 	}
-	return c.interact.Registry().Register(publicOverlaySpecAdapter{spec: spec})
+	return c.interact.Registry().Register(publicOverlaySpecAdapter{spec: spec, resolve: c.resolveColor})
 }
 
 // AddOverlay validates and adds a persistent overlay, recording an O(1) undo entry.
 func (c *Chart) AddOverlay(ov Overlay) error {
-	if err := c.interact.Store().Add(toInternalOverlay(ov), c.interact.Registry(), c.hasPaneAxis); err != nil {
+	if err := c.interact.Store().Add(toInternalOverlay(ov, c.resolveColor), c.interact.Registry(), c.hasPaneAxis); err != nil {
 		return err
 	}
 	bump(c.overlayMetaRev)
@@ -293,7 +295,7 @@ func (c *Chart) AddOverlay(ov Overlay) error {
 
 // UpdateOverlay validates and replaces an existing overlay by ID.
 func (c *Chart) UpdateOverlay(ov Overlay) error {
-	if err := c.interact.Store().Update(toInternalOverlay(ov), c.interact.Registry(), c.hasPaneAxis); err != nil {
+	if err := c.interact.Store().Update(toInternalOverlay(ov, c.resolveColor), c.interact.Registry(), c.hasPaneAxis); err != nil {
 		return err
 	}
 	bump(c.overlayMetaRev)
@@ -360,7 +362,7 @@ func (c *Chart) RestoreOverlays(doc OverlayDocument) error {
 	}
 	intOvs := make([]interact.Overlay, len(doc.Overlays))
 	for i, ov := range doc.Overlays {
-		intOvs[i] = toInternalOverlay(ov)
+		intOvs[i] = toInternalOverlay(ov, c.resolveColor)
 	}
 	intDoc := interact.OverlayDocument{
 		Version:  doc.Version,

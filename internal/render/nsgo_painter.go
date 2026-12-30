@@ -7,9 +7,9 @@ import (
 
 // NSGoPainter streams gfx.Painter commands directly into a *core.Drawing with
 // zero intermediate Tape buffering on the live screen hot path.
-// Applies NSGo v0.7.0 optimizations: BeginPath().Rect().Fill() instead of
-// FillRect, cached line-dash state to avoid slices.Clone heap escapes, and
-// native SetLineJoin/SetMiterLimit.
+// Batches rects into a single path to keep recorded DrawOp count low, caches
+// line-dash state to avoid slices.Clone heap escapes in SetLineDash, and uses
+// native line joins.
 type NSGoPainter struct {
 	d                                                             *core.Drawing
 	dashBuf                                                       []float32
@@ -122,8 +122,8 @@ func (p *NSGoPainter) stroke(c gfx.Color, width float64) {
 	}
 }
 
-// FillRects emits all rects in one BeginPath().Rect()...Fill() batch to avoid
-// core.Drawing.FillRect's per-call Path allocation.
+// FillRects emits all rects in one BeginPath().Rect()...Fill() batch, recording
+// N+2 DrawOps instead of 4 per core.Drawing.FillRect call.
 func (p *NSGoPainter) FillRects(c gfx.Color, rects []gfx.Rect) {
 	if c.Alpha() == 0 || len(rects) == 0 {
 		return

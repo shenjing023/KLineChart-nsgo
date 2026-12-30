@@ -88,8 +88,8 @@ func TestWorkstationLiveCountSeparatesNewBarsAndEdits(t *testing.T) {
 	var hasText func(*nsgotest.View) bool
 	hasText = func(v *nsgotest.View) bool {
 		if v.Drawing != nil {
-			for _, op := range v.Drawing.Ops {
-				if op.Text == want {
+			for i := range v.Drawing.Ops {
+				if v.Drawing.OpText(&v.Drawing.Ops[i]) == want {
 					return true
 				}
 			}

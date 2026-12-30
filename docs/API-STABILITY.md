@@ -74,6 +74,8 @@
 
 覆盖层撤销/重做的 4 MiB 非活动历史快照预算在每次状态转换后强制检查；超限先驱逐最早条目，单个超过预算的非活动快照也会被丢弃。
 
+**颜色解析契约**：公开入口接收的 `core.Color` 支持字面量与 NSGo 语义色（`core.ColorBackground`、`core.ColorAccent`、`core.CurrentColor`、`color-mix()` 等）；图表在 `*core.Scope` 上将延迟色解析为具体 32 位 RGBA 后进入内部渲染，`Theme()` 保留宿主传入的原值。覆盖层在 `AddOverlay`、`UpdateOverlay`、`RestoreOverlays` 与插件 `ApplyDrag` 时解析为字面量，`SnapshotOverlays()` 与 `OverlayDocument` 只含解析后的 32 位颜色数值（与旧版字面量兼容）。独立 `ComputeEngine` 没有 `*core.Scope`，`AddNode`/`UpdateNode` 收到延迟色时返回 `ErrIndicator`。
+
 标记显示契约：`BarMarker` 不参与量程计算。主图默认轴锚定 High/Low，成交量默认轴锚定量柱顶端/零基线，其他轴从目标轴边缘向内布局。同轴同柱同侧堆叠；投影偏移无法容纳最小图形/纯文字时允许贴边向内堆叠，两侧共边时避免复合重叠；空间不足优先显示图形，纯文字仅在可读范围显示，不改写原始数据。
 
 旧版 v1 文档须由宿主先完整转换并验证，再保存新版；具体 kind、锚点、窗格/轴与样式迁移见[接入指南](INTEGRATION.md)。

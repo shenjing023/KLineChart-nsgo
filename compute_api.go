@@ -2,6 +2,7 @@ package klinechart
 
 import (
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -195,7 +196,7 @@ func (a *customKernelAdapter) UpdateTail(ctx compute.Context, src *data.Store, i
 	a.kernel.UpdateTail(ctx.Timezone, barViewAdapter{src: src}, views, out, appended)
 }
 
-func toInternalNodeSpec(spec ComputeNodeSpec) (compute.NodeSpec, error) {
+func toInternalNodeSpec(spec ComputeNodeSpec, resolve colorResolver) (compute.NodeSpec, error) {
 	if spec.invalidInput {
 		return compute.NodeSpec{}, compute.ErrInvalidSpec
 	}
@@ -215,11 +216,19 @@ func toInternalNodeSpec(spec ComputeNodeSpec) (compute.NodeSpec, error) {
 	}
 	outputs := make([]compute.OutputSpec, len(spec.Outputs))
 	for i, o := range spec.Outputs {
+		col, err := computeSpecColor(o.Color, resolve)
+		if err != nil {
+			return compute.NodeSpec{}, err
+		}
+		neg, err := computeSpecColor(o.NegativeColor, resolve)
+		if err != nil {
+			return compute.NodeSpec{}, err
+		}
 		outputs[i] = compute.OutputSpec{
 			Name:          o.Name,
 			Kind:          toInternalPlotKind(o.Kind),
-			DefaultColor:  uint32(o.Color),
-			NegativeColor: uint32(o.NegativeColor),
+			DefaultColor:  col,
+			NegativeColor: neg,
 			LineWidth:     o.LineWidth,
 			Dashed:        o.Dashed,
 		}
@@ -242,6 +251,16 @@ func toInternalNodeSpec(spec ComputeNodeSpec) (compute.NodeSpec, error) {
 			return &customKernelAdapter{kernel: k}
 		},
 	}, nil
+}
+
+func computeSpecColor(col core.Color, resolve colorResolver) (uint32, error) {
+	if resolve != nil {
+		return uint32(resolve(col)), nil
+	}
+	if col.IsDeferred() {
+		return 0, fmt.Errorf("%w: semantic colors require a Chart scope", compute.ErrInvalidSpec)
+	}
+	return uint32(col), nil
 }
 
 // Len returns the number of bars stored in the compute engine.
@@ -279,7 +298,7 @@ func (e *ComputeEngine) UpdateBar(b Bar) (appended, changed bool, err error) {
 
 // AddNode validates and registers an active compute DAG node.
 func (e *ComputeEngine) AddNode(spec ComputeNodeSpec) error {
-	s, err := toInternalNodeSpec(spec)
+	s, err := toInternalNodeSpec(spec, nil)
 	if err != nil {
 		return mapComputeError(err)
 	}
@@ -288,7 +307,7 @@ func (e *ComputeEngine) AddNode(spec ComputeNodeSpec) error {
 
 // UpdateNode atomically replaces an existing node spec and recomputes affected downstream nodes.
 func (e *ComputeEngine) UpdateNode(spec ComputeNodeSpec) error {
-	s, err := toInternalNodeSpec(spec)
+	s, err := toInternalNodeSpec(spec, nil)
 	if err != nil {
 		return mapComputeError(err)
 	}

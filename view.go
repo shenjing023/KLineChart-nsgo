@@ -44,7 +44,7 @@ func (c *Chart) interactContext(untrackedText bool) interact.FrameContext {
 	if snap.Scales != nil {
 		scales = snap.Scales.Scales
 	}
-	rt := toRenderTheme(c.theme)
+	rt := c.renderTheme()
 	return interact.FrameContext{
 		Layout:      layout,
 		Scales:      scales,
@@ -77,7 +77,7 @@ func (c *Chart) makeFrameRequest(scope render.Scope, layout scene.LayoutSnapshot
 		Model:            c.scene,
 		Primary:          &c.store,
 		Compute:          c.compute,
-		Theme:            toRenderTheme(c.theme),
+		Theme:            c.renderTheme(),
 		PriceStyle:       toRenderPriceStyle(c.priceStyle),
 		TooltipMode:      toRenderTooltipMode(c.tooltipMode),
 		Timezone:         c.options.Timezone,
@@ -133,7 +133,7 @@ func (c *Chart) buildMeasurePaint(layout scene.LayoutSnapshot, scales map[scene.
 	x2 := layout.PlotLeft - offsetX + layout.Time.Center(i2)
 	y1 := scale.Y(m.Start.Value, top, bot)
 	y2 := scale.Y(m.End.Value, top, bot)
-	rt := toRenderTheme(c.theme)
+	rt := c.renderTheme()
 	accent := rt.Rising
 	if m.End.Value < m.Start.Value {
 		accent = rt.Falling
@@ -169,7 +169,7 @@ func (c *Chart) buildMeasurePaint(layout scene.LayoutSnapshot, scales map[scene.
 }
 
 func (c *Chart) buildHoverUIPaint(layout scene.LayoutSnapshot) *render.HoverUIPaint {
-	rt := toRenderTheme(c.theme)
+	rt := c.renderTheme()
 	ui := &render.HoverUIPaint{
 		BoxZoomFill:   rt.Average[1].WithAlphaFrac(0.15),
 		BoxZoomStroke: rt.Average[1],
@@ -398,7 +398,7 @@ func (c *Chart) View() core.Node {
 		OnMouseLeave: func(core.MouseEvent) {
 			c.applyInteractResult(c.interact.OnMouseLeave())
 		},
-		OnWheel: func(e core.WheelEvent) {
+		OnWheel: func(e core.WheelEvent) bool {
 			res := c.interact.OnWheel(
 				c.interactContext(true),
 				gfx.Point{X: float64(e.Position.X), Y: float64(e.Position.Y)},
@@ -407,7 +407,10 @@ func (c *Chart) View() core.Node {
 				c.WheelZoomSensitivity(),
 				interact.Modifiers{Shift: e.Modifiers.Shift, Ctrl: e.Modifiers.Control, Meta: e.Modifiers.Platform},
 			)
+			before := c.vp
 			c.applyInteractResult(res)
+			// Touchpad gestures follow the answer to GestureBegan, which carries no delta yet.
+			return e.Phase == core.GestureBegan || res.RequestHistory || c.vp != before
 		},
 		OnPinch: func(e core.GestureEvent) {
 			switch e.Phase {
@@ -429,7 +432,7 @@ func (c *Chart) View() core.Node {
 			}
 		},
 		OnKeyDown: func(e core.KeyEvent) bool {
-			res := c.interact.OnKeyDown(e.Key, interact.Modifiers{
+			res := c.interact.OnKeyDown(shortcutKey(e), interact.Modifiers{
 				Shift: e.Modifiers.Shift,
 				Ctrl:  e.Modifiers.Control,
 				Meta:  e.Modifiers.Platform,
@@ -736,4 +739,16 @@ func (c *Chart) View() core.Node {
 func (c *Chart) recordingPainter(d *core.Drawing) *render.NSGoPainter {
 	c.painter.Reset(d)
 	return &c.painter
+}
+
+// shortcutKey falls back to the physical key position on layouts that type
+// non-Latin letters, keeping the built-in Ctrl shortcuts layout independent.
+func shortcutKey(e core.KeyEvent) string {
+	if len(e.Key) == 1 && (e.Key[0]|0x20) >= 'a' && (e.Key[0]|0x20) <= 'z' {
+		return e.Key
+	}
+	if len(e.Code) == 4 && e.Code[:3] == "Key" && e.Code[3] >= 'A' && e.Code[3] <= 'Z' {
+		return string(rune(e.Code[3] - 'A' + 'a'))
+	}
+	return e.Key
 }

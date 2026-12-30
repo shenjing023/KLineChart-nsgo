@@ -752,7 +752,7 @@ func (c *Chart) SetVolumeStyle(fn VolumeStyleFunc) {
 	} else {
 		c.volumeStyleFn = func(b data.Bar, idx int) (gfx.Color, bool, bool) {
 			st := fn(b, idx)
-			return gfx.Color(st.Color), st.Hollow, st.Custom
+			return c.resolveColor(st.Color), st.Hollow, st.Custom
 		}
 	}
 	c.clearPanSlab()
@@ -786,7 +786,7 @@ func (c *Chart) SetMarkers(items []BarMarker) {
 			Timestamp: m.Timestamp,
 			Above:     m.Position == MarkerAboveBar,
 			Glyph:     m.Shape,
-			Color:     gfx.Color(m.Color),
+			Color:     c.resolveColor(m.Color),
 			Text:      m.Text,
 		}
 	}

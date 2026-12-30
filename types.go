@@ -198,21 +198,33 @@ func fromRenderTheme(t render.Theme) Theme {
 	}
 }
 
-func toRenderTheme(t Theme) render.Theme {
+// colorResolver converts a public NSGo color into the internal RGBA color.
+type colorResolver func(core.Color) gfx.Color
+
+// resolveColor resolves NSGo semantic colors against the chart's scope palette
+// before truncating the uint64 representation to the internal RGBA layout.
+func (c *Chart) resolveColor(col core.Color) gfx.Color {
+	if col.IsDeferred() {
+		col = c.scope.ResolveColor(col)
+	}
+	return gfx.Color(col)
+}
+
+func (c *Chart) renderTheme() render.Theme {
 	return render.Theme{
-		Background: gfx.Color(t.Background),
-		Grid:       gfx.Color(t.Grid),
-		Text:       gfx.Color(t.Text),
-		Muted:      gfx.Color(t.Muted),
-		Rising:     gfx.Color(t.Rising),
-		Falling:    gfx.Color(t.Falling),
-		Unchanged:  gfx.Color(t.Unchanged),
-		Cursor:     gfx.Color(t.Cursor),
-		Tooltip:    gfx.Color(t.Tooltip),
+		Background: c.resolveColor(c.theme.Background),
+		Grid:       c.resolveColor(c.theme.Grid),
+		Text:       c.resolveColor(c.theme.Text),
+		Muted:      c.resolveColor(c.theme.Muted),
+		Rising:     c.resolveColor(c.theme.Rising),
+		Falling:    c.resolveColor(c.theme.Falling),
+		Unchanged:  c.resolveColor(c.theme.Unchanged),
+		Cursor:     c.resolveColor(c.theme.Cursor),
+		Tooltip:    c.resolveColor(c.theme.Tooltip),
 		Average: [3]gfx.Color{
-			gfx.Color(t.Average[0]),
-			gfx.Color(t.Average[1]),
-			gfx.Color(t.Average[2]),
+			c.resolveColor(c.theme.Average[0]),
+			c.resolveColor(c.theme.Average[1]),
+			c.resolveColor(c.theme.Average[2]),
 		},
 	}
 }

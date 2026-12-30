@@ -1,6 +1,6 @@
 # AGENTS.md — KLineChart-nsgo 工程约束
 
-> Go `1.27.5` + NSGo `v0.7.0` 原生 K 线图表组件（零 WebView、零 CGO、对标 KLineChart `v10.1.1` 可观察行为，不移植 JS API）。
+> Go `1.27.5` + NSGo `v0.8.0` 原生 K 线图表组件（零 WebView、零 CGO、对标 KLineChart `v10.1.1` 可观察行为，不移植 JS API）。
 
 ## 1. 不可违背的红线
 

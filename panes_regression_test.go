@@ -49,8 +49,9 @@ func TestRemoveAxisAndPaneCascadePruneMarkers(t *testing.T) {
 	contains := func(s string) bool {
 		t.Helper()
 		if nodes := app.Query("id:marker-prune-drawings"); len(nodes) != 0 {
-			for _, op := range nodes[0].Drawing.Ops {
-				if op.Text == s {
+			d := nodes[0].Drawing
+			for i := range d.Ops {
+				if d.OpText(&d.Ops[i]) == s {
 					return true
 				}
 			}

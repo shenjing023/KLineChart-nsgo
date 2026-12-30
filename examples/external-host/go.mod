@@ -3,7 +3,7 @@ module klinechart-external-host
 go 1.27.5
 
 require (
-	github.com/nsgo-dev/nsgo v0.7.0
+	github.com/nsgo-dev/nsgo v0.8.0
 	github.com/shenjing023/KLineChart-nsgo v0.0.0
 )
 

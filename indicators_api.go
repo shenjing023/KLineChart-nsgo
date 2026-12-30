@@ -56,7 +56,7 @@ func (c *Chart) attachDefaultAverages() {
 		return
 	}
 	labels := [3]string{"MA5", "MA10", "MA20"}
-	rt := toRenderTheme(c.theme)
+	rt := c.renderTheme()
 	for i, lbl := range labels {
 		sid := scene.SeriesID("__builtin_ma_" + lbl)
 		_ = c.scene.AddSeries(scene.SeriesSpec{
@@ -77,7 +77,7 @@ func (c *Chart) attachDefaultAverages() {
 }
 
 func (c *Chart) refreshDefaultAverageColors() {
-	rt := toRenderTheme(c.theme)
+	rt := c.renderTheme()
 	for i, lbl := range [3]string{"MA5", "MA10", "MA20"} {
 		sid := scene.SeriesID("__builtin_ma_" + lbl)
 		if st, ok := c.seriesStyles[sid]; ok {
@@ -148,7 +148,7 @@ func (c *Chart) SetAveragePriceLineVisible(visible bool) {
 			ZIndex: 2,
 		})
 		c.seriesStyles[sid] = render.SeriesStyle{
-			Color:     toRenderTheme(c.theme).Average[0],
+			Color:     c.renderTheme().Average[0],
 			LineWidth: 1.3,
 			Dash:      []float64{5, 3},
 			Label:     "VWAP",
@@ -168,7 +168,7 @@ func (c *Chart) RegisterIndicator(name string, spec ComputeNodeSpec) error {
 	}
 	testSpec := spec
 	testSpec.ID = "__validate_" + name
-	intSpec, err := toInternalNodeSpec(testSpec)
+	intSpec, err := toInternalNodeSpec(testSpec, c.resolveColor)
 	if err != nil {
 		return mapComputeError(err)
 	}
@@ -209,14 +209,14 @@ func (c *Chart) AddIndicatorOnAxis(instanceID, name string, pane PaneID, axis Ax
 	}
 	nodeID := compute.NodeID("ind:" + instanceID)
 	spec.ID = string(nodeID)
-	intSpec, err := toInternalNodeSpec(spec)
+	intSpec, err := toInternalNodeSpec(spec, c.resolveColor)
 	if err != nil {
 		return mapComputeError(err)
 	}
 	if err := c.compute.AddNode(intSpec); err != nil {
 		return mapComputeError(err)
 	}
-	rt := toRenderTheme(c.theme)
+	rt := c.renderTheme()
 	seriesIDs := make([]scene.SeriesID, 0, len(intSpec.Outputs))
 	for i, out := range intSpec.Outputs {
 		sid := scene.SeriesID(fmt.Sprintf("%s#%d", instanceID, i))
@@ -316,7 +316,7 @@ func (c *Chart) AddComputeNode(spec ComputeNodeSpec) error {
 	if spec.ID == "" {
 		return ErrIndicator
 	}
-	s, err := toInternalNodeSpec(spec)
+	s, err := toInternalNodeSpec(spec, c.resolveColor)
 	if err != nil {
 		return mapComputeError(err)
 	}

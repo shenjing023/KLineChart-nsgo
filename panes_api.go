@@ -209,7 +209,7 @@ func (c *Chart) AddCompareSeries(id SeriesID, pane PaneID, axis AxisID, align Al
 		return err
 	}
 	c.seriesStyles[id] = render.SeriesStyle{
-		Color:     gfx.Color(color),
+		Color:     c.resolveColor(color),
 		LineWidth: 1.4,
 		Label:     label,
 	}

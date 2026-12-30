@@ -434,3 +434,123 @@ func TestToolHoverDoesNotFreezeDuringRetainedPan(t *testing.T) {
 		t.Error("retained pan left idle hover mounted")
 	}
 }
+
+func TestWheelIsConsumedOnlyWhenChartHandlesIt(t *testing.T) {
+	bars := makeTestBars(300)
+	var c *Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = New(cx, Options{Height: 500, TestID: "wheel-consume"})
+		if err := c.SetData(bars); err != nil {
+			t.Fatal(err)
+		}
+		return c.View()
+	}, nsgotest.Size(1000, 500))
+	app.Settle()
+
+	app.Post(func() {
+		v := c.View().(core.View)
+		pos := core.Point{X: 400, Y: 200}
+		if v.OnWheel(core.WheelEvent{Position: pos}) {
+			t.Fatal("wheel without movement must be declined")
+		}
+		if !v.OnWheel(core.WheelEvent{Position: pos, Touchpad: true, Phase: core.GestureBegan}) {
+			t.Fatal("touchpad gesture start must be claimed")
+		}
+		if v.OnWheel(core.WheelEvent{Position: pos, Delta: core.Point{X: 60}}) {
+			t.Fatal("pan past the right edge must be declined")
+		}
+		if !v.OnWheel(core.WheelEvent{Position: pos, Delta: core.Point{Y: 120}}) {
+			t.Fatal("vertical wheel zoom must be consumed")
+		}
+		if !v.OnWheel(core.WheelEvent{Position: pos, Delta: core.Point{X: -60}}) {
+			t.Fatal("horizontal wheel pan must be consumed")
+		}
+		if !v.OnWheel(core.WheelEvent{Position: pos, Delta: core.Point{Y: 10000}}) {
+			t.Fatal("zoom up to the limit must be consumed")
+		}
+		if v.OnWheel(core.WheelEvent{Position: pos, Delta: core.Point{Y: 10000}}) {
+			t.Fatal("zoom at the limit must be declined")
+		}
+	})
+	app.Settle()
+}
+
+func TestTouchpadGestureOverChartIsClaimed(t *testing.T) {
+	bars := makeTestBars(300)
+	var c *Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = New(cx, Options{Height: 500, TestID: "touch-consume"})
+		if err := c.SetData(bars); err != nil {
+			t.Fatal(err)
+		}
+		return core.Scroll{
+			TestID:   "touch-page",
+			Style:    core.Style{Width: core.Pct(100), Height: core.Pct(100)},
+			Children: []core.Node{c.View()},
+		}
+	}, nsgotest.Size(1000, 400))
+	app.Settle()
+	var before Range
+	app.Post(func() { before = c.VisibleRange() })
+	app.Settle()
+	app.TouchpadScroll("id:touch-consume", core.Point{}, core.Point{Y: -30}, core.Point{Y: -40})
+	app.Settle()
+	app.Post(func() {
+		if got := c.VisibleRange(); got == before {
+			t.Fatal("touchpad gesture did not zoom the chart")
+		}
+	})
+	if y := app.Find("id:touch-page").Offset.Y; y != 0 {
+		t.Fatalf("outer scroll view moved to %v during a claimed touchpad gesture", y)
+	}
+}
+
+func TestUndoRedoShortcutsUsePhysicalKeyOnNonLatinLayout(t *testing.T) {
+	bars := makeTestBars(300)
+	var c *Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = New(cx, Options{Height: 500, TestID: "layout-shortcut"})
+		if err := c.SetData(bars); err != nil {
+			t.Fatal(err)
+		}
+		for i, id := range []string{"a", "b"} {
+			bar := bars[10+i*10]
+			if err := c.AddOverlay(Overlay{
+				ID:     id,
+				Kind:   OverlayHorizontalLine,
+				Pane:   PricePane,
+				Points: []Anchor{{Timestamp: bar.Timestamp, Value: bar.Close}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return c.View()
+	}, nsgotest.Size(1000, 500), nsgotest.Environment(core.Environment{
+		OS:           core.OSWindows,
+		Idiom:        core.IdiomDesktop,
+		KeyCodeNames: map[string]string{"KeyZ": "я", "KeyY": "н"},
+	}))
+	app.Settle()
+	app.Focus("id:layout-shortcut")
+	overlays := func() int {
+		var n int
+		app.Post(func() { n = len(c.SnapshotOverlays().Overlays) })
+		app.Settle()
+		return n
+	}
+	if got := overlays(); got != 2 {
+		t.Fatalf("fixture overlays = %d, want 2", got)
+	}
+	app.KeyDown("ctrl")
+	app.KeyCode("KeyZ")
+	app.KeyUp("ctrl")
+	if got := overlays(); got != 1 {
+		t.Fatalf("Ctrl+physical Z undo left %d overlays, want 1", got)
+	}
+	app.KeyDown("ctrl")
+	app.KeyCode("KeyY")
+	app.KeyUp("ctrl")
+	if got := overlays(); got != 2 {
+		t.Fatalf("Ctrl+physical Y redo left %d overlays, want 2", got)
+	}
+}

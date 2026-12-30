@@ -96,9 +96,9 @@ func cursorLabels(t *testing.T, d *core.Drawing) []string {
 		t.Fatal("no cursor drawing")
 	}
 	var labels []string
-	for _, op := range d.Ops {
-		if op.Text != "" {
-			labels = append(labels, op.Text)
+	for i := range d.Ops {
+		if text := d.OpText(&d.Ops[i]); text != "" {
+			labels = append(labels, text)
 		}
 	}
 	if len(labels) != 5 {
