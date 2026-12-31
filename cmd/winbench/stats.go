@@ -3,6 +3,7 @@ package main
 import (
 	"math"
 	"slices"
+	"time"
 
 	klinechart "github.com/shenjing023/KLineChart-nsgo"
 )
@@ -112,6 +113,24 @@ func tailTickBar(base klinechart.Bar, step int) klinechart.Bar {
 	base.Close = 124.0 + float64(level)*0.28
 	base.Volume = float64(level+1) * 40_000
 	return base
+}
+
+// liveWakeGuard keeps the final millisecond of the 100 ms feed slot out of
+// the Windows sleep/timer rounding window. At 10 Hz this consumes at most
+// ~1% of a core in steady state. Neither schedule nor deadline is moved;
+// if the OS still wakes late, that lateness remains part of the score.
+const liveWakeGuard = time.Millisecond
+
+func waitLiveSlot(deadline time.Time, now func() time.Time, sleep func(time.Duration)) {
+	for {
+		remaining := deadline.Sub(now())
+		if remaining <= 0 {
+			return
+		}
+		if remaining > liveWakeGuard {
+			sleep(remaining - liveWakeGuard)
+		}
+	}
 }
 
 const latencyBudgetMs = 33.3

@@ -529,7 +529,12 @@ func (pl *Pipeline) passSeries(p gfx.Painter, req *FrameRequest) {
 		}
 		// One ClipRect per pane to avoid Windows Direct2D pushLayer overhead.
 		p.Save()
-		p.ClipRect(gfx.Rect{X: clipLeft, Y: pane.Top, W: clipW, H: pane.Bottom - pane.Top})
+		clip := gfx.Rect{X: clipLeft, Y: pane.Top, W: clipW, H: pane.Bottom - pane.Top}
+		if np, ok := p.(*NSGoPainter); ok && req.Tail.Active && !req.ForExport {
+			np.deferTailClip(clip, req.Pixel.Width())
+		} else {
+			p.ClipRect(clip)
+		}
 
 		paletteIdx := 0
 		for _, spec := range pl.seriesBuf {

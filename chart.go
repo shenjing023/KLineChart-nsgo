@@ -238,7 +238,7 @@ func (c *Chart) commit(mask gfx.DirtyMask) {
 		}
 
 		// 2b. Last price line & badge.
-		if mask.Has(gfx.DirtyTail | gfx.DirtyLastPrice | gfx.DirtyScale | gfx.DirtyLayout | gfx.DirtyTheme) {
+		if c.showLastPrice && mask.Has(gfx.DirtyTail|gfx.DirtyLastPrice|gfx.DirtyScale|gfx.DirtyLayout|gfx.DirtyTheme) {
 			bump(c.lastPriceRev)
 		}
 
@@ -266,7 +266,7 @@ func (c *Chart) commit(mask gfx.DirtyMask) {
 			lastIdx := c.store.Len() - 1
 			lastTS := c.store.Timestamp(lastIdx)
 			// (a) Cursor or legends/fixed bar reading latest bar.
-			if c.showLegends || c.tooltipMode == TooltipFixed || (c.cursor.Shown && c.cursor.Index == lastIdx) {
+			if (c.showLegends || c.tooltipMode == TooltipFixed) && legendBarFor(&c.cursor, lastIdx+1) == lastIdx {
 				chromeDirty = true
 			}
 			if c.cursor.Shown && c.cursor.Index == lastIdx {

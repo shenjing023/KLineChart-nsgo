@@ -860,6 +860,18 @@ func (m *Model) ComputeScalesInto(primary *data.Store, eng *compute.Engine, layo
 		m.lodCache.Clear()
 	}
 
+	// Price and volume share the same OHLCV pyramid query. Resolve it once,
+	// lazily, so manual axes and LOD volume-only layouts do not incur it.
+	var primaryAgg data.RangeSummary
+	primaryAggReady := false
+	readPrimaryAgg := func() data.RangeSummary {
+		if !primaryAggReady {
+			primaryAgg = primary.RangeAgg(visible.From, visible.To)
+			primaryAggReady = true
+		}
+		return primaryAgg
+	}
+
 	for _, s := range m.series {
 		if s.Hidden {
 			continue
@@ -884,7 +896,7 @@ func (m *Model) ComputeScalesInto(primary *data.Store, eng *compute.Engine, layo
 					st.hasBase = true
 				}
 				if !manual {
-					sum := primary.RangeAgg(visible.From, visible.To)
+					sum := readPrimaryAgg()
 					if sum.Valid {
 						st.low = min(st.low, sum.MinLow)
 						st.high = max(st.high, sum.MaxHigh)
@@ -899,7 +911,7 @@ func (m *Model) ComputeScalesInto(primary *data.Store, eng *compute.Engine, layo
 						st.high = max(st.high, bk.SumVolume)
 					}
 				} else {
-					sum := primary.RangeAgg(visible.From, visible.To)
+					sum := readPrimaryAgg()
 					if sum.Valid {
 						st.low = min(st.low, 0)
 						st.high = max(st.high, sum.MaxVolume)

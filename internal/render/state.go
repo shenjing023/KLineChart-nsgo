@@ -105,7 +105,9 @@ func (fs *FrameState) Commit(mask gfx.DirtyMask, in CommitInput) FrameSnapshot {
 		}
 	}
 	needCursor := fs.cursor == nil || mask.Has(gfx.DirtyCursor|gfx.DirtyLayout|gfx.DirtyViewport|gfx.DirtyData|gfx.DirtyTail)
-	if needCursor {
+	// A tail quote often leaves the cursor state identical. Retain the
+	// immutable snapshot rather than allocate one on every live update.
+	if needCursor && (fs.cursor == nil || *fs.cursor != in.Cursor) {
 		c := in.Cursor
 		fs.cursor = &c
 	}

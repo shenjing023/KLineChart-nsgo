@@ -454,3 +454,47 @@ func TestHoverRefreshesAndClearsAfterOverlayMutations(t *testing.T) {
 	})
 	gone()
 }
+
+func TestHistoricalCursorReadoutsIgnoreSameRangeTail(t *testing.T) {
+	bars := makeTestBars(300)
+	var c *Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = New(cx, Options{Height: 600, TestID: "historic-tail"})
+		if err := c.SetData(bars); err != nil {
+			t.Fatal(err)
+		}
+		c.SetPaneLegendsVisible(true)
+		if err := c.SetTooltipMode(TooltipFixed); err != nil {
+			t.Fatal(err)
+		}
+		return c.View()
+	}, nsgotest.Size(1280, 600))
+	app.Settle()
+	app.HoverAt("id:historic-tail", core.Point{X: 500, Y: 200})
+	app.Post(func() {
+		if !c.cursor.Shown || c.cursor.Index >= c.store.Len()-1 {
+			t.Fatalf("fixture did not select a historical bar: %+v", c.cursor)
+		}
+	})
+	app.Settle()
+	plot := app.Find("id:historic-tail-plot").Drawing
+	tail := app.Find("id:historic-tail-tail").Drawing
+	chrome := app.Find("id:historic-tail-chrome").Drawing
+	tooltip := app.Find("id:historic-tail-tooltip-fixed").Drawing
+	last := bars[len(bars)-1]
+	last.Close = last.Open + .1
+	app.Post(func() {
+		if err := c.UpdateBar(last); err != nil {
+			t.Fatal(err)
+		}
+	})
+	app.Settle()
+	if app.Find("id:historic-tail-plot").Drawing != plot ||
+		app.Find("id:historic-tail-tail").Drawing == tail {
+		t.Fatal("same-range tail update did not use the narrow tail path")
+	}
+	if app.Find("id:historic-tail-chrome").Drawing != chrome ||
+		app.Find("id:historic-tail-tooltip-fixed").Drawing != tooltip {
+		t.Fatal("tail update needlessly re-recorded historical readouts")
+	}
+}

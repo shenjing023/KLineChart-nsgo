@@ -801,8 +801,8 @@ func executeBenchmark(
 		}
 		return stateMatchesBand(b, tailH-2, 1, rows, pattern[:], true)
 	}
-	var liveSamples []float64
-	var events []liveEvent
+	liveSamples := make([]float64, 0, liveTicks)
+	events := make([]liveEvent, 0, liveTicks)
 	// The previous-state precondition capture runs outside the scheduled to
 	// submission window: once before the clock starts and then right after
 	// each event, while the screen still shows the observed state.
@@ -818,18 +818,11 @@ func executeBenchmark(
 	previous := 4 // initial fixture volume 160,000
 	for k := range liveTicks {
 		scheduled := liveStart.Add(time.Duration(k) * 100 * time.Millisecond)
-		if wait := time.Until(scheduled); wait > 0 {
-			time.Sleep(wait)
-		}
+		// Prepare and classify the same fresh previous-state capture before
+		// waiting for the absolute release time, not after it. No UpdateBar
+		// is posted before the slot; all wake/dispatch delay still counts.
 		current := k%8 + 1
 		e := liveEvent{Index: k, ExpectedLevel: current, PlannedMs: float64(k * 100)}
-		wake := elapsed()
-		e.WakeMs = &wake
-		if time.Since(scheduled) >= 100*time.Millisecond {
-			e.Status = "expired_slot"
-			events = append(events, e)
-			continue
-		}
 		beforeStart, beforeEnd := beforeCaptureStart, beforeCaptureEnd
 		e.BeforeCaptureStartMs = &beforeStart
 		e.BeforeCaptureEndMs = &beforeEnd
@@ -840,13 +833,16 @@ func executeBenchmark(
 			prevLevel = level
 		}
 		e.PreviousStateOK = prevLevel != 0
+		tickBar := tailTickBar(lastBase, k)
+		tickDone := make(chan error, 1)
+		waitLiveSlot(scheduled, time.Now, time.Sleep)
+		wake := elapsed()
+		e.WakeMs = &wake
 		if time.Since(scheduled) >= 100*time.Millisecond {
 			e.Status = "expired_slot"
 			events = append(events, e)
 			continue
 		}
-		tickBar := tailTickBar(lastBase, k)
-		tickDone := make(chan error, 1)
 		tInput := time.Now()
 		submitted := elapsed()
 		e.SubmittedMs = &submitted

@@ -3,6 +3,7 @@ package main
 import (
 	"math"
 	"testing"
+	"time"
 
 	klinechart "github.com/shenjing023/KLineChart-nsgo"
 )
@@ -182,5 +183,32 @@ func TestMatchingLevelExcludesTargetAndRejectsUnknown(t *testing.T) {
 	}
 	if _, ok := matchingLevel([]byte{9}, isLevel, 5); ok {
 		t.Fatal("matchingLevel accepted an unknown pixel state")
+	}
+}
+
+// The fake clock advances 100µs for each monotonic observation. A timer
+// that wakes late is not compensated by submitting before the deadline.
+func TestWaitLiveSlotNeverEarly(t *testing.T) {
+	for _, overrun := range []time.Duration{0, 500 * time.Microsecond, 2 * time.Millisecond} {
+		start := time.Unix(0, 0)
+		clock := start
+		deadline := start.Add(100 * time.Millisecond)
+		var sleeps int
+		waitLiveSlot(deadline, func() time.Time {
+			clock = clock.Add(100 * time.Microsecond)
+			return clock
+		}, func(d time.Duration) {
+			if d <= 0 || d > 100*time.Millisecond-liveWakeGuard {
+				t.Fatalf("out-of-slot sleep %v", d)
+			}
+			sleeps++
+			clock = clock.Add(d + overrun)
+		})
+		if clock.Before(deadline) || sleeps != 1 {
+			t.Fatalf("clock=%v deadline=%v sleeps=%d", clock, deadline, sleeps)
+		}
+		if overrun > liveWakeGuard && !clock.After(deadline) {
+			t.Fatal("late wake was incorrectly erased")
+		}
 	}
 }

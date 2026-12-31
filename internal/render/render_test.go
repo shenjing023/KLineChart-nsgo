@@ -208,6 +208,10 @@ func TestFrameStateLazySubSnapshotReuse(t *testing.T) {
 	if s2.Cursor == s1.Cursor || s2.Cursor.Index != 120 {
 		t.Fatal("DirtyCursor did not refresh CursorSnapshot")
 	}
+	s3 := fs.Commit(gfx.DirtyTail, CommitInput{Cursor: *s2.Cursor})
+	if s3.Cursor != s2.Cursor {
+		t.Fatal("unchanged cursor allocated a snapshot on tail update")
+	}
 }
 
 func TestNormal250BarsCommandBudget(t *testing.T) {

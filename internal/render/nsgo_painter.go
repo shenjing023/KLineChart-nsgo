@@ -22,6 +22,9 @@ type NSGoPainter struct {
 	lastWidth                                                     float32
 	lastAlign                                                     core.TextAlign
 	lastBaseline                                                  core.TextBaseline
+	pendingClip                                                   gfx.Rect
+	clipMargin                                                    float64
+	clipPending                                                   bool
 }
 
 // NewNSGoPainter wraps d for direct screen recording.
@@ -34,6 +37,7 @@ func NewNSGoPainter(d *core.Drawing) *NSGoPainter {
 // Reset rebinds the painter to d without reallocating the dash cache buffer.
 func (p *NSGoPainter) Reset(d *core.Drawing) {
 	p.d = d
+	p.clipPending = false
 	p.clearState()
 }
 
@@ -47,24 +51,69 @@ func (p *NSGoPainter) clearState() {
 
 // Save pushes transform, clip, and drawing state.
 func (p *NSGoPainter) Save() {
+	p.flushClip()
 	p.d.Save()
 	p.clearState()
 }
 
 // Restore pops the saved state and resets local dash cache tracking.
 func (p *NSGoPainter) Restore() {
+	// A deferred clip that was never needed must not escape this save/restore scope.
+	p.clipPending = false
 	p.d.Restore()
 	p.clearState()
 }
 
 // Translate shifts subsequent drawing coordinates by (dx, dy).
 func (p *NSGoPainter) Translate(dx, dy float64) {
+	p.flushClip()
 	p.d.Translate(float32(dx), float32(dy))
 }
 
 // ClipRect intersects the active clip region with axis-aligned rectangle r.
 func (p *NSGoPainter) ClipRect(r gfx.Rect) {
+	p.flushClip()
 	p.d.BeginPath().Rect(float32(r.X), float32(r.Y), float32(r.W), float32(r.H)).Clip()
+}
+
+// deferTailClip is used only inside one live tail pane's Save/Restore. A
+// native clip can require an offscreen layer on Direct2D. If each primitive
+// stays well inside the pane, leave it out; at the first uncertain primitive
+// emit the original clip before drawing it. The margin covers antialiasing
+// and float32 coordinate conversion. Export and full plot paths never use it.
+func (p *NSGoPainter) deferTailClip(r gfx.Rect, pixelWidth float64) {
+	p.flushClip()
+	p.pendingClip = r
+	p.clipMargin = max(pixelWidth, .01)
+	p.clipPending = true
+}
+
+func (p *NSGoPainter) flushClip() {
+	if !p.clipPending {
+		return
+	}
+	r := p.pendingClip
+	p.clipPending = false
+	p.ClipRect(r)
+}
+
+func (p *NSGoPainter) checkClipBounds(x0, y0, x1, y1, strokePad float64) {
+	if !p.clipPending {
+		return
+	}
+	r := p.pendingClip
+	m := p.clipMargin + strokePad
+	if !(x0-m >= r.X && y0-m >= r.Y && x1+m <= r.Right() && y1+m <= r.Bottom()) {
+		p.flushClip()
+	}
+}
+
+func (p *NSGoPainter) checkClipRects(rects []gfx.Rect, pad float64) {
+	if p.clipPending {
+		for _, r := range rects {
+			p.checkClipBounds(min(r.X, r.Right()), min(r.Y, r.Bottom()), max(r.X, r.Right()), max(r.Y, r.Bottom()), pad)
+		}
+	}
 }
 
 func (p *NSGoPainter) syncDash(dash []float64) {
@@ -128,6 +177,7 @@ func (p *NSGoPainter) FillRects(c gfx.Color, rects []gfx.Rect) {
 	if c.Alpha() == 0 || len(rects) == 0 {
 		return
 	}
+	p.checkClipRects(rects, 0)
 	p.fill(c)
 	p.d.BeginPath()
 	for _, r := range rects {
@@ -144,6 +194,11 @@ func (p *NSGoPainter) StrokeSegments(c gfx.Color, width float64, dash []float64,
 	if c.Alpha() == 0 || width <= 0 || len(segs) == 0 {
 		return
 	}
+	if p.clipPending {
+		for _, s := range segs {
+			p.checkClipBounds(min(s.X1, s.X2), min(s.Y1, s.Y2), max(s.X1, s.X2), max(s.Y1, s.Y2), width)
+		}
+	}
 	p.syncDash(dash)
 	p.stroke(c, width)
 	p.d.BeginPath()
@@ -157,6 +212,16 @@ func (p *NSGoPainter) StrokeSegments(c gfx.Color, width float64, dash []float64,
 func (p *NSGoPainter) StrokePolyline(c gfx.Color, width float64, dash []float64, join gfx.LineJoin, pts []gfx.Point) {
 	if c.Alpha() == 0 || width <= 0 || len(pts) < 2 {
 		return
+	}
+	if p.clipPending {
+		// Two-point tail connectors have no join or protruding miter. For
+		// longer paths keep the original clip without guessing their bounds.
+		if len(pts) != 2 {
+			p.flushClip()
+		} else {
+			a, b := pts[0], pts[1]
+			p.checkClipBounds(min(a.X, b.X), min(a.Y, b.Y), max(a.X, b.X), max(a.Y, b.Y), width/2)
+		}
 	}
 	p.syncDash(dash)
 	if !p.joinKnown || join != p.lastJoin {
@@ -186,6 +251,11 @@ func (p *NSGoPainter) FillPolygon(c gfx.Color, pts []gfx.Point) {
 	if c.Alpha() == 0 || len(pts) < 3 {
 		return
 	}
+	if p.clipPending {
+		for _, pt := range pts {
+			p.checkClipBounds(pt.X, pt.Y, pt.X, pt.Y, 0)
+		}
+	}
 	p.fill(c)
 	p.d.BeginPath()
 	p.d.MoveTo(float32(pts[0].X), float32(pts[0].Y))
@@ -205,6 +275,11 @@ func (p *NSGoPainter) RoundRectPanel(rect gfx.Rect, radius float64, fill gfx.Col
 	if !doFill && !doStroke {
 		return
 	}
+	pad := 0.0
+	if doStroke {
+		pad = strokeWidth
+	}
+	p.checkClipBounds(rect.X, rect.Y, rect.Right(), rect.Bottom(), pad)
 	p.d.BeginPath()
 	if radius > 0 {
 		p.d.RoundRect(float32(rect.X), float32(rect.Y), float32(rect.W), float32(rect.H), float32(radius))
@@ -227,6 +302,7 @@ func (p *NSGoPainter) DrawText(txt string, pos gfx.Point, spec gfx.FontSpec, c g
 	if txt == "" || c.Alpha() == 0 {
 		return
 	}
+	p.flushClip() // Text bounds depend on native glyph metrics.
 	var ca core.TextAlign
 	switch align {
 	case gfx.AlignCenter:
@@ -329,6 +405,7 @@ func (p *NSGoPainter) strokeRects(c gfx.Color, width float64, rects []gfx.Rect) 
 	if len(rects) == 0 || c.Alpha() == 0 || width <= 0 {
 		return
 	}
+	p.checkClipRects(rects, width)
 	p.d.BeginPath()
 	for _, r := range rects {
 		p.d.Rect(float32(r.X), float32(r.Y), float32(r.W), float32(r.H))
