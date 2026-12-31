@@ -561,49 +561,11 @@ func (c *Chart) View() core.Node {
 				}},
 			}},
 
-			// 4. Dynamic pane legends (mounted on demand via bool signal; zero GPU surface when disabled).
-			core.Dynamic(func(_ *core.Scope) core.Node {
-				if !c.legendsMount.Get() {
-					return nil
-				}
-				return core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: []core.Node{
-					core.Canvas{Style: full, TestID: id + "-chrome", Draw: func(d *core.Drawing, _ core.Size) {
-						c.chromeRev.Get()
-						if !c.showLegends {
-							return
-						}
-						snap := c.frame.Snapshot()
-						if snap.Layout == nil {
-							return
-						}
-						px := gfx.NewPixelAlign(c.pixelRatio(), 0)
-						req := c.makeFrameRequest(render.ScopeLegends, *snap.Layout, c.activeScales(snap), px, measurer, false)
-						c.pipeline.Execute(c.recordingPainter(d), render.ScopeLegends, &req)
-					}},
-				}}
-			}),
+			// 4. Pane legends use separate narrow raster bands.
+			c.legendCanvases(id, abs, measurer),
 
-			// 5. Last price dashed line & badge (mounted on demand via bool signal; isolated on lastPriceRev).
-			core.Dynamic(func(_ *core.Scope) core.Node {
-				if !c.lastPriceMount.Get() {
-					return nil
-				}
-				return core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: []core.Node{
-					core.Canvas{Style: full, TestID: id + "-last-price", Draw: func(d *core.Drawing, _ core.Size) {
-						c.lastPriceRev.Get()
-						if !c.showLastPrice {
-							return
-						}
-						snap := c.frame.Snapshot()
-						if snap.Layout == nil {
-							return
-						}
-						px := gfx.NewPixelAlign(c.pixelRatio(), 0)
-						req := c.makeFrameRequest(render.ScopeLastPrice, *snap.Layout, c.activeScales(snap), px, measurer, false)
-						c.pipeline.Execute(c.recordingPainter(d), render.ScopeLastPrice, &req)
-					}},
-				}}
-			}),
+			// 5. Last-price line and badge share one narrow moving band.
+			c.lastPriceCanvas(id, abs, measurer),
 
 			// 6. Persistent overlays & markers (mounted on demand via bool signal; zero-size while panning).
 			core.Dynamic(func(_ *core.Scope) core.Node {
@@ -689,48 +651,11 @@ func (c *Chart) View() core.Node {
 				}}
 			}),
 
-			// 9. Fixed top OHLCV bar (mounted on demand via bool signal; zero unmount/remount on chromeRev).
-			core.Dynamic(func(_ *core.Scope) core.Node {
-				if !c.fixedTipMount.Get() {
-					return nil
-				}
-				return core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: []core.Node{
-					core.Canvas{Style: full, TestID: id + "-tooltip-fixed", Draw: func(d *core.Drawing, _ core.Size) {
-						c.chromeRev.Get()
-						snap := c.frame.Snapshot()
-						if snap.Layout == nil {
-							return
-						}
-						px := gfx.NewPixelAlign(c.pixelRatio(), 0)
-						req := c.makeFrameRequest(render.ScopeTooltip, *snap.Layout, c.activeScales(snap), px, measurer, false)
-						c.pipeline.Execute(c.recordingPainter(d), render.ScopeTooltip, &req)
-					}},
-				}}
-			}),
+			// 9. Fixed OHLCV bar uses a compact top strip.
+			c.fixedTooltipCanvas(id, abs, measurer),
 
-			// 10. Crosshair, floating tooltip & cursor axis badges (static Style to avoid per-hover layout).
-			core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: []core.Node{
-				core.Canvas{Style: full, TestID: id + "-cursor", Draw: func(d *core.Drawing, _ core.Size) {
-					c.cursorRev.Get()
-					if !c.cursor.Shown {
-						return
-					}
-					snap := c.frame.Snapshot()
-					if snap.Layout == nil {
-						return
-					}
-					px := gfx.NewPixelAlign(c.pixelRatio(), 0)
-					scope := render.ScopeCrosshair
-					if c.tooltipMode == TooltipFloating {
-						scope |= render.ScopeTooltip
-					}
-					if c.showCursorBadges {
-						scope |= render.ScopeBadges
-					}
-					req := c.makeFrameRequest(scope, *snap.Layout, c.activeScales(snap), px, measurer, false)
-					c.pipeline.Execute(c.recordingPainter(d), scope, &req)
-				}},
-			}},
+			// 10. Disjoint cursor raster bands, preserving draw order within each.
+			c.cursorCanvases(id, abs, measurer),
 		},
 	}
 }

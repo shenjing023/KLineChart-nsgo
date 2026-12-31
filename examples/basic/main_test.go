@@ -6,6 +6,7 @@ import (
 	"image/png"
 	"os"
 	"slices"
+	"strconv"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -29,7 +30,15 @@ func TestDemoPanZoomAndCrosshair(t *testing.T) {
 		t.Fatal("moving pointer re-recorded the candle canvas")
 	}
 	if filename := os.Getenv("KLINECHART_SCREENSHOT"); filename != "" {
-		writePreview(t, filename, canvas, app.Find("id:klinechart-tail"), overlay)
+		layers := []*nsgotest.View{app.Find("id:klinechart-tail"), overlay}
+		for i := 1; i <= 6; i++ {
+			for _, v := range app.Query("id:klinechart-cursor-" + strconv.Itoa(i)) {
+				if v.Drawing != nil && v.Bounds().Size.Width > 0 && v.Bounds().Size.Height > 0 {
+					layers = append(layers, v)
+				}
+			}
+		}
+		writePreview(t, filename, canvas, layers...)
 	}
 	app.Press("id:older")
 	app.Find("text:History")
@@ -56,7 +65,7 @@ func writePreview(t *testing.T, filename string, base *nsgotest.View, layers ...
 		if err != nil {
 			t.Fatal(err)
 		}
-		offset := image.Pt(int(bounds.Origin.X-frame.Origin.X), int(bounds.Origin.Y-frame.Origin.Y))
+		offset := image.Pt(int(bounds.Origin.X-frame.Origin.X+view.Style.Transform.TranslateX), int(bounds.Origin.Y-frame.Origin.Y+view.Style.Transform.TranslateY))
 		draw.Draw(background, layer.Bounds().Add(offset), layer, image.Point{}, draw.Over)
 	}
 	f, err := os.Create(filename)

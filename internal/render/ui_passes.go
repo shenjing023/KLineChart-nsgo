@@ -207,30 +207,60 @@ func PaintHoverUI(p gfx.Painter, h HoverUIPaint, px gfx.PixelAlign) {
 	}
 }
 
-func (pl *Pipeline) passLastPrice(p gfx.Painter, req *FrameRequest) {
+// lastPricePosition is shared by the full export pass and the live raster band.
+// Keeping the projection in one place avoids subtle clipping when the badge
+// clamps to the top/bottom of the price pane.
+func lastPricePosition(req *FrameRequest) (scene.AxisLayout, scene.PriceScale, float64, bool) {
 	g := req.Layout
 	store := req.Primary
 	if store == nil || store.Len() == 0 {
-		return
+		return scene.AxisLayout{}, scene.PriceScale{}, 0, false
 	}
 	pane, ok := g.PaneByID(scene.PricePane)
 	if !ok {
-		return
+		return scene.AxisLayout{}, scene.PriceScale{}, 0, false
 	}
 	ax, ok := primaryAxisForPane(pane)
 	if !ok {
-		return
+		return scene.AxisLayout{}, scene.PriceScale{}, 0, false
 	}
 	scale, ok := req.Scales[scene.AxisKey{Pane: scene.PricePane, Axis: ax.Spec.ID}]
+	if !ok {
+		return scene.AxisLayout{}, scene.PriceScale{}, 0, false
+	}
+	y := scale.Y(store.Close(store.Len()-1), ax.Top, ax.Bottom)
+	if !data.Finite(y) || y < ax.Top || y > ax.Bottom {
+		return scene.AxisLayout{}, scene.PriceScale{}, 0, false
+	}
+	return ax, scale, req.Pixel.StrokeY(y), true
+}
+
+// LastPriceRegion covers both the stroke and badge, with margin for text
+// ink and native antialiasing. The caller clips to the original chart bounds.
+func LastPriceRegion(req *FrameRequest) gfx.Rect {
+	if !hasUI(req) || !req.ShowLastPrice {
+		return gfx.Rect{}
+	}
+	ax, _, sy, ok := lastPricePosition(req)
+	if !ok {
+		return gfx.Rect{}
+	}
+	bh := min(badgeHeight, ax.Bottom-ax.Top)
+	by := min(ax.Bottom-bh, max(ax.Top, sy-bh/2))
+	const pad = 4.0
+	top := min(sy, by) - pad
+	return gfx.Rect{X: 0, Y: top, W: req.Layout.Width, H: max(sy, by+bh) + pad - top}
+}
+
+func (pl *Pipeline) passLastPrice(p gfx.Painter, req *FrameRequest) {
+	g := req.Layout
+	store := req.Primary
+	ax, scale, sy, ok := lastPricePosition(req)
 	if !ok {
 		return
 	}
 	n := store.Len()
 	bar := store.Bar(n - 1)
-	y := scale.Y(bar.Close, ax.Top, ax.Bottom)
-	if !data.Finite(y) || y < ax.Top || y > ax.Bottom {
-		return
-	}
 	ink := req.Theme.Unchanged
 	if n > 1 {
 		prior := store.Close(n - 2)
@@ -240,7 +270,6 @@ func (pl *Pipeline) passLastPrice(p gfx.Painter, req *FrameRequest) {
 			ink = req.Theme.Falling
 		}
 	}
-	sy := req.Pixel.StrokeY(y)
 	p.StrokeSegments(ink, req.Pixel.Width(), []float64{4, 3}, []gfx.Segment{
 		{X1: g.PlotLeft, Y1: sy, X2: g.PlotRight(), Y2: sy},
 	})
@@ -283,72 +312,138 @@ func BuildOHLCVLines(store *data.Store, index int, precision int, loc *time.Loca
 	}
 }
 
+// hasUI matches the early guards on Pipeline.Execute.
+func hasUI(req *FrameRequest) bool {
+	g := req.Layout
+	r := g.Time.Visible()
+	return g.PlotWidth > 0 && len(g.Panes) > 0 && r.From < r.To && req.Primary != nil && req.Primary.Len() > 0
+}
+
+// LegendRegion reserves only the measured legend ink, rounded up in horizontal
+// blocks to avoid changing canvas size whenever a digit gains/loses its width.
+func LegendRegion(req *FrameRequest, id scene.PaneID, legend LegendPaint) gfx.Rect {
+	if !hasUI(req) || !req.ShowLegends || (legend.Title == "" && len(legend.Tokens) == 0) {
+		return gfx.Rect{}
+	}
+	pane, ok := req.Layout.PaneByID(id)
+	if !ok || pane.HideLegend || pane.Bottom <= pane.Top+14 {
+		return gfx.Rect{}
+	}
+	x := 8.0
+	if legend.Title != "" {
+		x += measureWidth(req.Measurer, legend.Title, FontSmall) + 10
+	}
+	for _, tok := range legend.Tokens {
+		if legend.MaxW > 0 && x > legend.MaxW-24 {
+			break
+		}
+		x += measureWidth(req.Measurer, tok.Text, FontSmall) + 10
+	}
+	// Do not clip a long last token or title at PlotRight. Preserve
+	// the original full-chart clipping and allow ample glyph overhang.
+	const pad = 16.0
+	left := max(0, req.Layout.PlotLeft-pad)
+	width := math.Ceil((req.Layout.PlotLeft-left+x+pad)/128) * 128
+	return gfx.Rect{X: left, Y: pane.Top + legendTopOffset - 12, W: width, H: 36}
+}
+
+// FixedTooltipRegion covers the fixed OHLCV row and its text ink margin.
+func FixedTooltipRegion(req *FrameRequest) gfx.Rect {
+	if !hasUI(req) || req.TooltipMode != TooltipFixed {
+		return gfx.Rect{}
+	}
+	return gfx.Rect{X: 0, Y: fixedTooltipY - 8, W: req.Layout.Width, H: fixedTooltipH + 16}
+}
+
 func (pl *Pipeline) passLegends(p gfx.Painter, req *FrameRequest) {
 	if req.Model == nil || req.Primary == nil || req.Primary.Len() == 0 {
 		return
 	}
+	for _, pane := range req.Layout.Panes {
+		pl.PaintPaneLegend(p, req, pane.ID)
+	}
+}
+
+// PaneLegend returns the text shared by screen and export. The live view can
+// calculate its raster bounds without formatting the same tokens a second time.
+func (pl *Pipeline) PaneLegend(req *FrameRequest, id scene.PaneID) (LegendPaint, bool) {
+	if !hasUI(req) || !req.ShowLegends || req.Model == nil {
+		return LegendPaint{}, false
+	}
 	g := req.Layout
+	pane, ok := g.PaneByID(id)
+	if !ok || pane.HideLegend || pane.Bottom <= pane.Top+14 {
+		return LegendPaint{}, false
+	}
 	idx := req.Primary.Len() - 1
 	if req.Cursor.Shown && req.Cursor.Index >= 0 && req.Cursor.Index < req.Primary.Len() {
 		idx = req.Cursor.Index
 	}
 	pl.seriesBuf = req.Model.SeriesInto(pl.seriesBuf)
 	series := pl.seriesBuf
-	for _, pane := range g.Panes {
-		if pane.HideLegend || pane.Bottom <= pane.Top+14 {
+	var tokens []TextSpan
+	paletteIdx := 0
+	for _, spec := range series {
+		if spec.Hidden || spec.Pane != pane.ID {
 			continue
 		}
-		var tokens []TextSpan
-		paletteIdx := 0
-		for _, spec := range series {
-			if spec.Hidden || spec.Pane != pane.ID {
-				continue
-			}
-			style := req.SeriesStyles[spec.ID]
-			col := style.Color
-			if col == 0 {
-				col = DefaultSeriesPalette[paletteIdx%len(DefaultSeriesPalette)]
-			}
-			paletteIdx++
-			if style.HideInLegend {
-				continue
-			}
-			switch spec.Source.Kind {
-			case scene.SourceComputeNode:
-				if req.Compute == nil {
-					continue
-				}
-				if out := req.Compute.Output(spec.Source.Node); out != nil && idx < out.Len() {
-					v := out.Value(idx, spec.Source.Output)
-					if data.Finite(v) {
-						lbl := style.Label
-						if lbl == "" {
-							lbl = string(spec.ID)
-						}
-						tokens = append(tokens, TextSpan{
-							Text:  fmt.Sprintf("%s %s", lbl, FormatShortNumber(v)),
-							Color: col,
-						})
-					}
-				}
-			case scene.SourcePrimaryVolume:
-				tokens = append(tokens, TextSpan{
-					Text:  "VOL " + FormatVolume(req.Primary.Volume(idx)),
-					Color: req.Theme.Muted,
-				})
-			case scene.SourcePrimaryOHLC, scene.SourceCompareStore:
-			}
+		style := req.SeriesStyles[spec.ID]
+		col := style.Color
+		if col == 0 {
+			col = DefaultSeriesPalette[paletteIdx%len(DefaultSeriesPalette)]
 		}
-		p.Save()
-		p.Translate(g.PlotLeft, pane.Top+legendTopOffset)
-		PaintLegend(p, LegendPaint{
-			Title:  pane.Label,
-			Tokens: tokens,
-			FG:     req.Theme.Muted,
-			MaxW:   g.PlotWidth,
-		}, req.Measurer)
-		p.Restore()
+		paletteIdx++
+		if style.HideInLegend {
+			continue
+		}
+		switch spec.Source.Kind {
+		case scene.SourceComputeNode:
+			if req.Compute == nil {
+				continue
+			}
+			if out := req.Compute.Output(spec.Source.Node); out != nil && idx < out.Len() {
+				v := out.Value(idx, spec.Source.Output)
+				if data.Finite(v) {
+					lbl := style.Label
+					if lbl == "" {
+						lbl = string(spec.ID)
+					}
+					tokens = append(tokens, TextSpan{
+						Text:  fmt.Sprintf("%s %s", lbl, FormatShortNumber(v)),
+						Color: col,
+					})
+				}
+			}
+		case scene.SourcePrimaryVolume:
+			tokens = append(tokens, TextSpan{
+				Text:  "VOL " + FormatVolume(req.Primary.Volume(idx)),
+				Color: req.Theme.Muted,
+			})
+		case scene.SourcePrimaryOHLC, scene.SourceCompareStore:
+		}
 	}
+	return LegendPaint{Title: pane.Label, Tokens: tokens, FG: req.Theme.Muted, MaxW: g.PlotWidth}, true
+}
+
+// PaintPaneLegend records a single pane with the same text/layout as export.
+func (pl *Pipeline) PaintPaneLegend(p gfx.Painter, req *FrameRequest, id scene.PaneID) {
+	legend, ok := pl.PaneLegend(req, id)
+	if !ok {
+		return
+	}
+	PaintLegendInBand(p, req, id, legend)
+}
+
+// PaintLegendInBand translates a previously prepared legend to its chart origin.
+func PaintLegendInBand(p gfx.Painter, req *FrameRequest, id scene.PaneID, legend LegendPaint) {
+	pane, ok := req.Layout.PaneByID(id)
+	if !ok {
+		return
+	}
+	p.Save()
+	p.Translate(req.Layout.PlotLeft, pane.Top+legendTopOffset)
+	PaintLegend(p, legend, req.Measurer)
+	p.Restore()
 }
 
 func (pl *Pipeline) passTooltip(p gfx.Painter, req *FrameRequest) {
