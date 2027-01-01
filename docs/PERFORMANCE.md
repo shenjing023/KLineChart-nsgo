@@ -72,6 +72,64 @@ powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1 -Quick
 powershell -ExecutionPolicy Bypass -File .\scripts\run_winbench.ps1
 ```
 
+### Windows 独立诊断
+
+在仓库根目录执行以下命令，只运行无窗口测试并构建 `winbench-diagnostic.exe`。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build_winbench_diagnostic.ps1
+```
+
+脚本校验 NSGo v0.8.0 的模块校验和，在临时副本插入计时点。版本或源码位置不匹配时构建失败。常规构建通过编译期常量移除记录调用。
+
+下列命令会启动窗口、控制鼠标并采集屏幕像素，仅在桌面空闲时执行。每次运行一个场景，`-out` 必须指向新文件。
+
+```powershell
+.\winbench-diagnostic.exe -profile baseline -out winbench-diagnostic-baseline-run-1.json
+.\winbench-diagnostic.exe -profile features -out winbench-diagnostic-features-run-1.json
+```
+
+诊断版保留原评分，固定 `official_fixture=false`。用 `live_events` 找到超时的 `index`，在 `diagnostic.events` 的 `live.origin` 之后查看相同序号。各阶段从 0 编号，未关联的事件为 -1。`ms` 自诊断启动计时，减去 `live.origin` 的值可与实时计划对齐。原始计数值为 `qpc`，频率为 `diagnostic.qpc_hz`。
+
+| 事件 | 观测内容 |
+| --- | --- |
+| `live.wake`、`live.submit`、`engine.received`、`update.done` | 唤醒、投递、引擎接收、UpdateBar 返回 |
+| `post.callback.end`、`commit.begin/end`、`mount.queue`、`apply.begin/end` | Post 回调结束、响应式提交、批次入队、窗口应用批次 |
+| `frame.begin`、`draw.begin`、`enddraw.begin/end`、`draw.end`、`present.begin/end` | 窗口帧处理、BeginDraw 到 EndDraw 前的绘制区间、EndDraw 调用耗时、完整绘制区间、交换链呈现调用。非零 HRESULT 存在 `result` 中 |
+| `bitblt.begin/end`、`probe.miss/match/timeout` | 每次屏幕读取及目标像素判定。`live.before` 和 `live.refresh` 后的读取用于确认前态 |
+
+原生事件按提交序号 `seq` 关联。多次提交合并成一帧时，绘制记录采用当时已应用的最新序号。Present 返回与像素读回分开记录，两者之间仍包含桌面合成和探针等待。若 `diagnostic.dropped` 非零，程序保存已有事件并以失败状态退出。
+
+`draw.begin` 在 BeginDraw 调用前记录，`enddraw.begin` 在 EndDraw 调用前记录，`enddraw.end` 在 EndDraw 返回后记录。绘制与 EndDraw 的毫秒数分别按 `enddraw.begin.ms - draw.begin.ms` 和 `enddraw.end.ms - enddraw.begin.ms` 计算。`draw.end.ms - draw.begin.ms` 给出完整绘制区间。`post.callback.end` 表示 Post 回调返回，后续批次提交记录在 `commit.begin/end`。
+
+#### 呈现与首次未命中
+
+每次 `bitblt.end` 和主窗口成功的 `present.end` 都附带 `dwm`。其中 `vblank_qpc`、`compose_qpc`、`refresh_period_qpc` 和帧计数来自 [DWM 合成统计](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/ns-dwmapi-dwm_timing_info)。Windows 8.1 起[查询要求传入空窗口句柄](https://learn.microsoft.com/en-us/windows/win32/api/dwmapi/nf-dwmapi-dwmgetcompositiontiminginfo)，这些值描述整个桌面。仅使用 `result=0` 且对应时间字段有效的记录。用 `(read_qpc - qpc) × 1000 / qpc_hz` 查看事件记录到查询完成的间隔。
+
+主窗口的 `present.end.dxgi` 记录交换链编号 `chain` 和提交编号 `present_id`。按[翻转模型的呈现统计](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/dxgi-flip-model)回查，`latest` 为本次查询返回的原始帧，`displayed` 只在相同交换链和提交编号匹配后填入。释放交换链前再读一次 `dxgi.final`。统计中断、缺失或编号不匹配时以原始返回码和记录为准，缺少 `displayed` 表示未取得对应证据。
+
+实际呈现刷新序号见 `displayed.present_refresh_count`。在固定刷新率且显示器与 DWM 时基一致时，`estimated_display_qpc` 以 `sync_qpc` 加上两次刷新序号之差乘以刷新周期估算。对比该值与首次 `bitblt.end.qpc` 可分析采样相位。原始 QPC 时间戳换算为相对毫秒时，先减 `diagnostic.origin_qpc`，再乘 1000 除以 `diagnostic.qpc_hz`。诊断程序不调用 DwmFlush 等待合成。
+
+每个目标仅在第一次 `probe.miss` 写入 `pixels`。保留第一次读取的缓冲区，重试使用独立缓冲区，计时结束后统计与前态相比的变化，不保存图片。BGR 三通道绝对差之和大于 9 计为变化。查看 `changed_pixels`、`changed_rows`、`qualified_rows` 和 `sampled_changes` 可分别得到变化像素总数、变化行数、达到每行门槛的行数和按步长采样的变化数。拖动要求至少 10 行各变化 12 个像素，首帧要求 16 行各变化 15 个像素，悬停按步长 2 至少变化 12 个像素。实时阶段仍按前态与八档量柱判定。零变化显式写入，后续重试不覆盖首次结果。
+
+#### 额外提交来源与 Direct2D 回放
+
+2026-12-31 13:00 的两轮旧诊断记录中，544 个交互目标有 7 个在前态读取期间出现额外提交，其中 6 个超时。排除手势切换后，466 个连续同类输入间隔共有 21 个额外提交。按下一次首次读取记录的 DWM 刷新周期折算到最近一次垂直消隐，21 个提交集中在刷新后 1.31–3.22 ms。旧记录未保存触发消息。
+
+新诊断版在 `diagnostic.events` 中记录以下关联。事件引用 `before`、`cause` 从 1 开始，读取数组时减 1。缺失引用表示未关联。
+
+1. 筛选有 `before` 的 `mount.queue`，由 `before` 找到前态采集所属阶段和目标序号。再按 `seq` 找出同批 `engine.dispatch` 及 `canvas.invalidate`，后者带有画布 `test_id` 和原生视图编号。一次提交可包含多条消息。
+2. 从 `engine.dispatch` 沿 `cause` 查 `engine.enqueue`、`mouse.message` 和 `mouse.send`。注入时用 `dwExtraInfo` 标识本次运行的输入，其余来源按 [Windows 输入消息来源](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getcurrentinputmessagesource)记录。发送坐标为屏幕像素，接收坐标为客户区像素。合并掉的入队消息没有派发记录。
+3. `cursor.unchanged` 表示输入未产生平移且光标快照未变，图表已清除重复的光标失效标记。该事件能关联到对应分发，即使本轮没有提交。其他图层的失效标记继续生效。
+4. `draw.end.frame` 包含本次变化像素面积 `changed_pixels`、含前帧损伤的绘制面积 `drawn_pixels`、画布调用数 `canvas_calls`、新录制命令列表次数 `list_recordings` 和使用离屏图像的底图调用次数 `plot_bitmap_calls`。面积按损伤矩形计算，与 `probe.miss.pixels` 中的采样差异分开统计。
+5. `canvas.end` 对应一次画布调用。用 `test_id` 区分底图、平移条带和各个光标分区。同一帧可能多次回放同一画布。按 `(qpc - canvas.start_qpc) × 1000 / qpc_hz` 计算调用耗时，包含录制与回放命令的 CPU 侧耗时。主目标 EndDraw 单独计时。二者均为调用端经过时间。
+6. `canvas.ops` 是外层命令数，`bitmap` 表示引用离屏图像，`list_draws` 是实际命令列表绘制次数，`recordings` 是新录制尝试数。列表绘制且本次无录制说明列表复用。位图引用和列表复用分别统计。`pixels` 对应视图绘制边界与当前绘制区域、窗口的交集，未知为 -1。各层可以重叠，面积不宜累加为帧损伤。
+7. `drag.submit` 和 `hover.submit` 分别关联下一次注入。仅沿鼠标消息、入队、派发链为对应提交及帧补充 `phase` 和 `index`。同一提交关联多个不同目标时保留原始派发信息，整帧不指定单一目标。
+
+Windows 在历史视窗缓存底图。最新视窗仅在图例和最新价同时打开并有有效末根切片时选择底图缓存。平移期间按需挂载 PanSlab，在像素对齐的平移中复用位图。分数像素平移、覆盖绘图、测距或标记使用矢量条带。结束拖动后卸载条带。缓存限单边 8,192 物理像素、总面积 800 万像素。自定义成交量样式、超预算尺寸回退到矢量绘制。导出不使用屏幕缓存。
+
+无窗口测试 `TestWindowsRetainedPlot` 和 `TestWindowsHistoryAndPanCache` 在 100%、125%、150%、200% 对比局部画布位图和原始绘图的 RGBA，并检查复用、回退和卸载。`TestRepeatedMouseMoveRetainsDrawings` 验证同坐标悬停和拖动不重录。
+
 ## v0.2 实机复测契约
 
 `scripts/run_winbench.ps1` 默认跑对照和 v0.2 功能场景，各 3 轮。`-Profile baseline`

@@ -18,6 +18,7 @@ import (
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
 	klinechart "github.com/shenjing023/KLineChart-nsgo"
+	"github.com/shenjing023/KLineChart-nsgo/cmd/winbench/diag"
 )
 
 const (
@@ -137,12 +138,14 @@ type processMemoryCounters struct {
 }
 
 type screenProbe struct {
-	screenDC uintptr
-	memDC    uintptr
-	bmp      uintptr
-	oldBmp   uintptr
-	pixels   []byte
-	w, h     int
+	retry     []byte
+	firstMiss int
+	screenDC  uintptr
+	memDC     uintptr
+	bmp       uintptr
+	oldBmp    uintptr
+	pixels    []byte
+	w, h      int
 }
 
 func newScreenProbe(w, h int) (*screenProbe, error) {
@@ -180,7 +183,7 @@ func newScreenProbe(w, h int) (*screenProbe, error) {
 		return nil, errors.New("CreateDIBSection failed")
 	}
 	oldBmp, _, _ := procSelectObject.Call(memDC, bmp)
-	return &screenProbe{
+	p := &screenProbe{
 		screenDC: screenDC,
 		memDC:    memDC,
 		bmp:      bmp,
@@ -188,7 +191,11 @@ func newScreenProbe(w, h int) (*screenProbe, error) {
 		pixels:   unsafe.Slice((*byte)(bits), w*h*4),
 		w:        w,
 		h:        h,
-	}, nil
+	}
+	if diag.Enabled {
+		p.retry = make([]byte, w*h*4)
+	}
+	return p, nil
 }
 
 func (p *screenProbe) Close() {
@@ -210,10 +217,12 @@ func (p *screenProbe) Close() {
 }
 
 func (p *screenProbe) Capture(screenX, screenY int, dst []byte) error {
+	diag.Mark("bitblt.begin", -1)
 	ret, _, _ := procBitBlt.Call(
 		p.memDC, 0, 0, uintptr(p.w), uintptr(p.h),
 		p.screenDC, uintptr(screenX), uintptr(screenY), srcCopy,
 	)
+	diag.Mark("bitblt.end", -1)
 	if ret == 0 {
 		return errors.New("BitBlt from screen DC failed")
 	}
@@ -364,6 +373,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "fixture needs at least 250 bars, positive drag duration and live tick count")
 		os.Exit(2)
 	}
+	if diag.Enabled {
+		if err := startDiagnostic(*outFile); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+	}
 
 	// Improve Windows sleep precision from ~15.6ms to ~1ms during measurement.
 	_, _, _ = procTimeBeginPeriod.Call(1)
@@ -439,6 +454,10 @@ func main() {
 }
 
 func finishAndExit(report runReport, err error, outFile string) {
+	if diag.Enabled {
+		finishDiagnostic(report, err)
+		return
+	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[winbench] FAILED: %v\n", err)
 		os.Exit(1)
@@ -545,7 +564,7 @@ func executeBenchmark(
 	rep.DPI = dpi
 	rep.ScalePercent = int(math.Round(scale * 100))
 	rep.MonitorDevice, rep.MonitorRefreshHz = monitorRefresh(hwnd)
-	rep.OfficialFixture = rep.MonitorRefreshHz == 60 && dpi == 144 && cw == benchWindowWidth*3/2 && ch == benchWindowHeight*3/2 &&
+	rep.OfficialFixture = !diag.Enabled && rep.MonitorRefreshHz == 60 && dpi == 144 && cw == benchWindowWidth*3/2 && ch == benchWindowHeight*3/2 &&
 		len(bars) == benchBarCount && dragSec == 30 && liveTicks == 300
 
 	// Wait briefly for empty "No data" frame to settle cleanly.
@@ -569,6 +588,7 @@ func executeBenchmark(
 	afterMain := make([]byte, mainW*mainH*4)
 
 	// Measure baseline BitBlt overhead (average of 5 captures).
+	diag.Mark("calibration", -1)
 	tCal := time.Now()
 	for range 5 {
 		if err := mainProbe.Capture(mainX, mainY, beforeMain); err != nil {
@@ -580,11 +600,13 @@ func executeBenchmark(
 	// -------------------------------------------------------------------------
 	// Phase 1: First Frame (in-memory 100k bars -> visible candles on screen)
 	// -------------------------------------------------------------------------
+	diag.Mark("first.before", -1)
 	if err := mainProbe.Capture(mainX, mainY, beforeMain); err != nil {
 		return rep, err
 	}
 	t0 := time.Now()
 	setDone := make(chan error, 1)
+	diag.Mark("first.submit", -1)
 	cx.Post(func() {
 		err := c.SetData(bars)
 		if err == nil {
@@ -593,17 +615,25 @@ func executeBenchmark(
 		setDone <- err
 	})
 
+	firstRead := afterMain
 	firstFrameDeadline := time.Now().Add(10 * time.Second)
 	var firstFrameDur time.Duration
 	for time.Now().Before(firstFrameDeadline) {
-		if err := mainProbe.Capture(mainX, mainY, afterMain); err != nil {
+		if err := mainProbe.Capture(mainX, mainY, firstRead); err != nil {
 			return rep, err
 		}
-		if changedRows(beforeMain, afterMain, mainW, 15) >= 16 {
+		if changedRows(beforeMain, firstRead, mainW, 15) >= 16 {
 			firstFrameDur = time.Since(t0)
+			diag.Mark("probe.match", -1)
 			break
 		}
+		if diag.Enabled {
+			firstRead = mainProbe.miss()
+		}
 		time.Sleep(1 * time.Millisecond)
+	}
+	if diag.Enabled {
+		mainProbe.finishProbe("first", beforeMain, afterMain, 15, 1)
 	}
 	if err := <-setDone; err != nil {
 		return rep, fmt.Errorf("SetData failed: %w", err)
@@ -664,16 +694,21 @@ func executeBenchmark(
 		// First move exceeds PanActivation (6 logical points) to engage pan.
 		curX += dir * stepPx
 		for s := 0; s < 8 && time.Now().Before(dragEnd); s++ {
+			diag.Mark("drag.before", dragTargets)
 			if err := mainProbe.Capture(mainX, mainY, beforeMain); err != nil {
 				sendMouse(curX, midY, mouseEventMove|mouseEventLeftUp)
 				return rep, err
 			}
 			dragTargets++
 			tStep := time.Now()
+			diag.Mark("drag.submit", dragTargets-1)
 			sendMouse(curX, midY, mouseEventMove)
 			lat, ok, perr := waitForPixels(mainProbe, mainX, mainY, afterMain, tStep, 140*time.Millisecond, func(b []byte) bool {
 				return changedRows(beforeMain, b, mainW, 12) >= 10
 			})
+			if diag.Enabled {
+				mainProbe.finishProbe("drag", beforeMain, afterMain, 12, 1)
+			}
 			if perr != nil {
 				sendMouse(curX, midY, mouseEventMove|mouseEventLeftUp)
 				return rep, perr
@@ -699,6 +734,7 @@ func executeBenchmark(
 
 		// Sub-phase 2B: Crosshair hover across distinct candle columns
 		for s := 0; s < 6 && time.Now().Before(dragEnd); s++ {
+			diag.Mark("hover.before", hoverTargets)
 			hx := int(origin.X) + int(float64(plotW)*(0.26+float64(s)*0.07))
 			hy := int(origin.Y) + int(float64(ch)*(0.24+float64(s%3)*0.11))
 			if err := mainProbe.Capture(mainX, mainY, beforeMain); err != nil {
@@ -706,10 +742,14 @@ func executeBenchmark(
 			}
 			hoverTargets++
 			tStep := time.Now()
+			diag.Mark("hover.submit", hoverTargets-1)
 			sendMouse(hx, hy, mouseEventMove)
 			lat, ok, perr := waitForPixels(mainProbe, mainX, mainY, afterMain, tStep, 120*time.Millisecond, func(b []byte) bool {
 				return changedPixels(beforeMain, b, 2) >= 12
 			})
+			if diag.Enabled {
+				mainProbe.finishProbe("hover", beforeMain, afterMain, 1, 2)
+			}
 			if perr != nil {
 				return rep, perr
 			}
@@ -806,12 +846,14 @@ func executeBenchmark(
 	// The previous-state precondition capture runs outside the scheduled to
 	// submission window: once before the clock starts and then right after
 	// each event, while the screen still shows the observed state.
+	diag.Mark("live.before", 0)
 	preStart := time.Now()
 	if err := tailProbe.Capture(tailX, tailY, beforeTail); err != nil {
 		return rep, err
 	}
 	preEnd := time.Now()
 	liveStart := time.Now()
+	diag.Mark("live.origin", -1)
 	elapsed := func() float64 { return float64(time.Since(liveStart).Nanoseconds()) / 1e6 }
 	beforeCaptureStart := float64(preStart.Sub(liveStart).Nanoseconds()) / 1e6
 	beforeCaptureEnd := float64(preEnd.Sub(liveStart).Nanoseconds()) / 1e6
@@ -837,8 +879,10 @@ func executeBenchmark(
 		tickDone := make(chan error, 1)
 		waitLiveSlot(scheduled, time.Now, time.Sleep)
 		wake := elapsed()
+		diag.Mark("live.wake", k)
 		e.WakeMs = &wake
 		if time.Since(scheduled) >= 100*time.Millisecond {
+			diag.Mark("live.expired", k)
 			e.Status = "expired_slot"
 			events = append(events, e)
 			continue
@@ -846,17 +890,23 @@ func executeBenchmark(
 		tInput := time.Now()
 		submitted := elapsed()
 		e.SubmittedMs = &submitted
+		diag.Mark("live.submit", k)
 		cx.Post(func() {
+			diag.Mark("engine.received", k)
 			received := elapsed()
 			e.EngineReceivedMs = &received
 			err := c.UpdateBar(tickBar)
 			done := elapsed()
+			diag.Mark("update.done", k)
 			e.UpdateDoneMs = &done
 			tickDone <- err
 		})
 		lat, ok, perr := waitForPixels(tailProbe, tailX, tailY, afterTail, tInput, 90*time.Millisecond, func(b []byte) bool {
 			return e.PreviousStateOK && isLevel(b, current)
 		})
+		if diag.Enabled {
+			tailProbe.finishProbe("live", beforeTail, afterTail, 1, 1)
+		}
 		select {
 		case err := <-tickDone:
 			if err != nil {
@@ -885,6 +935,7 @@ func executeBenchmark(
 			previous = prevLevel
 		}
 		events = append(events, e)
+		diag.Mark("live.refresh", k)
 		beforeCaptureStart = elapsed()
 		if err := tailProbe.Capture(tailX, tailY, beforeTail); err != nil {
 			return rep, err
@@ -921,9 +972,14 @@ func waitForPixels(
 			return 0, false, err
 		}
 		if match(after) {
+			diag.Mark("probe.match", -1)
 			return time.Since(t0), true, nil
+		}
+		if diag.Enabled {
+			after = probe.miss()
 		}
 		time.Sleep(1 * time.Millisecond)
 	}
+	diag.Mark("probe.timeout", -1)
 	return 0, false, nil
 }

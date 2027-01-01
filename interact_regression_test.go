@@ -435,6 +435,52 @@ func TestToolHoverDoesNotFreezeDuringRetainedPan(t *testing.T) {
 	}
 }
 
+func TestRepeatedMouseMoveRetainsDrawings(t *testing.T) {
+	bars := makeTestBars(500)
+	var c *Chart
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		c = New(cx, Options{Height: 500, TestID: "repeat"})
+		if err := c.SetData(bars); err != nil {
+			t.Fatal(err)
+		}
+		c.SetPaneLegendsVisible(true)
+		c.SetCursorAxisBadgesVisible(true)
+		return c.View()
+	}, nsgotest.Size(1000, 500))
+	app.Post(func() { c.PanBars(-80) })
+	app.Settle()
+	const selector = "id:repeat"
+	pt := core.Point{X: 400, Y: 160}
+	for _, drag := range []bool{false, true} {
+		if drag {
+			app.MouseDownAt(selector, pt, core.MouseButtonLeft)
+			pt.X += 36
+		}
+		app.HoverAt(selector, pt)
+		var slab *core.Drawing
+		if drag {
+			slab = app.Find(selector + "-pan").Drawing
+		}
+		cursor := app.Find(selector + "-cursor").Drawing
+		if cursor == nil || len(cursor.Ops) == 0 {
+			t.Fatal("expected a visible cursor")
+		}
+		base := app.Find(selector + "-plot").Drawing
+		for range 6 {
+			app.HoverAt(selector, pt)
+		}
+		if app.Find(selector+"-cursor").Drawing != cursor || app.Find(selector+"-plot").Drawing != base || (drag && app.Find(selector+"-pan").Drawing != slab) {
+			t.Errorf("unchanged pointer re-recorded a drawing, dragging=%v", drag)
+		}
+		pt.Y++
+		app.HoverAt(selector, pt)
+		if app.Find(selector+"-cursor").Drawing == cursor {
+			t.Fatal("vertical move did not update cursor")
+		}
+	}
+	app.MouseUpAt(selector, pt, core.MouseButtonLeft)
+}
+
 func TestWheelIsConsumedOnlyWhenChartHandlesIt(t *testing.T) {
 	bars := makeTestBars(300)
 	var c *Chart

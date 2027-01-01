@@ -291,6 +291,9 @@ func (c *Chart) applyInteractResult(res interact.EventResult) {
 			c.cursor = next
 			c.broadcastCursor()
 			res.Dirty |= gfx.DirtyCursor
+		} else if res.PanDeltaBars == 0 {
+			// A stationary pointer can receive another move while the window repaints.
+			res.Dirty &^= gfx.DirtyCursor
 		}
 	}
 	if res.Dirty != 0 {
@@ -446,29 +449,7 @@ func (c *Chart) View() core.Node {
 		Children: []core.Node{
 			// 1. Base plot canvas (Background + Grid + Y Axes + Series + TimeAxis; never touched by cursor/hover/tail).
 			core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: []core.Node{
-				core.Canvas{Style: full, TestID: id + "-plot", Label: c.options.Label, Draw: func(d *core.Drawing, _ core.Size) {
-					c.baseRev.Get()
-					snap := c.frame.Snapshot()
-					if snap.Layout == nil {
-						snap = c.frame.Commit(gfx.DirtyAll, c.commitInput())
-					}
-					if snap.Layout == nil {
-						return
-					}
-					px := gfx.NewPixelAlign(c.pixelRatio(), 0)
-					scope := render.ScopeBasePlot
-					if c.panSlab != nil {
-						scope = render.ScopeBasePlotPanning
-					}
-					req := c.makeFrameRequest(scope, *snap.Layout, c.activeScales(snap), px, measurer, false)
-					if c.panSlab == nil {
-						if tile := render.ComputeTailRegion(*snap.Layout, c.store.Len()); tile.Valid {
-							req.Tail.BaseTailClipActive = true
-							req.Tail.BaseTailClipX = tile.Left
-						}
-					}
-					c.pipeline.Execute(c.recordingPainter(d), scope, &req)
-				}},
+				c.plotCanvas(id+"-plot", full, measurer),
 			}},
 
 			// 2. Narrow tail canvas (positioned at PlotLeft + tile.Left with aligned PixelAlign.OffsetX).
@@ -535,30 +516,7 @@ func (c *Chart) View() core.Node {
 				}
 				return s
 			}, Children: []core.Node{
-				core.Canvas{TestID: id + "-pan", StyleFunc: func() core.Style {
-					c.panTransformRev.Get()
-					c.panSlabRev.Get()
-					s := core.Style{Position: core.Absolute, Top: core.Pt(0), Left: core.Pt(0), Height: core.Pct(100), Width: core.Pt(0)}
-					if c.panSlab != nil {
-						if snap := c.frame.Snapshot(); snap.Layout != nil {
-							s.Width = core.Pt(core.Points(c.panSlab.Layout.PlotWidth))
-							x := snap.Layout.Time.X(c.panSlab.FirstU)
-							s.Transform = core.Transform{TranslateX: core.Points(x)}
-						}
-					}
-					return s
-				}, Draw: func(d *core.Drawing, _ core.Size) {
-					c.panSlabRev.Get()
-					c.overlayRev.Get()
-					if c.panSlab == nil {
-						return
-					}
-					slabLayout := c.panSlab.Layout
-					slabLayout.PlotLeft = 0
-					px := gfx.NewPixelAlign(c.pixelRatio(), c.panSlab.Layout.PlotLeft)
-					req := c.makeFrameRequest(render.ScopePanSlab, slabLayout, c.panSlab.Scales, px, measurer, false)
-					c.pipeline.Execute(c.recordingPainter(d), render.ScopePanSlab, &req)
-				}},
+				c.panCanvas(id+"-pan", measurer),
 			}},
 
 			// 4. Pane legends use separate narrow raster bands.
