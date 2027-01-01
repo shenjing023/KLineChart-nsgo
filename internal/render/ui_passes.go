@@ -515,7 +515,7 @@ func (pl *Pipeline) passCrosshair(p gfx.Painter, req *FrameRequest) {
 	sx := req.Pixel.StrokeX(cx)
 	pl.segs = pl.segs[:0]
 	pl.segs = append(pl.segs, gfx.Segment{X1: sx, Y1: g.Top(), X2: sx, Y2: g.Bottom()})
-	if !cur.Remote && cur.Y >= g.Top() && cur.Y <= g.Bottom() {
+	if !cur.Remote && !cur.TimeOnly && cur.Y >= g.Top() && cur.Y <= g.Bottom() {
 		sy := req.Pixel.StrokeY(cur.Y)
 		pl.segs = append(pl.segs, gfx.Segment{X1: g.PlotLeft, Y1: sy, X2: g.PlotRight(), Y2: sy})
 	}
@@ -544,7 +544,7 @@ func (pl *Pipeline) passCursorBadges(p gfx.Painter, req *FrameRequest) {
 		})
 	}
 	// Value badge on the active pane's primary axis.
-	if cur.Remote {
+	if cur.Remote || cur.TimeOnly {
 		return
 	}
 	pane, ok := g.PaneByID(cur.Pane)
@@ -552,6 +552,15 @@ func (pl *Pipeline) passCursorBadges(p gfx.Painter, req *FrameRequest) {
 		return
 	}
 	ax, ok := primaryAxisForPane(pane)
+	if cur.Axis != "" {
+		ok = false
+		for _, a := range pane.Axes {
+			if a.Spec.ID == cur.Axis {
+				ax, ok = a, true
+				break
+			}
+		}
+	}
 	if !ok {
 		return
 	}

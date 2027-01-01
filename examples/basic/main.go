@@ -2,6 +2,8 @@
 package main
 
 import (
+	"flag"
+	"fmt"
 	"math"
 	"time"
 
@@ -11,7 +13,9 @@ import (
 	klinechart "github.com/shenjing023/KLineChart-nsgo"
 )
 
-func main() { nsgo.Run(Root, nsgo.WindowSize(920, 610)) }
+var readout = flag.Bool("readout", false, "show host cursor and confirmed click readouts")
+
+func main() { flag.Parse(); nsgo.Run(Root, nsgo.WindowSize(920, 610)) }
 
 func Root(cx *core.Scope) core.Node {
 	chart := klinechart.New(cx, klinechart.Options{Height: 440})
@@ -43,13 +47,32 @@ func Root(cx *core.Scope) core.Node {
 	if err := chart.SetData(bars[initialOffset:initialEnd]); err != nil {
 		panic(err)
 	}
+	var read core.Node = core.View{}
+	if *readout {
+		clicks := core.NewSignal(cx, 0)
+		chart.OnBarClick(func(e klinechart.BarClick) {
+			cx.Post(func() {
+				if chart.Generation() == e.Generation {
+					clicks.Update(func(n int) int { return n + 1 })
+				}
+			})
+		})
+		read = core.Text{TestID: "host-readout", Style: core.Style{Color: core.RGBA(0xe8effc, 1)}, ContentFunc: func() string {
+			n := clicks.Get()
+			s, ok := chart.Crosshair()
+			if !ok {
+				return fmt.Sprintf("Clicks: %d", n)
+			}
+			return fmt.Sprintf("Clicks: %d | #%d  O %.2f H %.2f L %.2f C %.2f V %.0f | axis %.2f", n, s.Index, s.Bar.Open, s.Bar.High, s.Bar.Low, s.Bar.Close, s.Bar.Volume, s.Value)
+		}}
+	}
 	return core.Scroll{
 		Style: core.Style{Width: core.Pct(100), Height: core.Pct(100), Background: core.RGBA(0x0b111a, 1)},
 		Children: []core.Node{
 			core.View{Style: core.Style{Width: core.Pct(100), Padding: core.All(14), Gap: 8}, Children: []core.Node{
 				core.Text{Content: "KLineChart for NSGo", Style: core.Style{FontSize: 21, FontWeight: 600, Color: core.RGBA(0xe8effc, 1)}},
 				core.Text{Content: "Simulated daily data · Hover for OHLCV · Drag to browse · Wheel to zoom", Style: core.Style{FontSize: 13, Color: core.RGBA(0xa5b3c8, 1)}},
-				chart.View(),
+				chart.View(), read,
 				core.View{Style: core.Style{Direction: core.Row, Gap: 8, Wrap: core.Wrap}, Children: []core.Node{
 					ui.Button{Text: "Older", TestID: "older", OnPress: func() { chart.PanBars(-15) }},
 					ui.Button{Text: "Load history", TestID: "history", OnPress: loadOlder,

@@ -1,0 +1,15 @@
+goos: windows
+goarch: amd64
+pkg: github.com/shenjing023/KLineChart-nsgo
+cpu: AMD Ryzen 7 7735H with Radeon Graphics
+BenchmarkFocusBar100K/alternate-4         	    1000	      4088 ns/op	     791 B/op	       4 allocs/op
+BenchmarkFocusBar100K/alternate-4         	    1000	      3710 ns/op	     784 B/op	       4 allocs/op
+BenchmarkFocusBar100K/alternate-4         	    1000	      3197 ns/op	     784 B/op	       4 allocs/op
+BenchmarkFocusBar100K/alternate-4         	    1000	      3910 ns/op	     784 B/op	       4 allocs/op
+BenchmarkFocusBar100K/alternate-4         	    1000	      3338 ns/op	     784 B/op	       4 allocs/op
+BenchmarkFocusBar100K/repeat-4            	    1000	       171.3 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFocusBar100K/repeat-4            	    1000	       146.4 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFocusBar100K/repeat-4            	    1000	       107.2 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFocusBar100K/repeat-4            	    1000	        98.40 ns/op	       0 B/op	       0 allocs/op
+BenchmarkFocusBar100K/repeat-4            	    1000	       124.1 ns/op	       0 B/op	       0 allocs/op
+PASS

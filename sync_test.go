@@ -225,3 +225,48 @@ func TestEightChartCursorBroadcastDoesNotRerecordBase(t *testing.T) {
 		}
 	}
 }
+
+func TestProgramFocusSyncSwitches(t *testing.T) {
+	for _, tc := range []SyncOptions{{}, {TimeRange: true}, {Crosshair: true}, {TimeRange: true, Crosshair: true}} {
+		t.Run(fmt.Sprint(tc), func(t *testing.T) {
+			var a, b *Chart
+			bars := makeTestBars(300)
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				a, b = New(cx, Options{TestID: "src", Height: 280}), New(cx, Options{TestID: "dst", Height: 280})
+				g := NewSyncGroup(tc)
+				for _, c := range []*Chart{a, b} {
+					if _, e := c.SetSeries(Series{Symbol: "x", Interval: "1m"}, bars); e != nil {
+						t.Fatal(e)
+					}
+					if e := g.Add(c); e != nil {
+						t.Fatal(e)
+					}
+				}
+				return core.View{Style: core.Style{Width: core.Pct(100), Height: core.Pct(100)}, Children: []core.Node{a.View(), b.View()}}
+			}, nsgotest.Size(900, 640))
+			app.Settle()
+			app.Post(func() {
+				old := b.VisibleRange()
+				r, e := a.FocusBar(FocusRequest{Generation: a.Generation(), OpenTimeMS: bars[100].Timestamp, SpanBars: 61, AnchorRatio: .5, Cursor: &CursorTarget{PricePane, DefaultAxis, bars[100].Close}})
+				if e != nil {
+					t.Fatal(e)
+				}
+				if (old != b.VisibleRange()) != tc.TimeRange {
+					t.Fatal("range", b.VisibleRange(), r)
+				}
+				ts, ok := b.SyncedTimestamp()
+				if ok != tc.Crosshair || ok && ts != bars[100].Timestamp {
+					t.Fatal("linked time", ts, ok)
+				}
+				if s, ok := b.Crosshair(); ok != (tc.TimeRange && tc.Crosshair) || ok && (s.Source != CursorLinked || s.ValueValid) {
+					t.Fatal("linked value", s, ok)
+				}
+				a.ClearCrosshair()
+				if _, ok := b.SyncedTimestamp(); ok {
+					t.Fatal("linked cursor survived clear")
+				}
+			})
+			app.Settle()
+		})
+	}
+}

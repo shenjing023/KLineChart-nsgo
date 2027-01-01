@@ -605,3 +605,29 @@ func TestSetPaneLegendVisible(t *testing.T) {
 		t.Fatalf("single-pane layout after restore = %+v, want HideLegend=false", single.Panes)
 	}
 }
+
+func TestFocusBarPreservesAnchorWhenNarrow(t *testing.T) {
+	var v Viewport
+	v.Reset(300)
+	v.Resize(1010)
+	clamp, ok := v.FocusBar(150, 101, .5)
+	if !ok || clamp || v.Projection(v.Width()).Visible() != (Range{From: 100, To: 201}) {
+		t.Fatal(v)
+	}
+	v.Prepend(60)
+	v.Resize(150)
+	clamp, ok = v.FocusBar(210, 101, .5)
+	p := v.Projection(v.Width())
+	if !ok || !clamp || p.Visible() != (Range{From: 173, To: 248}) || p.Center(210) != 75 {
+		t.Fatal(clamp, ok, p.Visible(), p.Center(210))
+	}
+	for _, i := range []int{0, 359} {
+		for _, a := range []float64{0, .5, 1} {
+			_, ok = v.FocusBar(i, 101, a)
+			x := v.Projection(v.Width()).Center(i)
+			if !ok || x < 0 || x >= v.Width() {
+				t.Fatalf("edge %d %f: %v %f", i, a, ok, x)
+			}
+		}
+	}
+}

@@ -120,3 +120,11 @@
 | `ErrInvalidDocument` | 画线文档未通过版本、品种或任一画线校验 |
 | `ErrSync` | 联动组或图表指针为空、图表已释放、跨组重复加入，或同组超过 8 张图表 |
 | `ErrExport` | 写入器为空，布局无效，任一逻辑边长超过 4,096，倍率非有限或超出 0 到 3，或输出超过 16,000,000 物理像素 |
+
+### 宿主光标与点击
+
+`Crosshair() (CrosshairSnapshot, bool)` 按值读取可见柱、OHLCV、图内坐标、来源和独立轴值有效位。远端只提供源柱半开区间；不复制主图价格。`BarAt`、`BarAtTime` 是非订阅式单柱查询；`ViewportState` 可订阅。`OnBarClick(func(BarClick))` 返回幂等解绑函数，仅在本地同柱有效单击时分发。写回请 `Scope.Post` 并重查代次。运行 `go run ./examples/basic -readout` 查看示例。
+
+### 按开盘时间定位
+
+`FocusBar(FocusRequest) (FocusResult,error)` 接收当前代次、开盘毫秒、总跨度、锚点比率、匹配模式及可选 `CursorTarget`。默认 `MatchExact`；`MatchFloor`、`MatchNearest` 不外推，等距取早柱。重复定位成功，`Changed=false`。不传光标时清除旧光标。`SetVisibleTimeRange(gen,fromMS,toMS)` 使用半开区间，并区分匹配和可见索引。`SetCrosshair(gen,openMS,target)` 只作用于已显示的柱；`ClearCrosshair()` 幂等。受手动量程限制时保留请求价但只画时间线。错误可通过 `errors.Is` 检查 `ErrSeries`、`ErrNavigation`、`ErrNotReady`、`ErrRangeNotLoaded`、`ErrBarNotFound`、`ErrAxis`；失败不发布状态。

@@ -370,3 +370,26 @@ func snapIndex(value float64) float64 {
 	}
 	return value
 }
+
+// FocusBar plans a normal fixed-spacing view with the target's center inside
+// the half-open plot. Unlike FocusRange it distinguishes success from change.
+func (v *Viewport) FocusBar(index, span int, ratio float64) (clamped, ok bool) {
+	if v.width <= 0 || index < 0 || index >= v.count || span < 1 || !data.Finite(ratio) || ratio < 0 || ratio > 1 {
+		return false, false
+	}
+	n := *v
+	want := n.width / float64(span)
+	n.space = min(maxSpace, max(minSpace, want))
+	n.fitAll, n.follow = false, false
+	inset := min(n.width/2, n.space/2)
+	anchor := min(n.width-inset, max(inset, ratio*n.width))
+	n.left = float64(index) + 0.5 - anchor/n.space
+	left := n.left
+	n.clamp()
+	x := n.Projection(n.width).Center(index)
+	if x < 0 || x >= n.width {
+		return false, false
+	}
+	*v = n
+	return math.Abs(want-n.space) > 1e-10 || math.Abs(ratio*n.width-anchor) > 1e-10 || math.Abs(left-n.left) > 1e-10, true
+}

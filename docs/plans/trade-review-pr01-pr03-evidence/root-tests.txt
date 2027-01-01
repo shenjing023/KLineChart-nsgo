@@ -1,0 +1,15 @@
+ok  	github.com/shenjing023/KLineChart-nsgo	22.238s
+ok  	github.com/shenjing023/KLineChart-nsgo/cmd/winbench	17.808s
+ok  	github.com/shenjing023/KLineChart-nsgo/cmd/winbench/diag	0.155s
+ok  	github.com/shenjing023/KLineChart-nsgo/examples/basic	9.472s
+ok  	github.com/shenjing023/KLineChart-nsgo/examples/market-grid	9.368s
+ok  	github.com/shenjing023/KLineChart-nsgo/examples/stresslab	5.263s
+ok  	github.com/shenjing023/KLineChart-nsgo/examples/workstation	6.404s
+ok  	github.com/shenjing023/KLineChart-nsgo/internal/compute	1.634s
+ok  	github.com/shenjing023/KLineChart-nsgo/internal/data	0.249s
+ok  	github.com/shenjing023/KLineChart-nsgo/internal/gfx	0.153s
+ok  	github.com/shenjing023/KLineChart-nsgo/internal/interact	1.415s
+ok  	github.com/shenjing023/KLineChart-nsgo/internal/raster	0.274s
+ok  	github.com/shenjing023/KLineChart-nsgo/internal/render	36.615s
+ok  	github.com/shenjing023/KLineChart-nsgo/internal/scene	0.171s
+?   	github.com/shenjing023/KLineChart-nsgo/model	[no test files]

@@ -170,3 +170,7 @@ func splitView(show *core.Signal[bool], group *klinechart.SyncGroup, bars []klin
 ## 验证宿主接入
 
 在仓库根目录运行 `go -C examples/external-host test -count=1 ./...`。[宿主回归测试](../examples/external-host/main_test.go)覆盖分页、联动、指标、画线插件、持久化和导出。[指标依赖示例](../examples/external-host/compute_dag_test.go)展示如何在图表外组合计算节点。
+
+### 成交复盘示例（独立模块）
+
+`go -C examples/external-host run . -review` 用本地生成的 300 根 5 分钟数据启动双图，不访问行情或券商服务。交易列表点 A/B 查看同柱的不同成交价格；点主图同柱可列出两笔并保留选择。C 分页前插，D 重新加载较晚窗口；LUNCH/HALT 演示休市和停牌；X/Y 演示切换品种后的迟到回包。可模拟分页失败并重试、取消，或重挂一小时图。右侧分别标识列表选中、图表最后定位及光标读数。示例只实现固定合成交易时段，不是交易所日历。

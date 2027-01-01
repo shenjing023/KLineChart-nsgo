@@ -721,6 +721,8 @@ func TestReadmeMinimalExampleCompiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A native Windows checkout may use CRLF; Markdown fences have the same semantics.
+	raw = bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
 	_, rest, ok := bytes.Cut(raw, []byte("## 最小可运行示例"))
 	if !ok {
 		t.Fatal("README minimal example heading missing")

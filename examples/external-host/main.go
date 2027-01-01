@@ -2,6 +2,7 @@
 package main
 
 import (
+	"flag"
 	"math"
 	"sync"
 	"time"
@@ -199,6 +200,13 @@ func buildExternalHost(cx *core.Scope) (*hostHandle, core.Node) {
 }
 
 func main() {
+	review := flag.Bool("review", false, "open the synthetic 5m/1h trade review workbench")
+	trace := flag.Bool("review-log", false, "write review selection-to-chart and detail timing to stdout")
+	flag.Parse()
+	if *review {
+		nsgo.Run(func(cx *core.Scope) core.Node { h, n := buildReview(cx, nil); h.trace = *trace; return n }, nsgo.WindowSize(1280, 720))
+		return
+	}
 	nsgo.Run(func(cx *core.Scope) core.Node {
 		_, node := buildExternalHost(cx)
 		return node

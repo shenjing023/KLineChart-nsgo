@@ -1,0 +1,70 @@
+[A]
+goos: windows
+goarch: amd64
+pkg: github.com/shenjing023/KLineChart-nsgo/examples/market-grid
+cpu: AMD Ryzen 7 7735H with Radeon Graphics
+BenchmarkLinkedHover-4   	    1000	   1311484 ns/op	   49955 B/op	     238 allocs/op
+PASS
+[B]
+goos: windows
+goarch: amd64
+pkg: github.com/shenjing023/KLineChart-nsgo/examples/market-grid
+cpu: AMD Ryzen 7 7735H with Radeon Graphics
+BenchmarkLinkedHover-4   	    1000	   1296205 ns/op	   49953 B/op	     238 allocs/op
+PASS
+[B]
+goos: windows
+goarch: amd64
+pkg: github.com/shenjing023/KLineChart-nsgo/examples/market-grid
+cpu: AMD Ryzen 7 7735H with Radeon Graphics
+BenchmarkLinkedHover-4   	    1000	   1375260 ns/op	   49950 B/op	     238 allocs/op
+PASS
+[A]
+goos: windows
+goarch: amd64
+pkg: github.com/shenjing023/KLineChart-nsgo/examples/market-grid
+cpu: AMD Ryzen 7 7735H with Radeon Graphics
+BenchmarkLinkedHover-4   	    1000	   1261155 ns/op	   49949 B/op	     238 allocs/op
+PASS
+[A]
+goos: windows
+goarch: amd64
+pkg: github.com/shenjing023/KLineChart-nsgo/examples/market-grid
+cpu: AMD Ryzen 7 7735H with Radeon Graphics
+BenchmarkLinkedHover-4   	    1000	   1298086 ns/op	   49954 B/op	     238 allocs/op
+PASS
+[B]
+goos: windows
+goarch: amd64
+pkg: github.com/shenjing023/KLineChart-nsgo/examples/market-grid
+cpu: AMD Ryzen 7 7735H with Radeon Graphics
+BenchmarkLinkedHover-4   	    1000	   1278240 ns/op	   49954 B/op	     238 allocs/op
+PASS
+[B]
+goos: windows
+goarch: amd64
+pkg: github.com/shenjing023/KLineChart-nsgo/examples/market-grid
+cpu: AMD Ryzen 7 7735H with Radeon Graphics
+BenchmarkLinkedHover-4   	    1000	    795891 ns/op	   49950 B/op	     238 allocs/op
+PASS
+[A]
+goos: windows
+goarch: amd64
+pkg: github.com/shenjing023/KLineChart-nsgo/examples/market-grid
+cpu: AMD Ryzen 7 7735H with Radeon Graphics
+BenchmarkLinkedHover-4   	    1000	    747743 ns/op	   49954 B/op	     238 allocs/op
+PASS
+[A]
+goos: windows
+goarch: amd64
+pkg: github.com/shenjing023/KLineChart-nsgo/examples/market-grid
+cpu: AMD Ryzen 7 7735H with Radeon Graphics
+BenchmarkLinkedHover-4   	    1000	    740345 ns/op	   49949 B/op	     238 allocs/op
+PASS
+[B]
+goos: windows
+goarch: amd64
+pkg: github.com/shenjing023/KLineChart-nsgo/examples/market-grid
+cpu: AMD Ryzen 7 7735H with Radeon Graphics
+BenchmarkLinkedHover-4   	    1000	    756766 ns/op	   49952 B/op	     238 allocs/op
+PASS

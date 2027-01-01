@@ -63,6 +63,10 @@ type Chart struct {
 	viewRef        core.Ref
 	pinchLastScale float64
 	panSlab        *render.PanSlab
+	listeners      []*barListener
+	dispatchDepth  int
+	viewportState  *core.Signal[ViewportSnapshot]
+	program        programAnchor
 	cursor         render.CursorSnapshot
 	series         Series
 	generation     uint64
@@ -152,6 +156,7 @@ func New(cx *core.Scope, options Options) *Chart {
 		panCursor:         core.NewSignal(cx, false),
 	}
 	c.vp.Reset(0)
+	c.viewportState = core.NewSignal(cx, c.viewportSnapshot())
 	c.registerBuiltinIndicators()
 	c.attachDefaultAverages()
 
@@ -165,6 +170,10 @@ func New(cx *core.Scope, options Options) *Chart {
 	}
 	cx.Cleanup(func() {
 		c.sync.disposed = true
+		for _, l := range c.listeners {
+			l.fn = nil
+		}
+		c.listeners = nil
 		if c.sync.group != nil {
 			c.sync.group.Remove(c)
 		}
@@ -217,7 +226,15 @@ func (c *Chart) commit(mask gfx.DirtyMask) {
 		return
 	}
 	prevCursor := c.frame.Snapshot().Cursor
-	c.frame.Commit(mask, c.commitInput())
+	f := c.frame.Commit(mask, c.commitInput())
+	if c.program.active && f.Layout != nil && f.Scales != nil {
+		next := c.projectProgram(*f.Layout, f.Scales.Scales)
+		if next != c.cursor {
+			c.cursor = next
+			mask |= gfx.DirtyCursor
+			c.frame.Commit(gfx.DirtyCursor, c.commitInput())
+		}
+	}
 	// A new projection can invalidate a stationary pointer even when the
 	// overlay store revision is unchanged. Clear once, rather than hit-testing
 	// every frame or trying to infer a local pointer from a remote cursor.
@@ -227,6 +244,9 @@ func (c *Chart) commit(mask gfx.DirtyMask) {
 		mask |= c.interact.RefreshHover(c.interactContext(true))
 	}
 	c.scope.Batch(func() {
+		if mask.Has(gfx.DirtyLayout | gfx.DirtyData | gfx.DirtyViewport) {
+			c.viewportState.Set(c.viewportSnapshot())
+		}
 		// 1. Base plot (never touched by DirtyCursor, DirtyHover, DirtyMeasure, DirtyDrawings, DirtyLastPrice, or same-range DirtyTail).
 		if mask.Has(gfx.DirtyData | gfx.DirtyViewport | gfx.DirtyScale | gfx.DirtyLayout | gfx.DirtyTheme) {
 			bump(c.baseRev)
@@ -408,6 +428,7 @@ func (c *Chart) replaceData(meta Series, bars []Bar) error {
 		if changedSeries {
 			c.markers = nil
 		}
+		c.program = programAnchor{}
 		c.cursor = render.CursorSnapshot{}
 		c.clearSyncedCursor()
 		c.broadcastCursor()
@@ -829,6 +850,7 @@ func (c *Chart) pointerPan(delta float64) {
 	prevSlab := c.panSlab
 	c.panSlab = slab
 	c.scope.Batch(func() {
+		c.viewportState.Set(c.viewportSnapshot())
 		if changed {
 			priceKey := scene.AxisKey{Pane: scene.PricePane, Axis: scene.DefaultAxis}
 			prevScale, hadPrev := beforeScales[priceKey]

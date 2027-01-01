@@ -72,9 +72,12 @@ func (c *Chart) recordExportTape(w, h int, ratio float64, fonts *raster.FontEngi
 	req := c.makeFrameRequest(scope, layout, scales, px, fonts, true)
 	req.ShowLastPrice = c.showLastPrice && !opts.HideLastPrice
 	req.ShowLegends = c.showLegends && !opts.HideLegends
-	if !opts.IncludeCrosshair {
+	switch {
+	case !opts.IncludeCrosshair:
 		req.Cursor = render.CursorSnapshot{}
-	} else if c.cursor.Shown && !c.cursor.Remote {
+	case c.program.active:
+		req.Cursor = c.projectProgram(layout, scales)
+	case c.cursor.Shown && !c.cursor.Remote:
 		// Reproject live cursor Y through domain value onto the independently laid-out export pane.
 		if live := c.frame.Snapshot(); live.Layout != nil && live.Scales != nil {
 			if srcPane, ok := live.Layout.PaneByID(c.cursor.Pane); ok {

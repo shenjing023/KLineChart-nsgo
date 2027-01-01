@@ -249,7 +249,8 @@ func (c *Chart) applySyncedCursor(src *Chart, shown bool, ts, endTS int64) {
 		}
 		return
 	}
-	tsChanged := !c.sync.hasSyncedTS || c.sync.syncedTS != ts
+	c.program = programAnchor{}
+	tsChanged := !c.sync.hasSyncedTS || c.sync.syncedTS != ts || c.sync.syncedEndTS != endTS || c.sync.remoteSource != src
 	c.sync.syncedTS, c.sync.syncedEndTS = ts, endTS
 	c.sync.hasSyncedTS = true
 	c.sync.remoteSource = src

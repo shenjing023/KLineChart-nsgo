@@ -46,13 +46,14 @@ func (s *ScaleSnapshot) Equal(other *ScaleSnapshot) bool {
 
 // CursorSnapshot describes the active local or synced crosshair state.
 type CursorSnapshot struct {
-	Shown  bool
-	Remote bool
-	Index  int
-	X      float64 // Chart-local logical X (includes PlotLeft)
-	Y      float64 // Chart-local logical Y
-	Pane   scene.PaneID
-	Axis   scene.AxisID
+	Shown    bool
+	Remote   bool
+	TimeOnly bool // keep the time line without a horizontal line or value badge
+	Index    int
+	X        float64 // Chart-local logical X (includes PlotLeft)
+	Y        float64 // Chart-local logical Y
+	Pane     scene.PaneID
+	Axis     scene.AxisID
 }
 
 // FrameSnapshot holds lazily updated immutable sub-snapshots for one frame.

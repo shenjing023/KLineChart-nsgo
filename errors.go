@@ -33,6 +33,11 @@ var (
 	ErrOverlay = interact.ErrOverlay
 	// ErrExport reports invalid export dimensions, pixel ratio, nil writer, or pixel budget overflow.
 	ErrExport = raster.ErrInvalidExport
+	// Navigation errors distinguish invalid input, pending layout, missing pages and an absent exact bar.
+	ErrNavigation     = errors.New("invalid navigation request")
+	ErrNotReady       = errors.New("chart has no usable layout")
+	ErrRangeNotLoaded = errors.New("time range not loaded or not visible")
+	ErrBarNotFound    = errors.New("no bar at this opening time")
 	// ErrSync reports an invalid SyncGroup membership operation.
 	ErrSync = errors.New("invalid sync group operation")
 	// ErrInvalidDocument reports an unsupported overlay document version, cross-symbol mismatch, or malformed payload.

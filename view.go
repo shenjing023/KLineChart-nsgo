@@ -273,12 +273,17 @@ func (c *Chart) applyInteractResult(res interact.EventResult) {
 		c.maybeRequestHistory()
 	}
 	if res.CursorHidden {
-		if c.cursor.Shown {
+		had := c.cursor.Shown || c.program.active || c.sync.hasSyncedTS
+		c.program = programAnchor{}
+		c.clearSyncedCursor()
+		if had {
 			c.cursor = render.CursorSnapshot{}
 			c.broadcastCursor()
 			res.Dirty |= gfx.DirtyCursor
 		}
 	} else if res.CursorUpdated {
+		c.program = programAnchor{}
+		c.clearSyncedCursor()
 		next := render.CursorSnapshot{
 			Shown:  true,
 			Remote: false,
@@ -298,6 +303,9 @@ func (c *Chart) applyInteractResult(res interact.EventResult) {
 	}
 	if res.Dirty != 0 {
 		c.commit(res.Dirty)
+	}
+	if res.BarClick {
+		c.dispatchBarClick()
 	}
 }
 
@@ -385,6 +393,9 @@ func (c *Chart) View() core.Node {
 				Ctrl:  e.Modifiers.Control,
 				Meta:  e.Modifiers.Platform,
 			})
+			if c.program.active && !res.CursorUpdated && c.interact.Gesture() == interact.GestureNone {
+				res.CursorHidden = true
+			}
 			c.applyInteractResult(res)
 		},
 		OnMouseUp: func(e core.MouseButtonEvent) {
@@ -399,7 +410,11 @@ func (c *Chart) View() core.Node {
 			c.applyInteractResult(res)
 		},
 		OnMouseLeave: func(core.MouseEvent) {
-			c.applyInteractResult(c.interact.OnMouseLeave())
+			res := c.interact.OnMouseLeave()
+			if c.program.active && c.interact.Gesture() == interact.GestureNone {
+				res.CursorHidden = true
+			}
+			c.applyInteractResult(res)
 		},
 		OnWheel: func(e core.WheelEvent) bool {
 			res := c.interact.OnWheel(

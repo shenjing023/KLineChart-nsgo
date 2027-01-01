@@ -138,6 +138,7 @@ type FrameContext struct {
 
 // EventResult describes side effects requested by Controller on the owning Chart.
 type EventResult struct {
+	BarClick          bool // confirmed idle press/release on the same real bar
 	Dirty             gfx.DirtyMask
 	PanDeltaBars      float64
 	WheelPanDeltaBars float64
@@ -211,6 +212,8 @@ type Controller struct {
 	pressPt       gfx.Point
 	lastPt        gfx.Point
 	pressHit      HitResult
+	pressBarTS    int64
+	pressBarValid bool
 	drag          dragSession
 
 	selectedID    string
@@ -620,6 +623,12 @@ func (c *Controller) OnMouseDown(ctx FrameContext, pt gfx.Point, mods Modifiers)
 
 	hit := c.HitTest(ctx, pt)
 	c.pressHit = hit
+	c.pressBarValid = false
+	if hit.Kind == HitPlotArea && c.tool == ToolIdle && ctx.Primary != nil {
+		if i, ok := ctx.Layout.Time.Pick(pt.X - ctx.Layout.PlotLeft); ok && i < ctx.Primary.Len() {
+			c.pressBarTS, c.pressBarValid = ctx.Primary.Timestamp(i), true
+		}
+	}
 
 	switch hit.Kind {
 	case HitAxis:
@@ -1110,6 +1119,14 @@ func (c *Controller) handleClick(ctx FrameContext, pt gfx.Point) EventResult {
 		return res
 
 	case ToolIdle:
+		if c.pressBarValid && hit.Kind == HitPlotArea && hit.Pane == c.pressHit.Pane && ctx.Primary != nil && math.Hypot(pt.X-c.pressPt.X, pt.Y-c.pressPt.Y) < panActivationPt {
+			if i, ok := ctx.Layout.Time.Pick(pt.X - ctx.Layout.PlotLeft); ok && i < ctx.Primary.Len() && ctx.Primary.Timestamp(i) == c.pressBarTS {
+				c.cursorVisible = true
+				res.BarClick, res.CursorUpdated = true, true
+				res.CursorX, res.CursorY, res.CursorPane, res.CursorIndex = pt.X, pt.Y, hit.Pane, i
+				res.Dirty |= gfx.DirtyCursor
+			}
+		}
 		if hit.Kind == HitPlotArea && c.selectedID != "" {
 			c.selectedID = ""
 			res.Dirty |= gfx.DirtyDrawings

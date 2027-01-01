@@ -1,0 +1,156 @@
+chart id=A seq=1 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+detail id=A seq=1 after=230.5349ms
+chart id=A seq=2 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+detail id=A seq=2 after=230.4759ms
+chart id=B seq=3 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=3 after=70.6114ms
+chart id=A seq=4 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=5 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=5 after=70.4074ms
+chart id=A seq=6 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=7 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=7 after=70.7387ms
+chart id=A seq=8 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=9 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=9 after=70.151ms
+chart id=A seq=10 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=11 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=11 after=70.2768ms
+chart id=A seq=12 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=13 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=13 after=70.2917ms
+chart id=A seq=14 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=15 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=15 after=71.0951ms
+chart id=A seq=16 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=17 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=17 after=70.8589ms
+chart id=A seq=18 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=19 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=19 after=70.1995ms
+chart id=A seq=20 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=21 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=21 after=70.5094ms
+chart id=A seq=22 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=23 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=23 after=70.2596ms
+chart id=A seq=24 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=25 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=25 after=70.7639ms
+chart id=A seq=26 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=27 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=27 after=70.6695ms
+chart id=A seq=28 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=29 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=511.7µs
+detail id=B seq=29 after=70.5652ms
+chart id=A seq=30 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=31 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=31 after=70.279ms
+chart id=A seq=32 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=33 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=33 after=70.8218ms
+chart id=A seq=34 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=35 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=35 after=70.4204ms
+chart id=A seq=36 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=37 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=37 after=70.3213ms
+chart id=A seq=38 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=39 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=39 after=70.4932ms
+chart id=A seq=40 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=41 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=41 after=70.5001ms
+chart id=A seq=42 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=43 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=43 after=70.6966ms
+chart id=A seq=44 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=45 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=45 after=70.479ms
+chart id=A seq=46 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=47 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=47 after=70.2278ms
+chart id=A seq=48 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=49 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=49 after=70.7736ms
+chart id=A seq=50 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=51 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=51 after=70.7774ms
+chart id=A seq=52 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=53 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=53 after=70.6179ms
+chart id=A seq=54 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=55 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=55 after=70.4632ms
+chart id=A seq=56 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=57 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=57 after=70.543ms
+chart id=A seq=58 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=59 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=59 after=70.8324ms
+chart id=A seq=60 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=61 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=515.8µs
+detail id=B seq=61 after=70.1712ms
+chart id=A seq=62 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=63 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=63 after=70.5632ms
+chart id=A seq=64 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=65 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=65 after=70.3396ms
+chart id=A seq=66 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=67 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=67 after=70.6657ms
+chart id=A seq=68 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=69 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=69 after=70.4051ms
+chart id=A seq=70 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=71 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=71 after=70.4003ms
+chart id=A seq=72 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=73 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=73 after=70.3464ms
+chart id=A seq=74 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=75 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=75 after=70.3309ms
+chart id=A seq=76 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=77 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=77 after=70.1261ms
+chart id=A seq=78 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=79 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=79 after=70.1793ms
+chart id=A seq=80 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=81 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=81 after=70.4252ms
+chart id=A seq=82 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=83 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=83 after=70.4007ms
+chart id=A seq=84 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=85 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=85 after=70.2049ms
+chart id=A seq=86 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=87 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=87 after=70.4018ms
+chart id=A seq=88 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=89 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=89 after=70.3331ms
+chart id=A seq=90 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=91 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=91 after=70.3184ms
+chart id=A seq=92 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=93 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=93 after=70.2048ms
+chart id=A seq=94 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=95 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=95 after=70.536ms
+chart id=A seq=96 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=97 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=97 after=70.4893ms
+chart id=A seq=98 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=99 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=99 after=70.614ms
+chart id=A seq=100 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=101 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=0s
+detail id=B seq=101 after=70.1368ms
+chart id=A seq=102 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.50 visible=true after=0s
+chart id=B seq=103 requested=1792031700000 actual=1792031700000 range=[40,141) price=12.55 visible=true after=518.4µs
+detail id=B seq=103 after=70.2727ms

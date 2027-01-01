@@ -75,7 +75,7 @@ func CursorRasterParts(req *FrameRequest) [CursorRasterPartCount]CursorRasterPar
 		tooltip = band(g.Top()+8-guard, g.Top()+8+5*16+12+guard)
 		add(tooltip, ScopeTooltip)
 	}
-	if validIndex && !cur.Remote && cur.Y >= g.Top() && cur.Y <= g.Bottom() && (crosshair || req.ShowCursorBadges) {
+	if validIndex && !cur.Remote && !cur.TimeOnly && cur.Y >= g.Top() && cur.Y <= g.Bottom() && (crosshair || req.ShowCursorBadges) {
 		scope, margin := Scope(0), guard
 		if crosshair {
 			scope |= ScopeCrosshair
