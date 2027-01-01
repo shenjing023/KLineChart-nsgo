@@ -6,9 +6,7 @@ import (
 	"github.com/shenjing023/KLineChart-nsgo/internal/gfx"
 )
 
-// RasterRegion snaps the crop outward on the same device-pixel grid used by
-// the full chart pass. Translating by its origin preserves dash phase,
-// fractional text positions and the original antialiasing.
+// RasterRegion snaps the visible bounds outward on the chart's device-pixel grid.
 func RasterRegion(gfxRect gfx.Rect, width, height, ratio float64) gfx.Rect {
 	if gfxRect.Empty() || width <= 0 || height <= 0 {
 		return gfx.Rect{}

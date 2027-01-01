@@ -1,6 +1,7 @@
 package klinechart
 
 import (
+	"runtime"
 	"strconv"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -9,9 +10,6 @@ import (
 	"github.com/shenjing023/KLineChart-nsgo/internal/scene"
 )
 
-// readoutRequest makes the existing screen request in chart coordinates. A
-// cropped canvas translates the painter, not the LayoutSnapshot; all shared
-// render geometry, text measurement and pixel alignment remain unchanged.
 func (c *Chart) readoutRequest(scope render.Scope, measurer gfx.TextMeasurer) render.FrameRequest {
 	snap := c.frame.Snapshot()
 	if snap.Layout == nil {
@@ -31,33 +29,54 @@ func readoutStyle(r gfx.Rect) core.Style {
 	}
 }
 
-// bandCanvas confines a readout to its ink's local raster surface. NSGo
-// currently re-rasterizes the whole canvas when its Drawing changes, so a
-// full-chart transparent canvas is disproportionately expensive here.
-func (c *Chart) bandCanvas(id string, rev *core.Signal[uint64], scope render.Scope, m gfx.TextMeasurer,
-	bounds func(*render.FrameRequest) gfx.Rect, paint func(gfx.Painter, *render.FrameRequest)) core.Canvas {
-	region := func(req *render.FrameRequest) gfx.Rect {
-		return render.RasterRegion(bounds(req), req.Layout.Width, req.Layout.Height, c.pixelRatio())
-	}
-	return core.Canvas{
+func (c *Chart) readoutCanvas(id string, region func() gfx.Rect, paint func(gfx.Painter)) core.Node {
+	canvas := core.Canvas{
 		TestID: id, ElementsHidden: true,
-		StyleFunc: func() core.Style {
-			rev.Get()
-			req := c.readoutRequest(scope, m)
-			return readoutStyle(region(&req))
-		},
 		Draw: func(d *core.Drawing, _ core.Size) {
-			rev.Get()
-			req := c.readoutRequest(scope, m)
-			r := region(&req)
+			r := region()
 			if r.Empty() {
 				return
 			}
 			p := c.recordingPainter(d)
-			p.Translate(-r.X, -r.Y)
-			paint(p, &req)
+			if runtime.GOOS != "windows" {
+				p.Translate(-r.X, -r.Y)
+			}
+			paint(p)
 		},
 	}
+	if runtime.GOOS != "windows" {
+		canvas.StyleFunc = func() core.Style { return readoutStyle(region()) }
+		return canvas
+	}
+	// DirectWrite snaps glyphs when Direct2D records the command list. Keep
+	// drawing coordinates unchanged and move only the clipping window.
+	canvas.StyleFunc = func() core.Style {
+		r := region()
+		if r.Empty() {
+			return readoutStyle(gfx.Rect{})
+		}
+		c.baseRev.Get() // A resize can leave the visible band unchanged.
+		return readoutStyle(gfx.Rect{X: -r.X, Y: -r.Y, W: float64(c.bounds.Width), H: float64(c.bounds.Height)})
+	}
+	return core.View{PointerEvents: core.PointerEventsNone, StyleFunc: func() core.Style {
+		s := readoutStyle(region())
+		s.Overflow = core.Hidden
+		return s
+	}, Children: []core.Node{canvas}}
+}
+
+func (c *Chart) bandCanvas(sc *core.Scope, id string, rev *core.Signal[uint64], scope render.Scope, m gfx.TextMeasurer,
+	bounds func(*render.FrameRequest) gfx.Rect) core.Node {
+	region := core.NewMemo(sc, func() gfx.Rect {
+		rev.Get()
+		req := c.readoutRequest(scope, m)
+		return render.RasterRegion(bounds(&req), req.Layout.Width, req.Layout.Height, req.Pixel.Ratio)
+	})
+	return c.readoutCanvas(id, region.Get, func(p gfx.Painter) {
+		rev.Get()
+		req := c.readoutRequest(scope, m)
+		c.pipeline.Execute(p, scope, &req)
+	})
 }
 
 func (c *Chart) legendCanvases(id string, abs core.Style, m gfx.TextMeasurer) core.Node {
@@ -96,46 +115,35 @@ func (c *Chart) legendCanvases(id string, abs core.Style, m gfx.TextMeasurer) co
 					if !ok {
 						return legendFrame{}
 					}
-					return legendFrame{legend, render.RasterRegion(render.LegendRegion(&req, paneID, legend), req.Layout.Width, req.Layout.Height, c.pixelRatio())}
+					return legendFrame{legend, render.RasterRegion(render.LegendRegion(&req, paneID, legend), req.Layout.Width, req.Layout.Height, req.Pixel.Ratio)}
 				}, nil)
-				return core.Canvas{TestID: layerID, ElementsHidden: true,
-					StyleFunc: func() core.Style { return readoutStyle(frame.Get().region) },
-					Draw: func(d *core.Drawing, _ core.Size) {
-						f := frame.Get()
-						if f.region.Empty() {
-							return
-						}
-						req := c.readoutRequest(render.ScopeLegends, m)
-						p := c.recordingPainter(d)
-						p.Translate(-f.region.X, -f.region.Y)
-						render.PaintLegendInBand(p, &req, paneID, f.legend)
-					},
-				}
+				return c.readoutCanvas(layerID, func() gfx.Rect { return frame.Get().region }, func(p gfx.Painter) {
+					req := c.readoutRequest(render.ScopeLegends, m)
+					render.PaintLegendInBand(p, &req, paneID, frame.Get().legend)
+				})
 			}),
 		}}
 	})
 }
 
 func (c *Chart) lastPriceCanvas(id string, abs core.Style, m gfx.TextMeasurer) core.Node {
-	return core.Dynamic(func(_ *core.Scope) core.Node {
+	return core.Dynamic(func(sc *core.Scope) core.Node {
 		if !c.lastPriceMount.Get() {
 			return nil
 		}
 		return core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: []core.Node{
-			c.bandCanvas(id+"-last-price", c.lastPriceRev, render.ScopeLastPrice, m, render.LastPriceRegion,
-				func(p gfx.Painter, req *render.FrameRequest) { c.pipeline.Execute(p, render.ScopeLastPrice, req) }),
+			c.bandCanvas(sc, id+"-last-price", c.lastPriceRev, render.ScopeLastPrice, m, render.LastPriceRegion),
 		}}
 	})
 }
 
 func (c *Chart) fixedTooltipCanvas(id string, abs core.Style, m gfx.TextMeasurer) core.Node {
-	return core.Dynamic(func(_ *core.Scope) core.Node {
+	return core.Dynamic(func(sc *core.Scope) core.Node {
 		if !c.fixedTipMount.Get() {
 			return nil
 		}
 		return core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: []core.Node{
-			c.bandCanvas(id+"-tooltip-fixed", c.chromeRev, render.ScopeTooltip, m, render.FixedTooltipRegion,
-				func(p gfx.Painter, req *render.FrameRequest) { c.pipeline.Execute(p, render.ScopeTooltip, req) }),
+			c.bandCanvas(sc, id+"-tooltip-fixed", c.chromeRev, render.ScopeTooltip, m, render.FixedTooltipRegion),
 		}}
 	})
 }
@@ -153,23 +161,12 @@ func (c *Chart) cursorCanvases(id string, abs core.Style, m gfx.TextMeasurer) co
 			if i != 0 {
 				layerID += "-" + strconv.Itoa(i)
 			}
-			children = append(children, core.Canvas{
-				TestID: layerID, ElementsHidden: true,
-				StyleFunc: func() core.Style {
-					return readoutStyle(parts.Get()[i].Bounds)
-				},
-				Draw: func(d *core.Drawing, _ core.Size) {
-					c.cursorRev.Get()
-					part := parts.Get()[i]
-					if part.Bounds.Empty() {
-						return
-					}
-					req := c.readoutRequest(part.Scope, m)
-					p := c.recordingPainter(d)
-					p.Translate(-part.Bounds.X, -part.Bounds.Y)
-					c.pipeline.Execute(p, part.Scope, &req)
-				},
-			})
+			children = append(children, c.readoutCanvas(layerID, func() gfx.Rect { return parts.Get()[i].Bounds }, func(p gfx.Painter) {
+				c.cursorRev.Get()
+				scope := parts.Get()[i].Scope
+				req := c.readoutRequest(scope, m)
+				c.pipeline.Execute(p, scope, &req)
+			}))
 		}
 		return core.View{PointerEvents: core.PointerEventsNone, Style: abs, Children: children}
 	})
