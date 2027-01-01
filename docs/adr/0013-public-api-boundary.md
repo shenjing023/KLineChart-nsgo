@@ -1,26 +1,21 @@
-# ADR-0013: 根包公开 API 冻结边界与插件适配器收口
+# ADR-0013 公开 API 与插件边界
 
-- **状态**: Accepted
-- **日期**: 2026-12-24
-- **关联**: [ADR-0006](0006-non-bloat-host-boundary.md)、[ADR-0008](0008-refactor-scope-and-overlay-document-schema.md)、[API-STABILITY.md](../API-STABILITY.md)
+2026-12-24 · 沿用，共享值类型见 [ADR-0014](0014-model-leaf-single-factory-and-cow-undo.md)
 
-## 背景（Context）
+## 背景
 
-完成 M1–M3 分层重构后，内核拆分为 `internal/gfx`、`internal/data`、`internal/compute`、`internal/scene`、`internal/interact`、`internal/raster`、`internal/render` 七个内部包。外部 Go 宿主（独立模块 `examples/external-host` 与生产应用）无法导入 `internal/*`，同时需要扩展自定义计算 DAG 节点与自定义覆盖层画线插件，并依赖稳定的公开错误 Sentinel、值类型可比较性与单线程信号契约。
+独立 Go 模块无法导入项目的 `internal` 包。宿主需要稳定的值类型、错误和扩展接口，内部实现则需要保留调整空间。
 
-## 决策（Decision）
+## 决策
 
-1. **单包导出与零内部泄漏**：所有面向外部宿主的公开接口（`ComputeKernel`、`ComputeNodeSpec`、`OverlaySpec`、`OverlayPainter`、`OverlayFrame`）、值类型（`Bar`、`Range`、`Anchor`、`Overlay`、`OverlayDocument`、`Options`、`Theme`、`ExportOptions`、`SyncOptions`）及 12 个统一错误 Sentinel（`ErrInvalidBar`、`ErrBarOrder`、`ErrSeries`、`ErrHistoryRequest`、`ErrHistoryPage`、`ErrPane`、`ErrAxis`、`ErrIndicator`、`ErrOverlay`、`ErrExport`、`ErrSync`、`ErrInvalidDocument`）全部收口在根包 `klinechart`，由薄适配器桥接 `internal/*`。
-2. **保留值可比较性与布局兼容**：`Options` 与 `Theme` 保持值可比较（可作 map 键）与既有 10 字段位置布局；低频宿主 UI 查询（`ActiveTool()`、`ActiveDrawingKind()`、`SelectedOverlay()`、`SnapshotOverlays()`、`CanUndo()`、`CanRedo()`）仅订阅低频 `toolRev`/`overlayMetaRev`，与高频画布渲染信号隔离。
-3. **资源上限机械约束**：根包与内核协同执行硬性边界（自定义窗格 `8`、活动指标 `16`、覆盖层 `512`、标记 `4096`、`SyncGroup` 图表 `8`、撤销栈 `200`、插件 `Props` `16 KiB`、`OffsetBars` `10000`、离屏导出 `16,000,000 px`），防止宿主误传异常规模击穿内存与帧预算。
-4. **模块版本策略**：遵循 ADR-0008，保持 `module github.com/shenjing023/KLineChart-nsgo` 不加 `/v2`，不发布 `v2.0.0` 标签，以主干目标提交 SHA 与伪版本作为外部宿主消费基线。
+宿主从根包 `klinechart` 使用图表、计算节点和覆盖层插件。适配器负责传递只读数据、绘制操作与错误，公开签名不暴露内部包类型。`Options` 和 `Theme` 保持字段顺序及值可比较性。
 
-## 后果与权衡（Consequences）
+工具、选中项和撤销状态查询订阅低频信号。光标移动只刷新相关画布，避免让宿主的工具栏随指针重复计算。
 
-- 外部宿主单包导入即可覆盖双 Y 轴、全景 `FitAll`、组合/自定义计算 DAG、自定义覆盖层插件、跨图联动与 `PreparePNG` 后台并发导出。
-- 根包薄适配器承担少量类型转换，换取内部 7 包可独立演进且由 `boundary_test.go` 强制无环依赖。
+## 后果与权衡
 
-## 代码落点（References）
+公开接口和资源限制统一维护在 [API 稳定性清单](../API-STABILITY.md)。仓库内检查公开类型的引用，独立宿主模块验证外部调用方能编译和使用这些接口。
 
-- `errors.go`、`types.go`、`chart.go`、`view.go`、`compute_api.go`、`indicators_api.go`、`overlays_api.go`、`panes_api.go`、`history.go`、`sync.go`、`export.go`
-- `boundary_test.go`、`docs/API-STABILITY.md`
+## 代码落点
+
+[值类型](../../types.go) · [错误](../../errors.go) · [计算适配](../../compute_api.go) · [覆盖层适配](../../overlays_api.go) · [独立宿主](../../examples/external-host/)

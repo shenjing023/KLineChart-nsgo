@@ -1,60 +1,44 @@
-# 兼容矩阵与发布门禁
+# 功能范围与发布检查
 
-基线是 [KLineChart v10.1.1](https://github.com/klinecharts/KLineChart/tree/4a67cb9c0ac5395b0f0c65197ba5c1230b09cda0)
-的核心行为，不是 JavaScript API 或每个内置指标/画线的克隆。此文与
-[API 稳定性审计](API-STABILITY.md)及[工程约束](../AGENTS.md)共同作为验收依据，不更改原发布门槛。
+本项目参考 [KLineChart v10.1.1](https://github.com/klinecharts/KLineChart/tree/4a67cb9c0ac5395b0f0c65197ba5c1230b09cda0) 的图表行为。宿主使用 [Go API](API-STABILITY.md)，已有 JavaScript 或 DOM 调用需要改写。模块版本、依赖版本和画线 JSON 版本独立管理。
 
-| 能力 | 原生实现 | 验证 |
+## 功能范围
+
+| 领域 | 组件提供 | 验证入口 |
 | --- | --- | --- |
-| 数据接入与生命周期 | 批量替换、最新 K 更新/新开 K、历史前插、防止过期版本写入、Data/Scope 清理 | P0 Go/NSGo 回归，工作台本地 CSV、回放以及通过标准输入逐根接收同时间戳更新和新行情 |
-| 视窗 | 保留历史锚点、按指针 X 缩放（可配滚轮灵敏度）、独立跟随状态、横移、框选区间放大、统一 X 等距交易记录 | P0 属性/交互回归，GTK XTEST，Windows 11 150% DPI 实机压测 |
-| 绘制与可配置外观 | 实体/空心蜡烛、OHLC 线、收盘折线、分时面积图、可选分时均价线（VWAP）、成交量（支持自定义着色与空心柱回调）、MA5/10/20（可显隐）、K 线事件标记层（箭头/圆/方/文本，支持多窗格与自动堆叠）、线性/对数/百分比价格轴与时区、空图、自定义主题；中文工作台支持暗夜/纸墨/复盘/极客 4 套可热切换皮肤 | Go/NSGo 回归，GTK 实窗，Windows 11 150% DPI 运行 |
-| 多窗格与指标 | 稳定 Pane ID、共享 X、独立 Y（支持右轴拖拽缩放与双击复位）、分割线拖拽改高度、折叠/单窗格最大化、13 个默认内置指标（MACD/EMA/BOLL/RSI/RSI-WILDER/KDJ/VOL-MA/SAR/OBV/CCI/WR/ATR/DMI）与参数化工厂/重新挂载、Go 宿主自定义注册 | 从全量和前插/更新计算结果相同；预热、独立轴、移除与跨窗格命中测试 |
-| 绘图工具 | 水平/垂直线、趋势线段、矩形（半透明填充）、斐波那契回撤（色带填充）、射线、无限直线、水平射线、三点平行通道与文字标注；OHLC 弱/强磁铁吸附（`Ctrl` 临时反转）、价格/时间区间测距尺、单图样式/锁定/显隐、选中拖动与端点编辑、200 步与 4 MiB 非活动历史快照预算的撤销/重做（`Ctrl+Z/Y`）、删除及按 Series 保存恢复 | NSGo 操作、数据锚点/撤销栈回归、100 条混合画线基准、GTK 实窗 |
-| 接入包与压测 | 完整源码、中文四皮肤工作台（含分屏联动、信息框切换与 PNG 截图导出）、最小图表示例、独立 Go Module 回归夹具（`examples/external-host`）、Go API 稳定性审计与迁移说明、CI 配置、`cmd/winbench` 端到端压测程序 | 本地测试、独立模块回归与 Windows 11 150% DPI 双场景压测通过 |
-| 多图联动与快照导出 | `SyncGroup`（跨周期时间戳对齐、可选时间范围联动、Scope 卸载自动解绑）、信息框三态切换（悬浮/固定顶栏/隐藏）、纯 Go 零 CGO 离屏快照导出（`ExportImage` / `ExportPNG`） | 同/跨周期联动与底图零重录单测、离屏 PNG 解码与零副作用单测、工作台分屏与导出回归 |
+| 数据 | 批量替换、当前 K 线更新、追加、历史前插、代次校验和单页请求管理 | [分页实现](../history.go) · [独立宿主回归](../examples/external-host/main_test.go) |
+| 浏览 | 等距时间轴、历史位置保持、回到最新、全景、拖动、滚轮、捏合和框选缩放 | [交互测试](../interact_regression_test.go) |
+| 价格和成交量 | 实体与空心蜡烛、OHLC、折线、分时面积图、自定义量柱、主题、事件标记 | [绘制测试](../render_regression_test.go) |
+| 窗格与轴 | 共享时间轴、独立纵轴、线性／对数／百分比刻度、手动量程、窗格折叠与最大化、对比序列 | [窗格测试](../panes_regression_test.go) |
+| 指标 | 内置指标、参数化工厂、宿主自定义计算和节点依赖 | [指标注册](../indicators_api.go) · [计算图示例](../examples/external-host/compute_dag_test.go) |
+| 画线 | 十种内置工具、自定义覆盖层、吸附、测距、锁定、显隐、撤销与重做、版本 2 文档 | [画线接口](../overlays_api.go) · [迁移说明](INTEGRATION.md#保存画线与迁移旧文档) |
+| 联动与导出 | 跨周期十字光标、可选时间范围联动、悬浮或固定读数、离屏图像与后台 PNG 编码 | [联动测试](../sync_test.go) · [导出测试](../export_test.go) |
 
-**有意未移植**：上游 JavaScript/DOM API、未列出的指标和各种画线模板、五种已列形态以外的其他价格表现样式、自动行情网络请求、复权、交易日历、周期聚合、
-移动端或 Web。可由纯 Go 宿主接入自定义市场数据；没有内置券商接口。
-自定义窗格上限 8 个（不含价、量）、活动指标上限 16 个、单序列画线上限 512 条、单序列标记上限 4096 条、单组联动图表上限 8 个、离屏快照物理像素上限 16,000,000。
+`Chart` 注册 15 个指标名称。MA、EMA、BOLL、MACD、SAR、VWAP 可用于价格分析，VOL-MA 用于成交量，另有 RSI、RSI-WILDER、KDJ、OBV、CCI、WR、ATR、DMI。`RSI` 使用滚动窗口，`RSI-WILDER` 使用 Wilder 平滑。工作台的 MID7 和盈亏比框演示宿主扩展。
 
-## v1.0.0 候选验收记录（与下方历史结果分开）
+行情获取、交易日历、复权、周期合成、文件读写和券商交易由宿主处理。[工作台](../examples/workstation/README.md)提供 CSV、回放、皮肤和分屏示例。各类数量限制、错误与失败后的状态见 [API 清单](API-STABILITY.md#错误与上限)。
 
-以下四项须针对同一候选提交分别取证；未执行或缺失时保持候选状态，不继承下方历史提交的通过结论。
+## 平台与验收记录
 
-| 验收项 | 记录内容 | 当前状态 |
+以下记录对应 [PR #11](https://github.com/shenjing023/KLineChart-nsgo/pull/11)。实机采集提交 `4866b1d` 和合并提交 `e1c9fce` 的 Git 树均为 `190fa1084331ee68d5e40beeb8d68577b5d142ce`。这两个提交使用 Go 1.27.5 和 NSGo v0.8.0，已发布的 `v1.1.0` 依赖 NSGo v0.7.0。
+
+| 验收项 | 已有证据 | 覆盖范围 |
 | --- | --- | --- |
-| GitHub CI | 候选完整 SHA、tree、运行链接、Linux 与 Windows 作业结果 | 通过：候选代码提交 `dd09c7a`；托管 CI 运行于文档归档提交 `8d725b4`（tree `0f64df7`，代码树与 `dd09c7a` 相同）的 [Chart CI #26](https://github.com/shenjing023/KLineChart-nsgo/actions/runs/51336321653)，Linux model and NSGo headless tests（含 gofmt、lint、测试、race、vet 与外部宿主回归）与 Windows x64 example builds 均通过 |
-| 实机交互 | 同一候选在 100% 与 150%（补充 125%）下的截图、操作记录与缺陷复测结果 | 截图矩阵已完成：最终候选提交 `dd09c7a`（产品代码与正式压测提交一致），四皮肤（暗夜、纸墨、复盘、极客）× 100% / 125% / 150% 共 12 组 PNG 与 JSON 元数据，窗口 DPI 为 96 / 120 / 144、物理尺寸为 1206×799 / 1506×997 / 1807×1196，`git_clean=true`、程序 `vcs.revision` 与当前提交一致，位于 `docs/screenshots/`；12 张 PNG 与此前 `c883715` 采集结果逐字节一致。四皮肤切换保留历史位置、回放进度与画线，复盘分屏、信息框三态与 PNG 导出，以及悬停层与底图零重录由无窗口回归覆盖；手势双派发与占位符宽度修复由回归测试覆盖；人工操作记录与缺陷复测记录待补 |
-| 正式压测 | 候选干净检出的 `-RequireOfficial` 六轮结果、设备与二进制信息 | 通过：提交 `dd09c7a`（tree `af68ae2`）六轮全部 PASS；首帧 34.09–53.93 ms，拖动+悬停 P95 18.67–19.14 ms、最低按时 270/273，10 Hz P95 20.62–24.66 ms、按时 299–300/300，回收后堆 15.66–21.98 MB；详见[性能记录](PERFORMANCE.md) |
-| 生产宿主 | 宿主版本、组件 SHA、真实数据窗口、场景结论与证据位置 | 待执行 |
+| Linux | [主干 CI](https://github.com/shenjing023/KLineChart-nsgo/actions/runs/53113171074) 通过 | 根模块和独立宿主的无窗口测试、竞态检测、静态检查与覆盖率 |
+| Windows x64 | 同一 CI 的构建任务通过 | basic、workstation、winbench 和独立宿主 |
+| Windows 11 实机 | [正式六轮](PERFORMANCE.md#实机结果)全部通过 | 150% 缩放、60 Hz，拖动、悬停、末根更新及内存 |
+| 窗口外观 | [12 张截图](../examples/workstation/README.md#工作台皮肤)及[采集元数据](screenshots/metadata.json) | 四种皮肤，各有 100%、125%、150% 三档 |
+| 像素一致性 | [末根](../internal/render/tail_clip_test.go)、[读数分区](../internal/render/ui_regions_test.go)、[Windows 挂载](../view_readouts_windows_test.go)回归通过 | 末根覆盖 100%、125%、150%、175%、200%。读数和挂载覆盖 100%、125%、150%、200% |
 
-## 正式打标签前必须完成（历史提交门禁记录）
+其他桌面平台、移动端和 Web 暂无本项目的正式支持承诺。
 
-下列勾选记录对应早期提交的冻结门禁，不代表当前候选的验收结论。
+## 发布前检查
 
-- [x] 按原规范在 **Windows 11 x64 实机**补齐 **100% DPI** 缩放验证，并留存 100% 与 150% 两档截图：拖动、滚轮缩放、十字线列对齐、窗口最大化和还原、长标签不遮挡绘图区（150% DPI 自动化交互与性能已通过）。
-- [x] 在同一 Windows 11 x64 条件实际测三次（Commit `1fb7056`、150% DPI / 144 DPI、10 万根历史、250 根可见、1280×720 逻辑点、60 Hz，显卡列表含 `GameViewer Virtual Display Adapter; AMD Radeon(TM) Graphics`）：首帧 **34.53–36.63 ms**（≤ 2 秒）、拖动+十字线 P95 **18.08–18.32 ms**（≤ 33.3 ms，匹配 252–254）、10 Hz 实时更新 P95 **19.19–19.37 ms**（≤ 33.3 ms，匹配 300/300）。详见[绘制性能复验](PERFORMANCE.md)；纯物理直连显示器如需额外复核，可重跑 `scripts/run_winbench.ps1`。
-- [x] 触发并检查 GitHub CI（`linux` 与 `windows` 作业全绿），不以本地命令结果替代托管 CI 状态；锁定候选提交。
-- [ ] 在独立维护的集成宿主记录生产历史/实时数据回归，再承诺稳定 v1 公共 API。
+对每个拟发布版本，保存提交、Git 树、环境、测试结果和构建物校验值。若验证提交与发布提交不同，核对源码差异并重测受影响的项目。
 
-Linux GTK/X11 的原生处理和像素采样是实测证据，但不是 Windows 物理屏幕呈现、
-60 Hz 显示器或外部集成的替代品。未跑通全部门禁前可交付实际构建和源码供评审，
-不能打正式版本标签或宣称 v1 稳定。
+1. 对照 [CI 配置](../.github/workflows/ci.yml)核查主模块、独立宿主及 Windows 构建结果。公开接口变更同步更新 [API 清单](API-STABILITY.md)或[架构决策](adr/README.md)。
+2. 从干净检出运行 [Windows 验收与截图](PERFORMANCE.md#复现步骤)。在 100% 和 150% 下记录拖动、滚轮缩放、十字线对齐、最大化与还原、长标签遮挡及缺陷复测结果。
+3. 在独立维护的生产宿主中记录真实历史分页、连续行情、交易所时区、切换品种和切换周期的结果。仓内 `examples/external-host` 使用合成数据。
+4. 分发二进制时，用 `go version -m` 核对模块，另行核对嵌入资源和原生依赖，随包附上适用的许可证与 NOTICE。
 
-## 本次桌面包的定位
-
-以项目既定里程碑的原生功能为范围，交付源码、可运行中文工作台和可重复验收；不是上游所有 JavaScript API/内置模板的 1:1 复刻，也没有对未验证的平台作支持承诺。Linux GTK4 + X11 实测、Windows x64 构建、Windows 11 150% DPI 三轮压测与上面的正式打标门禁分别记录。最新 Windows 实测数据见[绘制性能复验](PERFORMANCE.md)。
-
-
-## 整改复审收口后的当前状态（2026-12-25，Commit `266942e`）
-
-PR #10（`266942e`，程序集成点 `bf34bf8`）已合入 `main`；详见[收口执行记录](archive/ARCHITECTURE-CLOSURE-EXECUTION-2026-12-25.md)与[性能记录](PERFORMANCE.md)。当前各门禁的真实状态如下，均不继承早期历史提交的通过结论：
-
-| 门禁项 | 当前状态（`266942e`） |
-| --- | --- |
-| 自动化测试与边界门禁 | 通过（根模块及 `examples/external-host` `go test -race`、`go vet`、`golangci-lint`、10 包 AST 边界、Windows x64 交叉构建及 WinBench 严格判定夹具 15/15 均通过；合并后托管 CI 状态以远端实际运行记录为准） |
-| BOLL 精度修复成本记录 | 已如实归档：Windows 11 x64（Ryzen 7 7735H）与 Linux 同机对照数据均已写入 [PERFORMANCE.md](PERFORMANCE.md)，明确记录独立 100k 全量与部分前插超过 5% 阈值的准确性守卫开销，不宣称全部微基准门槛通过 |
-| Windows 11 六轮正式压测 | 未取得 6/6 官方 PASS：`266942e` 已于 2026-12-25 在 Windows 11 150% DPI 实测一轮，首帧（35.02–36.87 ms）、回收后 Go 堆（15.11–18.29 MB）与零漏样全部达标，但在挂载 `GameViewer Virtual Display Adapter` 环境下 5/6 轮因 60 Hz DWM 双帧跳变未达 95% 按时率门槛，待空闲纯物理屏复跑 6/6 PASS 后更新 |
-| Windows 11 三档 DPI 与交互 | 待执行：需在干净提交上补采四皮肤 × 100% / 125% / 150% DPI 截图并记录 100% / 150% 实机交互核验 |
-| 独立生产宿主回归 | 待执行：当前暂无独立维护的外部生产业务宿主项目接入（`examples/external-host` 仅作为仓库内合成数据回归夹具，不替代生产宿主验收） |
+**本次仍缺少**完整的人工交互记录和独立生产宿主回归记录。早期评审、版本计划和执行日志可在 [e1c9fce 的文档归档](https://github.com/shenjing023/KLineChart-nsgo/tree/e1c9fce97c8f56ceeaf33e1260456c57b70e9963/docs/archive)查阅。

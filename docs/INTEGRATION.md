@@ -1,94 +1,47 @@
-# KLineChart-nsgo 接入与使用指南
+# 宿主接入指南
 
-`KLineChart-nsgo` 是纯 Go + NSGo 的原生 K 线图表组件——**没有浏览器、没有 WebView、没有 CGO**，直接作为普通 `core.Node` 嵌入你的桌面应用界面。
+在独立 Go 模块里引入图表，按 [README 最小可运行示例](../README.md#最小可运行示例) 启动第一张图。以下示例使用根包 `klinechart` 和 NSGo 的 `core` 包。完整应用见[独立宿主](../examples/external-host/main.go)。
 
-> 本库只负责高性能绘图、缩放交互、指标计算和画线；**联网拉行情、券商下单、复权计算、交易日历和周期合成**由你的宿主程序负责。
+## 选择依赖版本
 
-## 1. 5 分钟跑起第一张图
+本指南对应提交 `e1c9fce`，使用 Go 1.27.5 和 NSGo v0.8.0。已发布的 `v1.1.0` 依赖 NSGo v0.7.0。新项目先在空目录执行 `go mod init example.com/mychart`。已有项目直接进入宿主模块目录。
 
-### 安装依赖
+同时安装图表包和 NSGo 窗口入口，确保 `go.sum` 包含窗口后端的依赖。
 
-在你的项目目录执行：
-
-```bash
-go get github.com/shenjing023/KLineChart-nsgo
+```sh
+go get github.com/shenjing023/KLineChart-nsgo@e1c9fce97c8f github.com/nsgo-dev/nsgo@v0.8.0
 ```
 
-本地联调时，可以在你的 `go.mod` 里临时指向本地源码（路径区分大小写）：
+如果宿主和图表仓库位于同一父目录，可以用 `go mod edit -replace=github.com/shenjing023/KLineChart-nsgo=../KLineChart-nsgo` 联调。发布宿主前用 `go mod edit -dropreplace=github.com/shenjing023/KLineChart-nsgo` 移除本地替换，再运行 `go mod tidy` 并确认模块版本。
 
-```bash
-go mod edit -replace github.com/shenjing023/KLineChart-nsgo=../source
-```
+## 加载数据与切换品种
 
-### 最小可运行示例
+每个挂载位置用 `klinechart.New(cx, opts)` 创建一张图，挂载一次 `c.View()`。所有 `*Chart` 和 `*SyncGroup` 方法都在 NSGo 引擎线程上调用。后台只做数据读取等工作，通过 `cx.Post` 回到引擎线程提交结果。
+
+宿主负责行情、复权、交易日历与周期合成。`Bar.Timestamp` 取每根 K 线的起始时间，单位为 Unix 毫秒。批量数据按时间严格递增。OHLCV 必须为有限数，绝对值不超过 `1e100`，成交量非负，开盘价和收盘价都在最低价与最高价之间。可用 `klinechart.ValidateData(bars)` 预检。遇到 `ErrInvalidBar` 或 `ErrBarOrder` 时，修正数据后重交，原数据保持不变。
+
+| 操作 | 宿主处理 |
+| --- | --- |
+| 首次加载或切换序列 | 调用 `epoch, err := c.SetSeries(klinechart.Series{Symbol: "SAMPLE", Interval: "1d"}, bars)`。成功后用返回的 `epoch` 启动该序列的订阅。 |
+| 刷新当前序列 | `SetData` 和 `SetSeries` 成功后都重置视窗、递增代次并使待处理的分页请求失效。`SetData` 后可用 `c.Generation()` 取得新代次。 |
+| 切换品种或周期 | **任一字段变化都会清空画线和标记。** 先保存需要保留的画线，切换成功后取消旧订阅，再按新序列恢复。品种和周期都相同时保留画线与标记。 |
+| 收到新报价 | 用订阅创建时的 `epoch` 调用 `UpdateSeries`。时间戳与末根相同时替换末根，晚于末根时追加一根，早于末根时返回 `ErrBarOrder`。 |
+
+如果初始历史也在后台加载，宿主应为每次切换分配请求编号。回调先确认编号仍然有效，再调用 `SetSeries`。图表的代次从替换成功时开始生效。
+
+## 串行提交实时行情
+
+在引擎线程上用 `context.WithCancel(cx.Context())` 创建订阅上下文，切换序列时调用对应的取消函数。**只在后台读取循环中等待提交结果**。同一时间戳可合并成最新的完整 K 线，跨时间戳必须依次提交。
 
 ```go
-package main
-
-import (
-	"time"
-
-	"github.com/nsgo-dev/nsgo"
-	"github.com/nsgo-dev/nsgo/core"
-	klinechart "github.com/shenjing023/KLineChart-nsgo"
-)
-
-func main() {
-	nsgo.Run(func(cx *core.Scope) core.Node {
-		// 1. 创建图表（每个挂载位置建一个 Chart）
-		chart := klinechart.New(cx, klinechart.Options{Height: 560})
-
-		// 2. 设置时区与常见看盘选项
-		if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil {
-			chart.SetTimezone(loc)
-		}
-		chart.SetRightOffsetBars(8)         // 右侧留 8 根未来空白
-		chart.SetLastPriceLineVisible(true) // 显示最新价虚线与右轴价签
-		chart.SetPaneLegendsVisible(true)   // 显示左上角动态数值图例
-
-		// 3. 灌入历史 K 线，并记住返回的序列版本号 epoch
-		bars := []klinechart.Bar{
-			{Timestamp: 1735689600000, Open: 100, High: 103, Low: 99, Close: 102, Volume: 120000},
-			{Timestamp: 1735776000000, Open: 102, High: 105, Low: 101, Close: 104, Volume: 150000},
-		}
-		epoch, err := chart.SetSeries(klinechart.Series{Symbol: "SAMPLE", Interval: "1d"}, bars)
-		if err != nil {
-			return core.Text{Content: "加载失败: " + err.Error()}
-		}
-		_ = epoch // 后面推送实时行情或前插历史时要传这个 epoch
-
-		// 4. 放进你的 NSGo 页面布局
-		return chart.View()
-	}, nsgo.WindowSize(1280, 720))
-}
-```
-
-## 2. 接入前必须记住的 3 条规则
-
-1. **所有图表方法只能在 NSGo 主（引擎）线程调用**
-   后台 goroutine 拉到行情或历史数据后，**不要直接调用 `chart` 上的方法**，必须用 `cx.Post(func() { ... })` 扔回引擎线程执行。
-2. **数据格式与防串台**
-   - `Bar.Timestamp` 是 **Unix 毫秒**，必须按时间严格递增（不能重复或乱序）；`Volume >= 0`，`Low <= min(Open, Close)`、`High >= max(Open, Close)`。
-   - 切品种或切周期时调 `SetSeries` 会拿到一个新的 `epoch`（版本号）。之后推实时行情调 `UpdateSeries(epoch, bar)`，如果返回 `errors.Is(err, klinechart.ErrSeries)`，说明用户已经切走了，直接丢弃旧订阅即可。
-3. **动态显示/隐藏子图必须套 `core.Untracked`**
-   在 `core.Dynamic` 里新建并配置子 `*Chart` 时，必须用 `core.Untracked(sc, ...)` 包起来，否则每次移动鼠标都会把子图销毁重建（见场景 E 示例）。
-
-## 3. 常见接入场景（可直接照抄）
-
-### 场景 A：接入实时行情（带防堆积背压）
-
-后台推行情可能比屏幕刷新快。对**同一根 K 线的频繁跳价**可以合并，但**跨时间戳的新 K 线**必须按顺序提交，不能用一个覆盖式 pending 指针丢掉中间的新 K 线。下面是一个可直接用于串行行情读取循环的有界背压方案：一次只投递一根，等待引擎处理后再读下一根。创建订阅时捕获对应的 epoch，切品种或窗口退出时取消订阅。
-
-```go
-// 在后台订阅 goroutine 中串行调用；不要在引擎线程里等待。
-submitBar := func(ctx context.Context, epoch uint64, bar klinechart.Bar) error {
+func submitBar(ctx context.Context, cx *core.Scope, c *klinechart.Chart, epoch uint64, bar klinechart.Bar) error {
 	done := make(chan error, 1)
 	cx.Post(func() {
-		if ctx.Err() != nil {
-			done <- ctx.Err()
+		if err := ctx.Err(); err != nil {
+			done <- err
 			return
 		}
-		done <- chart.UpdateSeries(epoch, bar)
+		done <- c.UpdateSeries(epoch, bar)
 	})
 	select {
 	case <-ctx.Done():
@@ -97,206 +50,123 @@ submitBar := func(ctx context.Context, epoch uint64, bar klinechart.Bar) error {
 		return err
 	}
 }
-// errors.Is(err, klinechart.ErrSeries) 时，停止旧订阅；其他错误由宿主报告。
-// cx.Cleanup(cancel) 可取消上下文，避免窗口关闭时等待未执行的 Post。
 ```
 
-代码参照 [workstation 的串行 CSV 实时输入](../examples/workstation/live.go)；另见 [market-grid](../examples/market-grid/README.md) 多标的动态订阅和过期响应示例。
+若 `errors.Is(err, klinechart.ErrSeries)`，停止旧订阅。不要在旧回调中重新读取 `c.Generation()`，否则会把旧行情写入新序列。可参考[实时 CSV 输入](../examples/workstation/live.go)和[多标的联动示例](../examples/market-grid/README.md)。
 
-> **提示**：当用户正在往左拖看历史行情时，收到新实时数据**不会**强行把画面拉回最新；同一根 K 线更新且价格/成交量范围没变时，图表只局部重绘最右边一窄条，开销极低。
+## 加载更早历史
 
-### 场景 B：往左拖自动加载更早历史（历史分页）
-
-注册 `SetHistoryHandler(30, ...)` 后，只要用户向左拖到距离最左端不足 30 根 K 线，图表就会自动触发一次回调（同一时间只会发一次，不会重复发请求）：
+图中已有数据，且左侧剩余根数不超过阈值时，图表可在平移等操作后触发回调。每次只允许一个待处理请求。阈值为 `0` 时由宿主调用 `c.RequestHistory()`，返回 `true` 表示已发出请求。
 
 ```go
-chart.SetHistoryHandler(30, func(req klinechart.HistoryRequest) {
-	// 回调里不要阻塞，开 goroutine 去拉接口/数据库
-	go func() {
-		// req.Series 是当前品种和周期，req.Before 是当前最早一根的时间戳（Unix 毫秒）
-		page, hasMore, err := fetchOlderBars(req.Series, req.Before)
-
-		cx.Post(func() {
-			if err != nil {
-				// 失败时归还请求令牌，用户下次再拖或调 RequestHistory() 会重试
-				chart.FailHistory(req.RequestID)
-				log.Printf("fetch history: %v", err)
-				return
-			}
-			if err := chart.ApplyHistoryPage(req.RequestID, page, hasMore); err != nil {
-				if errors.Is(err, klinechart.ErrHistoryRequest) {
-					return // 请求期间切换了品种/周期，旧数据自动作废
+func bindHistory(cx *core.Scope, c *klinechart.Chart,
+	fetch func(context.Context, klinechart.HistoryRequest) ([]klinechart.Bar, bool, error),
+	report func(error),
+) {
+	ctx := cx.Context()
+	c.SetHistoryHandler(30, func(req klinechart.HistoryRequest) {
+		go func() {
+			page, more, err := fetch(ctx, req)
+			cx.Post(func() {
+				if err == nil {
+					err = c.ApplyHistoryPage(req.RequestID, page, more)
 				}
-				log.Printf("apply history: %v", err)
-			}
-		})
-	}()
-})
-```
-
-- 传 `hasMore = false` 表示已经翻到最早一页，后续不再触发。
-- 如果不想自动触发，把阈值设为 `0`，改由你自己的按钮调用 `chart.RequestHistory()`。
-- 前插历史后，用户当前看到的 K 线位置会自动保持不动，不会跳位。
-
-### 场景 C：添加副图、技术指标和双 Y 轴对比
-
-库内置 13 个常用指标：`EMA`、`MACD`、`BOLL`、`RSI`、`RSI-WILDER`、`KDJ`、`VOL-MA`、`SAR`、`OBV`、`CCI`、`WR`、`ATR`、`DMI`，另提供 `NewMA` 和 `NewVWAP()` 工厂。
-
-**1. 挂载主图/副图指标：**
-
-```go
-// 主图默认自带 MA5/10/20，不需要可关掉
-chart.SetDefaultAveragesVisible(false)
-
-// 在主图挂自定义参数的 EMA
-emaSpec, err := klinechart.NewEMA(12, 26)
-if err == nil {
-	_ = chart.RegisterIndicator("EMA-CUSTOM", emaSpec)
-	_ = chart.AddIndicator("ema-main", "EMA-CUSTOM", klinechart.PricePane)
-}
-
-// 新增一个副图窗格，挂 RSI-WILDER
-_ = chart.AddPane(klinechart.PaneOptions{ID: "rsi", Label: "RSI", Weight: 0.7})
-rsiSpec, err := klinechart.NewRSIWilder(6, 12, 24)
-if err == nil {
-	_ = chart.RegisterIndicator("RSI-CUSTOM", rsiSpec)
-	_ = chart.AddIndicator("rsi-pane", "RSI-CUSTOM", "rsi")
-}
-
-// 想改参数时：先 RemoveIndicator，再重新 RegisterIndicator + AddIndicator
-```
-
-**2. 主图叠加第二条标的（左侧百分比 Y 轴）：**
-
-```go
-// 添加左侧百分比坐标轴
-_ = chart.AddAxis(klinechart.PricePane, klinechart.AxisOptions{
-	ID:   "left",
-	Side: klinechart.AxisLeft,
-	Mode: klinechart.ScalePercent,
-})
-// 在左轴叠加对比标的（AlignExact 精确时间戳对齐，AlignFloor 向下最近对齐）
-_ = chart.AddCompareSeries("index", klinechart.PricePane, "left",
-	klinechart.AlignExact, core.RGBA(0x38bc95, 1), "沪深300", compareBars)
-```
-
-> **删除规则**：如果窗格或轴上还挂着指标或对比线，需要先 `RemoveIndicator` / `RemoveCompareSeries`，再 `RemovePane` / `RemoveAxis`。如果只是临时隐藏指标显示，建议保留或折叠窗格（`SetPaneCollapsed`），以免删掉用户在上面画的线。
-
-### 场景 D：切换看盘样式、画线工具与保存/恢复画线
-
-**1. 常用看盘开关：**
-
-```go
-// K 线形态：实体蜡烛 / 空心蜡烛 / OHLC / 收盘折线 / 分时面积图
-chart.SetPriceStyle(klinechart.PriceCandles)
-chart.SetAveragePriceLineVisible(true)        // 分时均价线（按当前时区自然日计算 VWAP）
-chart.SetTooltipMode(klinechart.TooltipFixed) // 信息框：TooltipFloating / TooltipFixed / TooltipNone
-chart.SetCursorAxisBadgesVisible(true)        // 十字线双轴数值浮标
-chart.SetFitAll(false)                        // true 为全景缩览全部历史
-```
-
-**2. 切换交互工具（画线 / 测距 / 框选放大）：**
-
-```go
-chart.SetTool(klinechart.ToolDrawing, klinechart.OverlayTrendLine) // 开始画趋势线
-chart.SetMagnetMode(klinechart.MagnetWeak)                         // 弱磁铁吸附 OHLC（按住 Ctrl 临时反转）
-chart.SetTool(klinechart.ToolMeasure, "")                          // 切换到波段测距尺
-chart.SetTool(klinechart.ToolBoxZoom, "")                          // 切换到框选放大（平常也可 Shift+拖动）
-chart.SetTool(klinechart.ToolIdle, "")                             // 取消工具回到普通浏览
-```
-
-支持撤销/重做：`chart.Undo()` / `chart.Redo()`（快捷键 `Ctrl+Z` / `Ctrl+Y`，`Esc` 逐级取消）。
-
-**3. 保存和恢复画线（JSON v2）：**
-
-画线只保存**时间戳 + 价格**（不存像素和数组下标），所以缩放、拉窗口、前插历史都不会错位。画线样式中的 NSGo 语义色在添加或恢复时按图表 `*core.Scope` 当前调色板解析为 32 位 RGBA 字面量，保存的文档只含字面量数值：
-
-```go
-// 保存
-doc := chart.SnapshotOverlays() // Version 固定为 2
-raw, err := json.Marshal(doc)
-
-// 恢复（顺序：先 SetSeries、建好需要的副图和轴，再 RestoreOverlays）
-var restored klinechart.OverlayDocument
-if err := json.Unmarshal(raw, &restored); err == nil {
-	if err := chart.RestoreOverlays(restored); err != nil {
-		log.Printf("restore overlays: %v", err) // 品种不匹配、版本不是 2 或轴不存在会整批拒绝
-	}
-}
-```
-
-**4. 添加 K 线买卖点/事件标记：**
-
-```go
-chart.SetMarkers([]klinechart.BarMarker{
-	{Timestamp: bars[len(bars)-1].Timestamp, Position: klinechart.MarkerBelowBar, Shape: klinechart.MarkerArrowUp, Text: "买"},
-})
-// 清空传 chart.SetMarkers(nil)；切换品种或周期会自动清空。
-```
-
-### 场景 E：多图联动与动态分屏
-
-把两张图加入同一个 `SyncGroup`，就能同步十字光标和时间范围（支持日线 ↔ 分钟线等跨周期自动对齐）：
-
-```go
-group := klinechart.NewSyncGroup(klinechart.SyncOptions{
-	Crosshair: true,
-	TimeRange: true,
-})
-_ = group.Add(primaryChart)
-_ = group.Add(secondaryChart)
-
-// 如果在 core.Dynamic 里动态开关分屏副图，一定要包一层 core.Untracked：
-subNode := core.Dynamic(func(sc *core.Scope) core.Node {
-	if !showSplit.Get() {
-		return nil
-	}
-	return core.Untracked(sc, func() core.Node {
-		sub := klinechart.New(sc, klinechart.Options{Height: 360})
-		_, _ = sub.SetSeries(klinechart.Series{Symbol: "SAMPLE", Interval: "1h"}, hourlyBars)
-		_ = group.Add(sub) // 副图卸载时会自动从 group 解绑
-		return sub.View()
+				if err != nil && c.FailHistory(req.RequestID) == nil {
+					report(err)
+				}
+			})
+		}()
 	})
-})
-```
-
-### 场景 F：导出高清 PNG 截图（不卡界面）
-
-`PreparePNG` 在引擎线程瞬间截取画面快照，把耗时的 PNG 压缩编码放到后台 goroutine 执行，不会卡顿 UI，也不会受图表后续变化影响：
-
-```go
-encode, err := chart.PreparePNG(klinechart.ExportOptions{
-	Width:      1280,
-	Height:     720,
-	PixelRatio: 2, // 2 倍高清图（总物理像素上限 16,000,000）
-})
-if err != nil {
-	log.Printf("prepare png: %v", err)
-} else {
-	go func() {
-		f, err := os.Create("kline.png")
-		if err != nil {
-			return
-		}
-		defer f.Close()
-		_ = encode(f)
-	}()
 }
 ```
 
-## 4. 常见问题速查
+- `fetch` 按 `req.Series` 查询时间严格早于 `req.Before` 的数据，按升序返回。最后一页将 `more` 设为 `false`，允许空页。
+- `ErrHistoryPage` 表示页面无效或与现有数据重叠，也可能是空页却声明仍有后续数据。请求仍然有效，可以按原编号重交。示例选择调用 `FailHistory` 释放请求，允许下次重试。
+- `ErrHistoryRequest` 表示编号已失效。示例通过 `FailHistory` 的返回值过滤过期结果，只报告当前请求的错误。
+- 宿主自行管理分页时，用 `PrependSeries(epoch, bars)` 前插。非空页成功写入后保留视窗时间锚点，并使此前的分页编号失效。
 
-| 遇到的问题 | 原因与解决办法 |
+## 指标、副图与对比轴
+
+`RegisterIndicator` 注册指标定义，`AddIndicator` 用独立的实例 ID 挂载。以下代码在新图上添加 EMA 副图，并在主图左轴显示对比标的的百分比变化。
+
+```go
+func addStudies(c *klinechart.Chart, compare []klinechart.Bar) error {
+	def, err := klinechart.NewEMA(12, 26)
+	if err != nil {
+		return err
+	}
+	if err := c.RegisterIndicator("EMA-HOST", def); err != nil {
+		return err
+	}
+	if err := c.AddPane(klinechart.PaneOptions{ID: "study", Label: "EMA"}); err != nil {
+		return err
+	}
+	if err := c.AddIndicator("ema-host", "EMA-HOST", "study"); err != nil {
+		return err
+	}
+	axis := klinechart.AxisOptions{ID: "left", Side: klinechart.AxisLeft, Mode: klinechart.ScalePercent}
+	if err := c.AddAxis(klinechart.PricePane, axis); err != nil {
+		return err
+	}
+	return c.AddCompareSeries("compare", klinechart.PricePane, "left",
+		klinechart.AlignExact, core.RGBA(0x38bc95, 1), "Index", compare)
+}
+```
+
+`AlignExact` 只匹配相同时间戳，`AlignFloor` 取不晚于主图时间的最近一根。各步独立生效。若在已有图表上添加失败，宿主需处理此前已添加的内容。
+
+修改指标参数时，先用 `RemoveIndicator` 移除实例，再注册新定义并挂载。删除窗格或轴前，先移除关联指标和对比序列，否则会收到 `ErrPane` 或 `ErrAxis`。删除成功会一并移除对应画线和标记。临时隐藏副图可用 `SetPaneCollapsed`。
+
+## 保存画线与迁移旧文档
+
+用 `c.SetTool(klinechart.ToolDrawing, klinechart.OverlayTrendLine)` 启用趋势线，`c.SetTool(klinechart.ToolIdle, "")` 返回浏览。事件标记由 `SetMarkers` 单独管理，宿主另行保存。
+
+1. 引擎线程调用 `c.SnapshotOverlays()`，宿主将返回的 `OverlayDocument` 编码为 JSON。建议以品种和周期为键保存。见[工作台读写示例](../examples/workstation/drawings.go)。
+2. 恢复前先加载目标序列，创建所需窗格和轴，注册自定义画线类型。将 JSON 解码为 `klinechart.OverlayDocument` 后，调用 `c.RestoreOverlays(doc)`。图表只在双方品种均非空时检查品种是否一致。需要严格匹配周期时由宿主检查 `Interval`。
+3. 恢复成功会整批替换当前画线。空数组 `[]` 表示清空。缺少 `overlays` 字段、值为 `null`、版本错误、重复 ID 或无效锚点等情况都会返回 `ErrInvalidDocument`，保留现有画线。
+
+从 `v1.0.x` 的 `DrawingDocument` 迁移时，保留原文件，按下表在宿主转换，校验通过后再另存。内核只接受 `Version: 2`。
+
+| JSON v1 | JSON v2 |
 | --- | --- |
-| `UpdateSeries` 返回 `ErrSeries` | 品种或周期已经切走，这是旧行情订阅发来的过期数据，直接停掉旧订阅即可。 |
-| `ApplyHistoryPage` 返回 `ErrHistoryRequest` | 请求期间切了品种/周期或已手动前插，旧分页令牌失效，忽略即可。 |
-| `SetSeries` / `UpdateSeries` 返回 `ErrInvalidBar` 或 `ErrBarOrder` | 检查时间戳是否 Unix 毫秒且严格升序，OHLC 是否满足 `Low <= Open/Close <= High`，且不含 `NaN/Inf`。可先用 `klinechart.ValidateData(bars)` 预检。 |
-| 切品种后画线没了 | 设计如此：换品种会清空画线防串台；同品种切周期或刷新当前序列不会丢画线（可通过 `SnapshotOverlays`/`RestoreOverlays` 持久化）。 |
-| 动态分屏时鼠标一动副图就闪烁重置 | `core.Dynamic` 里创建子图忘了包 `core.Untracked(sc, ...)`。 |
-| 怎么从旧版 v1 画线 JSON 迁移？ | 内核不自动升级 v1。需在宿主代码里把旧 `series` 提至顶层，旧点位转成 `Points []Anchor`（真实数据 `OffsetBars: 0`），旧连字符 `kind`（如 `horizontal-line`）映射到新常量（`OverlayHorizontalLine`），把 `Locked/Hidden` 提至顶层、`Version` 改为 `2`，经 `RestoreOverlays` 校验后再保存。 |
+| `series.symbol`、`series.interval` | 提至文档顶层的 `symbol`、`interval`。将 `drawings` 转为 `overlays`。 |
+| `start`、`end`、`third` | 将共用窗格写入 `pane`，按顺序将有效点转换成 `points`。每个 `Anchor` 保存 `Timestamp`、`OffsetBars`、`Value`。原始数据点的偏移为 0，右侧留白点以真实 K 线为基准，加正整数偏移。 |
+| `kind` | 按[内置画线常量](../overlays_api.go)逐项映射。例如 `horizontal-line` 对应 `OverlayHorizontalLine`，`straight-line` 对应 `OverlayExtendedLine`，`text` 对应 `OverlayTextAnnotation`。 |
+| `style.locked`、`style.hidden` | 移至每条画线顶层。保留兼容样式，旧 `fillColor` 没有独立的目标字段。 |
 
-## 5. 进阶参考
+## 动态分屏与联动
 
-- **完整公开 API 清单与错误码**：[docs/API-STABILITY.md](API-STABILITY.md)
-- **自定义指标计算节点与画线插件**：参考 [examples/external-host/main_test.go](../examples/external-host/main_test.go)（`TestDocumentedHostWorkflow`、`riskRewardSpec`）与 [examples/external-host/compute_dag_test.go](../examples/external-host/compute_dag_test.go)
-- **最小示例与完整桌面工作台**：[examples/basic/main.go](../examples/basic/main.go)、[examples/workstation/](../examples/workstation/)
+用 `klinechart.NewSyncGroup(klinechart.SyncOptions{Crosshair: true, TimeRange: true})` 创建联动组，调用 `group.Add(primary)` 加入主图并处理错误。在 `core.Dynamic` 中只订阅分屏开关，创建、配置和挂载子图都放在 `core.Untracked` 内，避免鼠标移动时重建子图。
+
+```go
+func splitView(show *core.Signal[bool], group *klinechart.SyncGroup, bars []klinechart.Bar) core.Node {
+	return core.Dynamic(func(sc *core.Scope) core.Node {
+		if !show.Get() {
+			return nil
+		}
+		return core.Untracked(sc, func() core.Node {
+			sub := klinechart.New(sc, klinechart.Options{Height: 360})
+			meta := klinechart.Series{Symbol: "SAMPLE", Interval: "1h"}
+			if _, err := sub.SetSeries(meta, bars); err != nil {
+				return core.Text{Content: err.Error()}
+			}
+			if err := group.Add(sub); err != nil {
+				return core.Text{Content: err.Error()}
+			}
+			return sub.View()
+		})
+	})
+}
+```
+
+子图卸载时自动退出联动组。同一张图切换联动组前，先从原组移除。
+
+## 导出 PNG
+
+同步导出使用 `ExportImage` 或 `ExportPNG`。后台导出时，在引擎线程上调用 `encode, err := c.PreparePNG(klinechart.ExportOptions{Width: 1280, Height: 720, PixelRatio: 2})`，检查错误后再由后台调用 `encode(dst)` 完成栅格化和 PNG 编码。宿主负责检查写入与关闭错误，通过 `cx.Post` 更新界面。
+
+导出使用调用时的数据和视窗，按输出尺寸重新布局，默认隐藏十字光标。输出上限为 1,600 万物理像素。见[工作台导出示例](../examples/workstation/actions.go)及[参数与错误清单](API-STABILITY.md)。
+
+## 验证宿主接入
+
+在仓库根目录运行 `go -C examples/external-host test -count=1 ./...`。[宿主回归测试](../examples/external-host/main_test.go)覆盖分页、联动、指标、画线插件、持久化和导出。[指标依赖示例](../examples/external-host/compute_dag_test.go)展示如何在图表外组合计算节点。

@@ -1,81 +1,122 @@
-# 公共 Go API 稳定性与 M4 冻结清单
+# 公开 Go API 与兼容性约定
 
-本文档梳理内核重构完成后根包 `github.com/shenjing023/KLineChart-nsgo` 的全部公开 Go API、12 个统一错误 Sentinel、资源上限、零值与线程契约，以及 Version 2 `OverlayDocument` 持久化语义。
+宿主导入根包 `github.com/shenjing023/KLineChart-nsgo` 即可使用全部接口。模块路径保持不带 `/v2`，画线 JSON 的版本单独管理。根包通过类型别名复用 [model](../model/model.go) 的纯值类型。公开边界见 [ADR-0013](adr/0013-public-api-boundary.md) 和 [ADR-0014](adr/0014-model-leaf-single-factory-and-cow-undo.md)。
 
-## 1. 模块口径与版本策略
+| 代码版本 | NSGo | 窗格图例 | 画线格式 |
+| --- | --- | --- | --- |
+| `v1.1.0` | `v0.7.0` | 全局开关 | 版本 2 |
+| 当前主干 | [`v0.8.0`](../go.mod) | 全局开关和单窗格开关 | 版本 2 |
 
-- **模块路径**：保持 `module github.com/shenjing023/KLineChart-nsgo`（不加 `/v2` 后缀，不发布 `v2.0.0` Git 标签，详见 [ADR-0008](adr/0008-refactor-scope-and-overlay-document-schema.md) 与 [ADR-0013](adr/0013-public-api-boundary.md)）。外部宿主按主干目标提交 SHA、伪版本或本地 `replace` 消费。
-- **公开边界与零拷贝值叶子包**：纯值结构与枚举收敛于零第三方依赖公开叶子包 `github.com/shenjing023/KLineChart-nsgo/model`，根包 `github.com/shenjing023/KLineChart-nsgo` 通过 Go 类型别名（`type Bar = model.Bar` 等）零拷贝透出全部值类型与常量（详见 [ADR-0014](adr/0014-model-leaf-single-factory-and-cow-undo.md)）。外部宿主仅导入根包即可使用完整公开 API，零接触 `internal/*`。`Options`（6 字段）与 `Theme`（10 字段）保持值可比较性与各自既有位置布局。
+## 调用约定
 
-## 2. 公开 API 清单（按职责分组）
+- 每个 `Chart` 调用一次 `View` 挂载。`*Chart` 和 `*SyncGroup` 的所有方法在 NSGo 引擎线程调用。后台 I/O 通过 `core.Scope.Post` 回投。在 `core.Dynamic` 中创建和配置子图表时用 `core.Untracked` 隔离订阅。示例见[接入指南](INTEGRATION.md)。
+- `Options` 和 `Theme` 保留可比较性与原字段顺序，分别有 6 和 10 个字段。`Options{}` 默认高度 380 逻辑点、UTC、暗色、价格 2 位小数、实心蜡烛和浮动提示框。`PriceDecimals` 指针可显式指定 0，取值限制在 0 到 12。
+- `Bar.Timestamp` 是开盘时间的 Unix 毫秒值。`Range` 使用从零开始的半开区间 `[From, To)`。`PlotPoint` 用图表内的逻辑点表示位置。
 
-### 2.1 图表生命周期、外观与基础配置
-- 构造与挂载：`New(cx *core.Scope, options Options) *Chart`、`(*Chart).View() core.Node`、`(*Chart).SetHeight(h float64)`、`(*Chart).Len() int`
-- 主题与时区：`Theme`、`DarkTheme()`、`LightTheme()`、`(*Chart).Theme() Theme`、`(*Chart).SetTheme(t Theme)`、`(*Chart).SetTimezone(loc *time.Location)`
-- 价格形态：`PriceStyle`（`PriceCandles` / `PriceHollow` / `PriceOHLC` / `PriceLine` / `PriceArea`）、`(*Chart).PriceStyle() PriceStyle`、`(*Chart).SetPriceStyle(style PriceStyle) error`
-- 辅助显示：`(*Chart).DefaultAveragesVisible()` / `SetDefaultAveragesVisible(bool)`、`(*Chart).AveragePriceLineVisible()` / `SetAveragePriceLineVisible(bool)`、`(*Chart).LastPriceLineVisible()` / `SetLastPriceLineVisible(bool)`、`(*Chart).PaneLegendsVisible()` / `SetPaneLegendsVisible(bool)`、`(*Chart).CursorAxisBadgesVisible()` / `SetCursorAxisBadgesVisible(bool)`
-- 信息框模式：`TooltipMode`（`TooltipFloating` / `TooltipFixed` / `TooltipNone`）、`(*Chart).TooltipMode() TooltipMode`、`(*Chart).SetTooltipMode(mode TooltipMode) error`
-- 成交量与标记：`VolumeStyle`、`VolumeStyleFunc`、`(*Chart).SetVolumeStyle(fn VolumeStyleFunc)`、`BarMarker`、`MarkerPosition`、`MarkerShape`、`(*Chart).SetMarkers(items []BarMarker)`
+## 根包冻结清单
 
-### 2.2 行情数据、序列代次与历史分页
-- 校验与写入：`Bar`、`Range`、`Series`、`ValidateData(bars []Bar) error`、`(*Chart).SetData(bars []Bar) error`、`(*Chart).PrependHistory(bars []Bar) error`、`(*Chart).UpdateBar(b Bar) error`
-- 代次安全写入：`(*Chart).Series() Series`、`(*Chart).Generation() uint64`、`(*Chart).SetSeries(meta Series, bars []Bar) (uint64, error)`、`(*Chart).UpdateSeries(gen uint64, b Bar) error`、`(*Chart).PrependSeries(gen uint64, bars []Bar) error`
-- 单飞历史分页：`HistoryRequest`、`HistoryHandler`、`(*Chart).SetHistoryHandler(thresholdBars int, fn HistoryHandler)`、`(*Chart).RequestHistory() bool`、`(*Chart).ApplyHistoryPage(requestID uint64, bars []Bar, hasMore bool) error`、`(*Chart).FailHistory(requestID uint64) error`
+下表按接收者列出公开名称。可在模块根目录运行 `go doc -all .` 查看完整签名、字段和注释，或用 `go doc Chart.SetSeries` 查询单个方法。
 
-### 2.3 视窗、全景 `FitAll`、多窗格与双 Y 轴
-- 视窗导航：`(*Chart).VisibleRange() Range`、`(*Chart).FollowingLatest() bool`、`(*Chart).FitAll() bool`、`(*Chart).SetFitAll(enabled bool)`、`(*Chart).PanBars(delta int)`、`(*Chart).ZoomAt(bars int, anchor float64)`、`(*Chart).ScrollToLatest()`、`(*Chart).RightOffsetBars() float64`、`(*Chart).SetRightOffsetBars(bars float64)`、`(*Chart).WheelZoomSensitivity() float64`、`(*Chart).SetWheelZoomSensitivity(factor float64)`
-- 坐标映射：`DataPoint`（支持未来留白 `OffsetBars` 与 `Axis`）、`PlotPoint`、`(*Chart).DataToScreen(DataPoint) (PlotPoint, bool)`、`(*Chart).ScreenToData(PlotPoint) (DataPoint, bool)`、`(*Chart).ScreenToDataOnAxis(PlotPoint, AxisID) (DataPoint, bool)`
-- 窗格与多轴：`PaneID`（`PricePane` / `VolumePane`）、`AxisID`（`DefaultAxis`）、`AxisSide`（`AxisRight` / `AxisLeft` / `AxisOverlay`）、`ScaleMode`（`ScaleLinear` / `ScaleLog` / `ScalePercent`）、`Bounds`、`PaneOptions`、`AxisOptions`、`(*Chart).Panes() []PaneOptions`、`(*Chart).AddPane(PaneOptions) error`、`(*Chart).RemovePane(PaneID) error`、`(*Chart).SetPaneWeight(PaneID, float64) error`、`(*Chart).PaneCollapsed(PaneID) bool`、`(*Chart).SetPaneCollapsed(PaneID, bool) error`、`(*Chart).MaximizedPane() PaneID`、`(*Chart).SetMaximizedPane(PaneID) error`、`(*Chart).AddAxis(PaneID, AxisOptions) error`、`(*Chart).RemoveAxis(PaneID, AxisID) error`、`(*Chart).SetAxisMode(PaneID, AxisID, ScaleMode) error`、`(*Chart).SetAxisManualScale(PaneID, AxisID, *Bounds) error`
-- 跨标的对比：`SeriesID`、`AlignMode`（`AlignExact` / `AlignFloor`）、`(*Chart).AddCompareSeries(id SeriesID, pane PaneID, axis AxisID, align AlignMode, color core.Color, label string, bars []Bar) error`、`(*Chart).RemoveCompareSeries(id SeriesID) bool`
+### 图表与行情
 
-### 2.4 统一计算 DAG 与指标扩展
-- 独立引擎与自定义节点：`ComputeEngine`、`NewComputeEngine`、`ComputeInputKind`、`ComputeInput`、`NodeOutput`、`PlotKind`、`ComputePlotSpec`、`ComputeBarView`、`ComputeSeriesView`、`ComputeOutputWriter`、`ComputeKernel`、`ComputeNodeSpec`（含值语义方法 `WithID`/`WithInput`/`Output`）
-- 单一指标工厂与图表挂载：`NewMA`、`NewEMA`、`NewBOLL`、`NewMACD`、`NewRSI`、`NewRSIWilder`、`NewKDJ`、`NewVOLMA`、`NewSAR`、`NewOBV`、`NewCCI`、`NewWR`、`NewATR`、`NewDMI`、`NewVWAP`、`(*Chart).RegisterIndicator`、`(*Chart).AddIndicator`、`(*Chart).AddIndicatorOnAxis`、`(*Chart).RemoveIndicator`、`(*Chart).IndicatorValue`、`(*Chart).AddComputeNode`、`(*Chart).ComputeValue`（对固定 OHLCV 输入的指标调用 `WithInput` 会在注册或加入 DAG 时返回 `ErrIndicator`；图表直接注册节点的 ID 不得为空或以 `ind:`、`__builtin_` 开头，非法注册返回 `ErrIndicator` 且不改变既有状态。宿主应迁移此前占用保留前缀的注册名及依赖引用；合法上游引用与独立 `ComputeEngine` 的名称不受此限制）
+| 用途 | 类型和常量 | 包函数或 `*Chart` 方法 |
+| --- | --- | --- |
+| 创建与配置 | `Chart`、`Options`、`Theme` | `New`、`View`、`SetHeight`、`DarkTheme`、`LightTheme`、`Theme`、`SetTheme`、`SetTimezone` |
+| 写入 | `Bar` | `Len`、`ValidateData`、`SetData`、`UpdateBar`、`PrependHistory` |
+| 序列代次 | `Series` | `Series`、`Generation`、`SetSeries`、`UpdateSeries`、`PrependSeries` |
+| 历史分页 | `HistoryRequest`、`HistoryHandler` | `SetHistoryHandler`、`RequestHistory`、`ApplyHistoryPage`、`FailHistory` |
+| 价格形态 | `PriceStyle`、`PriceCandles`、`PriceHollow`、`PriceOHLC`、`PriceLine`、`PriceArea` | `PriceStyle`、`SetPriceStyle` |
+| 成交量 | `VolumeStyle`、`VolumeStyleFunc` | `SetVolumeStyle` |
+| 均线与最新价 | | `DefaultAveragesVisible`、`SetDefaultAveragesVisible`、`AveragePriceLineVisible`、`SetAveragePriceLineVisible`、`LastPriceLineVisible`、`SetLastPriceLineVisible` |
+| 图例与光标 | `TooltipMode`、`TooltipFloating`、`TooltipFixed`、`TooltipNone` | `TooltipMode`、`SetTooltipMode`、`CursorAxisBadgesVisible`、`SetCursorAxisBadgesVisible`、`PaneLegendsVisible`、`SetPaneLegendsVisible`、`SetPaneLegendVisible` |
+| 标记 | `BarMarker`、`MarkerPosition`、`MarkerAboveBar`、`MarkerBelowBar`、`MarkerShape`、`MarkerArrowUp`、`MarkerArrowDown`、`MarkerCircle`、`MarkerSquare`、`MarkerText` | `SetMarkers` |
 
-- 独立引擎方法：`Len`、`ReplaceBars`、`PrependBars`、`UpdateBar`、`AddNode`、`UpdateNode`、`RemoveNode`、`Acquire`、`Release`、`SetTimezone`、`Value`、`ValueByTime`。
+- `SetData` 与 `SetSeries` 在整批校验通过后递增代次，重置视窗、手动量程和分页状态。`Series` 的品种或周期改变时还会清空画线、撤销记录和标记。异步行情使用 `SetSeries` 返回的代次写入。
+- `UpdateBar` 在时间戳与末根相同时替换末根，时间戳更新时追加一根。前插数据必须全部早于现有首根。失败保留原数据。
+- 每次只处理一个分页请求。`ErrHistoryPage` 保留当前请求，宿主可用原 `RequestID` 重交或调用 `FailHistory` 结束请求。
+- `SetPaneLegendsVisible` 控制全图。`SetPaneLegendVisible(id, visible)` 单独控制某个窗格，显示时需同时开启全局开关。
+- `SetMarkers` 仅保留前 4,096 条。标记不参与量程计算。价格和成交量默认轴分别锚定高低价、量柱顶端与零基线，其他轴从边缘向内布局。同轴同柱同侧的标记堆叠，空间不足时优先显示图形。
 
-### 2.5 正交工具、开放覆盖层插件与 Version 2 持久化
-- 插件接口与值类型：`Anchor`、`OverlayStyle`、`Overlay`、`OverlayDocument`（`OverlayDocumentVersion = 2`）、`SnapResult`、`OverlayRect`、`OverlaySegment`、`OverlayPainter`、`OverlayFrame`（含 `PlotBounds`/`Precision`/`AnchorToScreen`/`ScreenToAnchor`/`DeltaBars`/`ShiftAnchor`/`SnapPoint`/`MeasureTextWidth`）、`OverlaySpec`
-- 10 种内置常量：`OverlayHorizontalLine`、`OverlayVerticalLine`、`OverlayTrendLine`、`OverlayRayLine`、`OverlayExtendedLine`、`OverlayHorizontalRay`、`OverlayRectangle`、`OverlayParallelChannel`、`OverlayFibonacciRetracement`、`OverlayTextAnnotation`
-- 覆盖层与工具操作：`ToolMode`（`ToolIdle` / `ToolDrawing` / `ToolMeasure` / `ToolBoxZoom`）、`MagnetMode`（`MagnetOff` / `MagnetWeak` / `MagnetStrong`）、`(*Chart).RegisterOverlay`、`(*Chart).AddOverlay`、`(*Chart).UpdateOverlay`、`(*Chart).RemoveOverlay`、`(*Chart).ClearOverlays`、`(*Chart).SelectedOverlay`、`(*Chart).SelectOverlay`、`(*Chart).SnapshotOverlays`、`(*Chart).RestoreOverlays`、`(*Chart).Undo`、`(*Chart).Redo`、`(*Chart).CanUndo`、`(*Chart).CanRedo`、`(*Chart).SetTool`、`(*Chart).ActiveTool`、`(*Chart).ActiveDrawingKind`、`(*Chart).SetMagnetMode`、`(*Chart).MagnetMode`、`(*Chart).CancelMeasure`
+### 视窗、窗格与坐标
 
-- `DeltaBars(startPt, curPt PlotPoint) int` 返回相同投影下的整数槽位差（含未来留白、全景），无效坐标返回零；插件整图拖动通过 `ShiftAnchor` 移动初始锚点，保持 ID、Kind、Pane、Axis 不变。
-- 框选缩放按绘图区内至少 8 逻辑点的横向选区与真实可见数据的交集执行；交集不足两根不缩放，左右拖动结果一致。
+| 用途 | 类型和常量 | `*Chart` 方法 |
+| --- | --- | --- |
+| 导航 | `Range` | `VisibleRange`、`FollowingLatest`、`FitAll`、`SetFitAll`、`PanBars`、`ZoomAt`、`ScrollToLatest`、`RightOffsetBars`、`SetRightOffsetBars`、`WheelZoomSensitivity`、`SetWheelZoomSensitivity` |
+| 坐标换算 | `DataPoint`、`PlotPoint` | `DataToScreen`、`ScreenToData`、`ScreenToDataOnAxis` |
+| 窗格 | `PaneID`、`PaneOptions`、`PricePane`、`VolumePane` | `Panes`、`AddPane`、`RemovePane`、`SetPaneWeight`、`PaneCollapsed`、`SetPaneCollapsed`、`MaximizedPane`、`SetMaximizedPane` |
+| 纵轴 | `AxisID`、`DefaultAxis`、`AxisOptions`、`AxisSide`、`AxisRight`、`AxisLeft`、`AxisOverlay`、`ScaleMode`、`ScaleLinear`、`ScaleLog`、`ScalePercent`、`Bounds` | `AddAxis`、`RemoveAxis`、`SetAxisMode`、`SetAxisManualScale` |
+| 对比序列 | `SeriesID`、`AlignMode`、`AlignExact`、`AlignFloor` | `AddCompareSeries`、`RemoveCompareSeries` |
 
-### 2.6 多图联动与纯 Go PNG 导出
-- 联动组：`SyncOptions`、`SyncGroup`、`NewSyncGroup`、`(*SyncGroup).Add`、`(*SyncGroup).Remove`、`(*SyncGroup).Charts`、`(*SyncGroup).SyncCrosshair`、`(*SyncGroup).SetSyncCrosshair`、`(*SyncGroup).SyncTimeRange`、`(*SyncGroup).SetSyncTimeRange`、`(*Chart).SyncedTimestamp`、`(*Chart).SetSyncLatestBarEnd`
-- 普通联动范围完全越出目标历史时，定位相应历史边缘并保留正常柱距；同周期全景联动不变。
-- 跨周期光标接收端保留源时间半开区间的两端，数据和布局刷新不会截断其右界；未命中或解除联动后清除。
-- 离屏导出：`ExportOptions`、`(*Chart).ExportImage`、`(*Chart).ExportPNG`、`(*Chart).PreparePNG`
+删除窗格或轴前需移除关联的数据系列。删除成功后同步清理关联画线、选中状态、标记及相关撤销历史。框选缩放要求横向选区至少 8 逻辑点，且与真实可见数据的交集至少两根，左右拖动结果相同。
 
-## 3. 12 个统一错误 Sentinel
+### 计算与指标
 
-| Sentinel | 触发场景 |
+| 类别 | 名称 |
 | --- | --- |
-| `ErrInvalidBar` | OHLCV 含 NaN/Inf、超过量级上限、High/Low 倒挂或负成交量 |
-| `ErrBarOrder` | 时间戳未严格升序、前插不早于首根或更新早于末根 |
-| `ErrSeries` | 过期序列代次、重复对比序列 ID 或非法形态/模式 |
-| `ErrHistoryRequest` | 未知或已过期的历史分页 `RequestID` |
-| `ErrHistoryPage` | 非终页空批次或历史页校验失败 |
-| `ErrPane` | 非法/重复/保留/非空/未知窗格 ID，或超过 8 个自定义窗格 |
-| `ErrAxis` | 非法/重复/默认不可删/被引用/未知轴 ID，或非法叠加占比/手工量程 |
-| `ErrIndicator` | 非法节点定义、环依赖、重复/未知 ID，或超过 16 个活动指标 |
-| `ErrOverlay` | 非法覆盖层、未知种类、更改既有覆盖层种类或跨 `(Pane, Axis)` 原地变更、非法 `Props` JSON/超 16 KiB、超 512 条上限 |
-| `ErrExport` | `nil` writer、越界逻辑尺寸/倍率，或总物理像素超 `16,000,000 px` |
-| `ErrSync` | `nil`/已释放/跨组重复图表，或超过 8 图上限 |
-| `ErrInvalidDocument` | `Version != 2`（含旧版 `v1`）、跨品种、缺窗格/轴、越界 `OffsetBars` 或畸形内容 |
+| 创建与数据 | `NewComputeEngine` 返回 `*ComputeEngine`，提供 `Len`、`ReplaceBars`、`PrependBars`、`UpdateBar`、`SetTimezone` |
+| 计算图与取值 | `AddNode`、`UpdateNode`、`RemoveNode`、`Acquire`、`Release`、`Value`、`ValueByTime` |
+| 节点与依赖 | `ComputeNodeSpec` 的 `WithID`、`WithInput`、`Output`，包函数 `NodeOutput` |
+| 输入 | `ComputeInput`、`ComputeInputKind`、`ComputeInputClose`、`ComputeInputOpen`、`ComputeInputHigh`、`ComputeInputLow`、`ComputeInputVolume`、`ComputeInputTypicalPrice`、`ComputeInputNodeOutput` |
+| 绘制 | `ComputePlotSpec`、`PlotKind`、`PlotLine`、`PlotHistogram`、`PlotDot` |
+| 自定义计算 | `ComputeKernel` 的 `ComputeRange`、`UpdateTail`，`ComputeBarView` 的 `Len`、`Bar`，`ComputeSeriesView` 的 `Len`、`At`，`ComputeOutputWriter` 的 `Set` |
+| 指标工厂 | `NewMA`、`NewEMA`、`NewBOLL`、`NewMACD`、`NewRSI`、`NewRSIWilder`、`NewKDJ`、`NewVOLMA`、`NewSAR`、`NewOBV`、`NewCCI`、`NewWR`、`NewATR`、`NewDMI`、`NewVWAP` |
+| `*Chart` 方法 | `RegisterIndicator`、`AddIndicator`、`AddIndicatorOnAxis`、`RemoveIndicator`、`IndicatorValue`、`AddComputeNode`、`ComputeValue` |
 
-## 4. 线程、信号隔离与持久化契约
+`WithInput` 只支持可替换的单列输入。对固定输入或多列输入调用后，注册或添加节点时返回 `ErrIndicator`。`Chart.AddComputeNode` 要求非空 ID，禁止使用 `ind:` 和 `__builtin_` 前缀。依赖项可引用使用这些前缀的现有节点，独立引擎允许使用这两个前缀。
 
-1. **单线程引擎契约**：所有 `*Chart` 与 `*SyncGroup` 方法仅在 NSGo 引擎线程调用；后台行情与历史分页通过 `core.Scope.Post` 回投；`PreparePNG` 在引擎线程录制不可变 `gfx.Tape` 后返回的编码闭包可在任意后台 goroutine 并发执行且不持有 `*core.Scope`。
-2. **动态挂载隔离**：在 `core.Dynamic` 中创建/配置子 `*Chart` 时必须包裹 `core.Untracked`。
-3. **分层信号与挂载门控隔离**：高频渲染修订直连按层拆分的画布信号（`baseRev`/`tailRev`/`lastPriceRev`/`chromeRev`/`overlayRev`/`measureRev`/`interactUIRev`/`cursorRev`），可选图层挂载状态统一在 `Chart.commit()` 末尾同步至 6 路布尔信号；宿主工具栏与画线列表查询仅订阅低频 `toolRev` 与 `overlayMetaRev`，平移、悬停与十字线移动不触发宿主工具栏重建。
-4. **Version 2 原子恢复、不可变撤销与窗格级联清理**：`RestoreOverlays` 仅接受 `Version == 2` 且 `Overlays != nil`（显式空切片 `[]` 清空现有画线，缺失 `overlays` 字段返回 `ErrInvalidDocument`）；跨品种文档整批拒绝，同品种跨周期文档允许共享恢复；任一校验失败整批原子拒绝并保持现有画线不变。撤销栈采用 CoW 不可变切片快照（上限 200 步与 4 MiB 堆预算），有效 `RestoreOverlays` 计入单步可撤销记录（空覆盖空保持幂等），`UpdateOverlay` 禁止更改既有覆盖层种类及归一化后的 `(Pane, Axis)`（返回 `ErrOverlay`）。插件 `ApplyDrag` 必须保持起始覆盖层的 ID、种类、窗格及轴；非法结果回滚该次完整拖动，不产生撤销记录，剩余移动与松手被吸收。空轴与默认轴等价。`RemovePane` 与 `RemoveAxis` 在存在活跃数据系列时返回 `ErrPane`/`ErrAxis`，移除成功后级联清理该窗格或轴上的覆盖层、选中态、标记及对应撤销历史。`SyncGroup.Add` 对同一组重复加入保持幂等，跨组加入返回 `ErrSync`。
+### 工具与画线
 
-覆盖层撤销/重做的 4 MiB 非活动历史快照预算在每次状态转换后强制检查；超限先驱逐最早条目，单个超过预算的非活动快照也会被丢弃。
+| 类别 | 名称 |
+| --- | --- |
+| 工具 | `ToolMode`、`ToolIdle`、`ToolDrawing`、`ToolMeasure`、`ToolBoxZoom`、`MagnetMode`、`MagnetOff`、`MagnetWeak`、`MagnetStrong` |
+| `*Chart` 工具方法 | `SetTool`、`ActiveTool`、`ActiveDrawingKind`、`SetMagnetMode`、`MagnetMode`、`CancelMeasure` |
+| 数据 | `Anchor`、`Overlay`、`OverlayStyle`、`OverlayDocument`、`OverlayDocumentVersion`、`SnapResult`、`OverlaySegment` |
+| 内置种类 | `OverlayHorizontalLine`、`OverlayVerticalLine`、`OverlayTrendLine`、`OverlayRayLine`、`OverlayExtendedLine`、`OverlayHorizontalRay`、`OverlayRectangle`、`OverlayParallelChannel`、`OverlayFibonacciRetracement`、`OverlayTextAnnotation` |
+| `*Chart` 画线方法 | `RegisterOverlay`、`AddOverlay`、`UpdateOverlay`、`RemoveOverlay`、`ClearOverlays`、`SelectedOverlay`、`SelectOverlay`、`SnapshotOverlays`、`RestoreOverlays`、`Undo`、`Redo`、`CanUndo`、`CanRedo` |
+| `OverlaySpec` | `Kind`、`MinPoints`、`MaxPoints`、`UnboundedTime`、`Paint`、`HitTest`、`ApplyDrag` |
+| `OverlayFrame` | `PlotBounds`、`Precision`、`AnchorToScreen`、`ScreenToAnchor`、`DeltaBars`、`ShiftAnchor`、`SnapPoint`、`MeasureTextWidth` |
+| `OverlayPainter` | `Save`、`Restore`、`Translate`、`ClipRect`、`FillRects`、`StrokeSegments`、`StrokePolyline`、`FillPolygon`、`RoundRectPanel`、`DrawText` |
+| `OverlayRect` | `Right`、`Bottom`、`Empty`、`Contains`、`Intersect` |
 
-**颜色解析契约**：公开入口接收的 `core.Color` 支持字面量与 NSGo 语义色（`core.ColorBackground`、`core.ColorAccent`、`core.CurrentColor`、`color-mix()` 等）；图表在 `*core.Scope` 上将延迟色解析为具体 32 位 RGBA 后进入内部渲染，`Theme()` 保留宿主传入的原值。覆盖层在 `AddOverlay`、`UpdateOverlay`、`RestoreOverlays` 与插件 `ApplyDrag` 时解析为字面量，`SnapshotOverlays()` 与 `OverlayDocument` 只含解析后的 32 位颜色数值（与旧版字面量兼容）。独立 `ComputeEngine` 没有 `*core.Scope`，`AddNode`/`UpdateNode` 收到延迟色时返回 `ErrIndicator`。
+工具栏与画线列表可订阅工具、选中项、画线快照及撤销状态查询。移动十字光标不会触发这些订阅。插件整体拖动可调用 `DeltaBars` 计算两点之间的整数柱距，再用 `ShiftAnchor` 平移原锚点。`DeltaBars` 支持全景和未来留白，无效坐标返回 0。
 
-标记显示契约：`BarMarker` 不参与量程计算。主图默认轴锚定 High/Low，成交量默认轴锚定量柱顶端/零基线，其他轴从目标轴边缘向内布局。同轴同柱同侧堆叠；投影偏移无法容纳最小图形/纯文字时允许贴边向内堆叠，两侧共边时避免复合重叠；空间不足优先显示图形，纯文字仅在可读范围显示，不改写原始数据。
+### 多图联动与导出
 
-旧版 v1 文档须由宿主先完整转换并验证，再保存新版；具体 kind、锚点、窗格/轴与样式迁移见[接入指南](INTEGRATION.md)。
+| 类别 | 名称 |
+| --- | --- |
+| 联动组 | `NewSyncGroup` 接受 `SyncOptions`，返回 `*SyncGroup`，提供 `Add`、`Remove`、`Charts`、`SyncCrosshair`、`SetSyncCrosshair`、`SyncTimeRange`、`SetSyncTimeRange` |
+| `*Chart` 联动方法 | `SyncedTimestamp`、`SetSyncLatestBarEnd` |
+| `*Chart` 导出方法 | `ExportImage`、`ExportPNG`、`PreparePNG` 均接受 `ExportOptions` |
+
+- 同组重复 `Add` 幂等。普通时间范围完全超出目标数据时，定位到相应边缘并保留柱距。跨周期光标按源柱半开时间区间匹配，刷新时保留区间两端，未命中或解除联动时清除。
+- 导出使用视窗副本，保持屏幕状态。`PreparePNG` 在引擎线程完成录制和文字测量，返回的编码函数可在后台并发调用，图表释放后仍有效。
+- 宽高非正时分别沿用当前布局，缺省回退至 1280 × 720，最小为 136 × 140 逻辑点。`PixelRatio` 在 0 到 1 之间时按 1 处理。
+
+## 画线持久化
+
+1. `SnapshotOverlays` 保存 `version`、`symbol`、`interval`、`overlays`。`Anchor` 使用 `Timestamp`、`OffsetBars`、`Value`，偏移范围为 0 到 10,000 根。`Value` 必须有限，绝对值不超过 `1e100`。
+2. `RestoreOverlays` 仅接受版本 2。`overlays` 缺失或为 `null` 时拒绝，显式 `[]` 清空画线。图表与文档均指定 `Symbol` 时必须一致，允许跨周期恢复。版本 1 由宿主[迁移](INTEGRATION.md)后再恢复。
+3. 恢复前先注册插件并建立目标窗格与轴。空窗格和空轴分别按 `PricePane` 和 `DefaultAxis` 处理。每条画线的 ID 必须唯一，种类已注册，锚点数符合插件约束。样式中的 `LineWidth`、`FillAlpha`、`FontSize` 需为有限值，范围分别为 0 到 64、0 到 1、0 到 128。
+4. 任一画线无效时整批拒绝，保持原状态。成功恢复记为一步撤销，空集合覆盖空集合不新增记录。撤销深度上限 200 步，撤销与重做的非活动快照共用 4 MiB 估算预算，超限时先淘汰最早记录，单份超限也会被丢弃。
+5. `UpdateOverlay` 和插件 `ApplyDrag` 必须保留 ID、种类以及归一化后的窗格和轴。非法拖动回滚整个手势，忽略后续移动与松手，不增加撤销记录。
+
+图表按当前 `core.Scope` 解析 NSGo 语义色，`Theme()` 保留宿主原值。添加、更新、恢复或拖动画线时，样式颜色解析为 32 位 RGBA 数值后再保存。独立 `ComputeEngine` 的 `AddNode` 和 `UpdateNode` 收到延迟解析的颜色时返回 `ErrIndicator`。
+
+## 错误与上限
+
+使用 `errors.Is` 判断[公开错误](../errors.go)，可识别包装或合并后的错误。
+
+| 错误 | 触发条件 |
+| --- | --- |
+| `ErrInvalidBar` | OHLCV 含非有限值或绝对值超过 `1e100`，成交量为负，或最高最低价未覆盖开收盘价 |
+| `ErrBarOrder` | 时间戳未严格递增，历史页重叠或更新早于末根 |
+| `ErrSeries` | 代次为零或过期，对比序列 ID 非法或重复，或形态、提示框、对齐模式无效 |
+| `ErrHistoryRequest` | 请求 ID 未知或失效 |
+| `ErrHistoryPage` | 有后续页却提交空页，或历史页前插失败 |
+| `ErrPane` | 窗格 ID 或操作无效、窗格仍被引用，或超过 8 个自定义窗格 |
+| `ErrAxis` | 轴 ID、叠加占比或手动量程无效，删除默认轴或仍被引用的轴 |
+| `ErrIndicator` | 节点定义、依赖或 ID 无效，存在环，或超过 16 个活动指标实例 |
+| `ErrOverlay` | 画线无效、种类或坐标系变更、非空 `Props` 的 JSON 语法错误或超过 16 KiB，或画线超过 512 条 |
+| `ErrInvalidDocument` | 画线文档未通过版本、品种或任一画线校验 |
+| `ErrSync` | 联动组或图表指针为空、图表已释放、跨组重复加入，或同组超过 8 张图表 |
+| `ErrExport` | 写入器为空，布局无效，任一逻辑边长超过 4,096，倍率非有限或超出 0 到 3，或输出超过 16,000,000 物理像素 |
