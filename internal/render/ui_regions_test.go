@@ -4,6 +4,7 @@ import (
 	"image"
 	"image/draw"
 	"math"
+	"runtime"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -77,8 +78,14 @@ func TestReadoutRasterCropsPreservePixels(t *testing.T) {
 				if r.Empty() {
 					return
 				}
-				im := renderRect(r, paint)
 				origin := image.Pt(int(math.Round(r.X*scale)), int(math.Round(r.Y*scale)))
+				if runtime.GOOS == "windows" {
+					// The Windows view clips a chart-sized canvas after recording.
+					end := image.Pt(int(math.Round(r.Right()*scale)), int(math.Round(r.Bottom()*scale)))
+					draw.Draw(dst, image.Rectangle{Min: origin, Max: end}, renderRect(full, paint), origin, draw.Over)
+					return
+				}
+				im := renderRect(r, paint)
 				draw.Draw(dst, im.Bounds().Add(origin), im, image.Point{}, draw.Over)
 			}
 			req.TooltipMode = TooltipFixed
@@ -97,7 +104,6 @@ func TestReadoutRasterCropsPreservePixels(t *testing.T) {
 			})
 			req.TooltipMode = TooltipFloating
 			testScope(ScopeTooltip|ScopeCrosshair|ScopeBadges, func(dst *image.RGBA) {
-
 				for _, part := range CursorRasterParts(&req) {
 					composite(dst, part.Bounds, func(p gfx.Painter) { pl.Execute(p, part.Scope, &req) })
 				}

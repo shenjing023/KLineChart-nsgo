@@ -54,19 +54,25 @@ func TestDemoPanZoomAndCrosshair(t *testing.T) {
 
 func writePreview(t *testing.T, filename string, base *nsgotest.View, layers ...*nsgotest.View) {
 	t.Helper()
-	frame := base.Bounds()
+	frame := base.WindowFrame()
 	background, err := nsgotest.Render(base.Drawing, frame.Size, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, view := range layers {
-		bounds := view.Bounds()
+		bounds := view.WindowFrame()
 		layer, err := nsgotest.Render(view.Drawing, bounds.Size, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		offset := image.Pt(int(bounds.Origin.X-frame.Origin.X+view.Style.Transform.TranslateX), int(bounds.Origin.Y-frame.Origin.Y+view.Style.Transform.TranslateY))
-		draw.Draw(background, layer.Bounds().Add(offset), layer, image.Point{}, draw.Over)
+		offset := image.Pt(int(bounds.Origin.X-frame.Origin.X), int(bounds.Origin.Y-frame.Origin.Y))
+		region := layer.Bounds().Add(offset)
+		if view.Parent.Style.Clip {
+			clip := view.Parent.WindowFrame()
+			x, y := int(clip.Origin.X-frame.Origin.X), int(clip.Origin.Y-frame.Origin.Y)
+			region = region.Intersect(image.Rect(x, y, x+int(clip.Size.Width), y+int(clip.Size.Height)))
+		}
+		draw.Draw(background, region, layer, region.Min.Sub(offset), draw.Over)
 	}
 	f, err := os.Create(filename)
 	if err != nil {
