@@ -2,6 +2,7 @@ package render
 
 import (
 	"bytes"
+	"slices"
 	"testing"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -82,7 +83,7 @@ func TestTailClipElisionConservativeBounds(t *testing.T) {
 	}
 }
 
-func TestDeferredTailClipBeforeFirstUncertainDraw(t *testing.T) {
+func TestDeferredTailClipCoversWholePane(t *testing.T) {
 	d := core.NewDrawing(nil)
 	p := NewNSGoPainter(d)
 	ink := gfx.RGB(20, 30, 40)
@@ -98,32 +99,36 @@ func TestDeferredTailClipBeforeFirstUncertainDraw(t *testing.T) {
 	p.FillRects(ink, []gfx.Rect{{X: 5, Y: 5, W: 3, H: 6}})
 	p.Restore()
 
-	sequence := make([]core.DrawKind, 0, 5)
+	var sequence []core.DrawKind
 	for _, op := range d.Ops {
-		if op.Kind == core.DrawClip || op.Kind == core.DrawFill {
+		if op.Kind == core.DrawSave || op.Kind == core.DrawRestore || op.Kind == core.DrawClip || op.Kind == core.DrawFill {
 			sequence = append(sequence, op.Kind)
 		}
 	}
-	want := []core.DrawKind{core.DrawFill, core.DrawClip, core.DrawFill, core.DrawFill, core.DrawFill}
-	if len(sequence) != len(want) {
-		t.Fatalf("draw sequence %v, want %v", sequence, want)
+	want := []core.DrawKind{
+		core.DrawSave, core.DrawClip, core.DrawFill, core.DrawFill, core.DrawFill, core.DrawRestore,
+		core.DrawSave, core.DrawFill, core.DrawRestore,
 	}
-	for i, op := range sequence {
-		if op != want[i] {
-			t.Fatalf("draw sequence %v, want %v", sequence, want)
-		}
+	if !slices.Equal(sequence, want) {
+		t.Fatalf("draw sequence %v, want %v", sequence, want)
 	}
 }
 
-// Compare native bitmap playback of identical geometry with the eager and
-// deferred clip at the three common desktop pixel ratios. No display
-// frame or timing claim is made here.
 func TestDeferredTailClipPixels(t *testing.T) {
 	if nsgotest.PlatformTextEngine() == nil {
 		t.Skip("native windowless canvas player unavailable")
 	}
-	for _, scale := range []float64{1, 1.5, 2} {
-		for _, crossing := range []bool{false, true} {
+	for _, scale := range []float64{1, 1.25, 1.5, 1.75, 2} {
+		for _, tc := range []struct {
+			name   string
+			y      float64
+			nested bool
+		}{
+			{name: "inside"},
+			{name: "crossing with overlap", y: 30},
+			{name: "crossing without overlap", y: 33},
+			{name: "nested transform", y: 30, nested: true},
+		} {
 			record := func(lazy bool) *core.Drawing {
 				d := core.NewDrawing(nil)
 				p := NewNSGoPainter(d)
@@ -136,8 +141,15 @@ func TestDeferredTailClipPixels(t *testing.T) {
 				}
 				p.FillRects(gfx.RGBA(40, 190, 160, 173), []gfx.Rect{{X: 8, Y: 10, W: 5, H: 22}})
 				p.StrokePolyline(gfx.RGB(130, 185, 250), 1.3, nil, gfx.JoinMiter, []gfx.Point{{X: 10, Y: 15}, {X: 21, Y: 20}})
-				if crossing {
-					p.FillRects(gfx.RGBA(210, 90, 80, 173), []gfx.Rect{{X: 9, Y: 30, W: 7, H: 18}})
+				if tc.nested {
+					p.Save()
+					p.Translate(1, 0)
+				}
+				if tc.y != 0 {
+					p.FillRects(gfx.RGBA(210, 90, 80, 173), []gfx.Rect{{X: 9, Y: tc.y, W: 7, H: 18}})
+				}
+				if tc.nested {
+					p.Restore()
 				}
 				p.Restore()
 				return d
@@ -152,7 +164,7 @@ func TestDeferredTailClipPixels(t *testing.T) {
 				t.Fatal(err)
 			}
 			if !bytes.Equal(a.Pix, b.Pix) {
-				t.Fatalf("native playback changed pixels at scale %g crossing=%v", scale, crossing)
+				t.Errorf("native playback changed pixels at scale %g (%s)", scale, tc.name)
 			}
 		}
 	}
