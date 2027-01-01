@@ -1,6 +1,8 @@
 package render
 
 import (
+	"slices"
+
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/shenjing023/KLineChart-nsgo/internal/gfx"
 )
@@ -24,6 +26,7 @@ type NSGoPainter struct {
 	lastBaseline                                                  core.TextBaseline
 	pendingClip                                                   gfx.Rect
 	clipMargin                                                    float64
+	clipStart                                                     int
 	clipPending                                                   bool
 }
 
@@ -76,15 +79,12 @@ func (p *NSGoPainter) ClipRect(r gfx.Rect) {
 	p.d.BeginPath().Rect(float32(r.X), float32(r.Y), float32(r.W), float32(r.H)).Clip()
 }
 
-// deferTailClip is used only inside one live tail pane's Save/Restore. A
-// native clip can require an offscreen layer on Direct2D. If each primitive
-// stays well inside the pane, leave it out; at the first uncertain primitive
-// emit the original clip before drawing it. The margin covers antialiasing
-// and float32 coordinate conversion. Export and full plot paths never use it.
+// Omit the native layer when every tail primitive stays inside the pane.
 func (p *NSGoPainter) deferTailClip(r gfx.Rect, pixelWidth float64) {
 	p.flushClip()
 	p.pendingClip = r
 	p.clipMargin = max(pixelWidth, .01)
+	p.clipStart = len(p.d.Ops)
 	p.clipPending = true
 }
 
@@ -92,9 +92,12 @@ func (p *NSGoPainter) flushClip() {
 	if !p.clipPending {
 		return
 	}
-	r := p.pendingClip
 	p.clipPending = false
-	p.ClipRect(r)
+	// Direct2D blends clipped primitives in a separate layer. Move the clip
+	// ahead of this pane's unbound ops to preserve alpha blending order.
+	n := len(p.d.Ops)
+	p.ClipRect(p.pendingClip)
+	p.d.Ops = slices.Insert(p.d.Ops[:n], p.clipStart, p.d.Ops[n:]...)
 }
 
 func (p *NSGoPainter) checkClipBounds(x0, y0, x1, y1, strokePad float64) {
